@@ -1,0 +1,235 @@
+<resources>
+    <string name="app_name">TasasCUP</string>
+
+    <!-- Navegación -->
+    <string name="nav_home">Inicio</string>
+    <string name="nav_history">Histórico</string>
+    <string name="nav_converter">Conversor</string>
+    <string name="nav_settings">Ajustes</string>
+    <string name="nav_about">Acerca de</string>
+
+    <!-- Segmentos mercado -->
+    <string name="market_informal">Informal</string>
+    <string name="market_formal">Mercado formal</string>
+    <string name="market_informal_desc">Tasas informales de referencia (elTOQUE) en CUP</string>
+    <string name="market_formal_desc">Tasas oficiales del Banco Central de Cuba (bc.gob.cu) y bancos comerciales</string>
+
+    <!-- Pantalla Inicio -->
+    <string name="home_subtitle">Tasas de referencia en Cuba</string>
+    <string name="home_hero_currency_label">Moneda principal</string>
+    <string name="home_cup_unit">CUP</string>
+    <string name="home_last_record_prefix">Publicado:</string>
+    <string name="home_source_and_time">Fuente: %1$s · %2$s (La Habana)</string>
+    <string name="home_last_check_prefix">Última comprobación: %1$s</string>
+    <string name="home_sync_status_syncing">Sincronizando…</string>
+    <string name="home_sync_status_updated">Actualizado</string>
+    <string name="home_sync_status_up_to_date">Sin cambios nuevos</string>
+    <string name="home_sync_status_failed">Sin conexión · usando lectura guardada</string>
+    <string name="home_informal_chip">Informal: %1$s</string>
+    <string name="home_formal_chip">Formal: %1$s</string>
+    <string name="home_approximate_tag">aproximada</string>
+    <string name="home_relative_just_now">hace un momento</string>
+    <string name="home_relative_minutes">hace %1$d min</string>
+    <string name="home_relative_hours">hace %1$d h</string>
+    <string name="home_relative_days">hace %1$d d</string>
+    <string name="home_source_web">Web oficial</string>
+    <string name="home_source_cubadivisas">CubaDivisas</string>
+    <string name="home_source_telegram">Telegram</string>
+    <string name="home_source_api">API elTOQUE</string>
+    <string name="home_source_bcc">Banco Central (BCC)</string>
+    <string name="home_source_cache">Caché local</string>
+    <string name="home_all_currencies">Otras divisas</string>
+    <string name="home_offer_range">Rango histórico (%1$d d): %2$s – %3$s CUP</string>
+    <string name="home_formal_buy">COMPRA</string>
+    <string name="home_formal_sell">VENTA</string>
+    <string name="home_formal_bcc_badge">Oficial BCC</string>
+    <string name="home_formal_official_rate">OFICIAL</string>
+    <string name="home_formal_empty">No hay tasas bancarias oficiales disponibles en este registro.</string>
+    <string name="home_sync_now">Actualizar ahora</string>
+    <string name="home_share_rates">Compartir resumen</string>
+    <string name="home_open_converter">Convertir</string>
+    <string name="home_set_primary">Fijar principal</string>
+    <string name="home_primary_badge">Principal</string>
+    <string name="home_offline_banner">Mostrando último snapshot guardado. Desliza para reintentar.</string>
+    <string name="home_offline_cached_detail">Sin conexión. Última lectura: %1$s (La Habana).</string>
+    <string name="home_empty_title">Sin cotizaciones guardadas</string>
+    <string name="home_empty_body">Conéctate a internet y pulsa Reintentar para descargar las tasas reales. No se muestran valores simulados.</string>
+    <string name="home_retry">Reintentar</string>
+    <string name="home_detail_close">Cerrar detalle</string>
+    <string name="home_detail_history">Ver histórico</string>
+
+    <!-- Variaciones -->
+    <string name="delta_up_cd">Sube %1$s</string>
+    <string name="delta_down_cd">Baja %1$s</string>
+    <string name="delta_flat_cd">Sin cambios</string>
+    <string name="delta_flat">0.00</string>
+
+    <!-- Pantalla Histórico -->
+    <string name="history_title">Histórico local</string>
+    <string name="history_subtitle">Evolución guardada en el dispositivo</string>
+    <string name="history_local_obs_note">Los puntos provienen de observaciones sincronizadas localmente en este dispositivo (hora de La Habana).</string>
+    <string name="history_range_7d">7 días</string>
+    <string name="history_range_30d">30 días</string>
+    <string name="history_range_all">Todo</string>
+    <string name="history_stat_min">Mínimo</string>
+    <string name="history_stat_max">Máximo</string>
+    <string name="history_stat_avg">Promedio</string>
+    <string name="history_empty_title">Aún construyendo tu histórico</string>
+    <string name="history_empty_body">Cada sincronización con cambios guarda una observación local en Room para dibujar la tendencia real de tu dispositivo.</string>
+    <string name="history_touch_hint">Toca la curva o usa las flechas para inspeccionar</string>
+    <string name="history_points_count">%1$d registros</string>
+    <string name="history_point_detail_title">Observación %1$d de %2$d</string>
+    <string name="history_point_source">Fuente: %1$s</string>
+    <string name="history_prev_point_cd">Observación anterior</string>
+    <string name="history_next_point_cd">Observación siguiente</string>
+    <string name="history_selected_point_cd">Punto %1$d de %2$d: %3$s CUP el %4$s, fuente %5$s</string>
+    <string name="history_mode_single">Detalle</string>
+    <string name="history_mode_compare">USD · EUR · MLC</string>
+    <string name="history_compare_title">Comparativa USD · EUR · MLC</string>
+    <string name="history_compare_hint">Toca o arrastra sobre el gráfico para comparar tasas y fechas</string>
+    <string name="history_ref_avg_label">Prom. %1$s</string>
+    <string name="history_legend_toggle_cd">Mostrar u ocultar serie %1$s</string>
+    <string name="history_period_change">Variación período</string>
+    <string name="history_tooltip_no_value">Sin dato</string>
+    <string name="history_compare_empty_body">Aún se necesitan al menos 2 registros locales de USD, EUR o MLC para trazar la comparativa interactiva.</string>
+    <string name="history_market_informal">Informal</string>
+    <string name="history_market_bcc">BCC Oficial</string>
+    <string name="history_bcc_obs_note">Series oficiales importadas desde Banco Central de Cuba (bc.gob.cu) en hora de La Habana.</string>
+    <string name="history_bcc_empty_body">Sincroniza con \"Incluir tasas oficiales del BCC\" activo para importar el historial oficial de bc.gob.cu (hasta 30 días).</string>
+    <string name="history_bcc_segment_label">Segmento BCC</string>
+    <string name="history_bcc_compare_title">Comparativa BCC · %1$s</string>
+    <string name="history_compare_mode_label">Comparativa</string>
+
+    <!-- Pantalla Conversor -->
+    <string name="converter_title">Conversor rápido</string>
+    <string name="converter_subtitle">Cálculo instantáneo offline</string>
+    <string name="converter_swap_cd">Invertir dirección de conversión</string>
+    <string name="converter_rate_used">Tasa aplicada: 1 %1$s = %2$s CUP</string>
+    <string name="converter_rate_unavailable">Tasa no disponible</string>
+    <string name="converter_rate_unavailable_hint">No hay tasa disponible para %1$s. Selecciona otra divisa o actualiza las tasas.</string>
+    <string name="converter_unit_input">Entrada (%1$s)</string>
+    <string name="converter_unit_output">Resultado (%1$s)</string>
+    <string name="converter_enter_amount">Ingresa un monto</string>
+    <string name="converter_invalid_input">Monto no válido. Usa solo números y un punto decimal.</string>
+    <string name="converter_result_placeholder">—</string>
+    <string name="converter_select_currency_cd">Seleccionar divisa</string>
+    <string name="converter_menu_expanded">Menú de divisas expandido</string>
+    <string name="converter_menu_collapsed">Menú de divisas contraído</string>
+    <string name="converter_quick_equiv">Equivalencias rápidas</string>
+    <string name="converter_clear">Limpiar</string>
+    <string name="converter_backspace_cd">Borrar último dígito</string>
+    <string name="converter_no_rate">Sincroniza al menos una vez para usar el conversor.</string>
+
+    <!-- Pantalla Ajustes -->
+    <string name="settings_title">Ajustes</string>
+    <string name="settings_subtitle">Personalización y sincronización</string>
+    <string name="settings_section_general">Moneda y sincronización</string>
+    <string name="settings_primary_currency">Moneda principal</string>
+    <string name="settings_sync_frequency">Frecuencia en segundo plano</string>
+    <string name="settings_freq_15">Cada 15 min</string>
+    <string name="settings_freq_30">Cada 30 min</string>
+    <string name="settings_freq_60">Cada 1 hora</string>
+    <string name="settings_freq_manual">Solo manual</string>
+    <string name="settings_section_appearance">Apariencia Material 3</string>
+    <string name="settings_theme_mode">Tema de la app</string>
+    <string name="settings_theme_system">Sistema</string>
+    <string name="settings_theme_light">Claro</string>
+    <string name="settings_theme_dark">Oscuro</string>
+    <string name="settings_dynamic_color">Colores dinámicos (Material You)</string>
+    <string name="settings_dynamic_color_desc">Desactivado por defecto para usar la paleta de acento seleccionada de la app.</string>
+    <string name="settings_accent_palette">Color de acento</string>
+    <string name="settings_accent_palette_desc">Elige entre Turquesa Caribe y tres tonos inspirados en divisas y banca.</string>
+    <string name="settings_palette_caribe_teal">Turquesa Caribe</string>
+    <string name="settings_palette_verde_billete">Verde Billete</string>
+    <string name="settings_palette_jade_divisa">Jade Divisa</string>
+    <string name="settings_palette_azul_boveda">Azul Bóveda</string>
+    <string name="settings_section_alerts">Alertas de tasa (local)</string>
+    <string name="settings_alerts_master">Activar alertas personalizadas</string>
+    <string name="settings_alerts_master_desc">Recibe una notificación local cuando USD, EUR, Clásica o MLC superen el umbral en CUP.</string>
+    <string name="settings_alerts_permission_denied">Activa el permiso de notificaciones en el sistema para recibir alertas.</string>
+    <string name="settings_alerts_threshold_label">Umbral en CUP</string>
+    <string name="settings_alerts_threshold_placeholder">Ej. 380</string>
+    <string name="settings_alerts_current_rate">Actual: %1$s $ CUP</string>
+    <string name="settings_alerts_save">Guardar</string>
+    <string name="settings_alerts_saved">Umbral guardado</string>
+    <string name="settings_alerts_active_badge">Alerta > %1$s CUP</string>
+    <string name="settings_alerts_inactive_badge">Sin umbral activo</string>
+    <string name="alert_channel_name">Alertas de tasa de cambio</string>
+    <string name="alert_channel_description">Notificaciones locales cuando una divisa supera el umbral configurado en CUP.</string>
+    <string name="alert_notification_title">%1$s %2$s superó tu umbral (%3$s CUP)</string>
+    <string name="alert_notification_body">%1$s superó los %2$s CUP y cotiza ahora en %3$s CUP.</string>
+    <string name="settings_section_source">Fuente de datos</string>
+    <string name="settings_source_mode">Fuente preferida</string>
+    <string name="settings_source_auto">Automático (elTOQUE → CubaDivisas → Telegram)</string>
+    <string name="settings_source_eltoque_web">Solo web elTOQUE</string>
+    <string name="settings_source_cubadivisas">Solo CubaDivisas (cubadivisas.com)</string>
+    <string name="settings_source_telegram">Solo Telegram público</string>
+    <string name="settings_source_api">API oficial elTOQUE (API Key)</string>
+    <string name="settings_bcc_toggle">Incluir tasas oficiales del BCC</string>
+    <string name="settings_bcc_toggle_desc">Combina las tasas y series históricas de bc.gob.cu con los bancos comerciales</string>
+    <string name="settings_preferred_source">Preferida: %1$s</string>
+    <string name="settings_last_read_source">Última lectura: %1$s · %2$s (La Habana)</string>
+    <string name="settings_last_read_none">Última lectura: sin registros guardados aún</string>
+    <string name="settings_last_formal_source">Última lectura formal/BCC: %1$s (La Habana)</string>
+    <string name="settings_api_key_label">Clave API de elTOQUE (opcional)</string>
+    <string name="settings_api_key_placeholder">Pega tu token JWT para guardar o reemplazar</string>
+    <string name="settings_api_key_save">Guardar clave</string>
+    <string name="settings_api_key_delete">Borrar clave</string>
+    <string name="settings_api_key_saved">Clave guardada de forma segura</string>
+    <string name="settings_api_key_deleted">Clave eliminada del dispositivo</string>
+    <string name="settings_api_key_configured">Estado: clave guardada y cifrada</string>
+    <string name="settings_api_key_not_configured">Estado: sin clave configurada</string>
+    <string name="settings_api_key_security_note">La clave se cifra con Android Keystore y queda excluida de copias en la nube y transferencias entre dispositivos.</string>
+    <string name="settings_sync_respect_note">Sincronización automática limitada a intervalos ≥ 15 min con caché ETag/If-Modified-Since.</string>
+
+    <!-- Pantalla Acerca de -->
+    <string name="about_header_version">%1$s v%2$s</string>
+    <string name="about_subtitle">Consulta cambiaria de referencia en tiempo real y offline para Cuba</string>
+    <string name="about_icon_cd">Ícono de TasasCUP</string>
+    <string name="about_tagline_primary">Tasas de cambio de referencia en Cuba</string>
+    <string name="about_tagline_secondary">Hecho con</string>
+    <string name="about_tagline_country">para la comunidad</string>
+    <string name="about_action_eltoque_cd">Abrir web de elTOQUE</string>
+    <string name="about_action_bcc_cd">Abrir Banco Central de Cuba</string>
+    <string name="about_action_telegram_cd">Abrir canal de Telegram oficial</string>
+    <string name="about_share_button">Compartir app</string>
+    <string name="about_share_message">Descarga o consulta las tasas de cambio en Cuba con %1$s v%2$s (elTOQUE, CubaDivisas, BCC y Telegram con histórico de 30 días offline).</string>
+    <string name="about_sources_toggle">Fuentes consultadas</string>
+    <string name="about_source_eltoque_title">elTOQUE Web</string>
+    <string name="about_source_eltoque_url">eltoque.com/tasas-de-cambio-cuba</string>
+    <string name="about_source_cubadivisas_title">CubaDivisas</string>
+    <string name="about_source_cubadivisas_url">cubadivisas.com</string>
+    <string name="about_source_bcc_title">Banco Central de Cuba (BCC)</string>
+    <string name="about_source_bcc_url">bc.gob.cu/tasas-de-cambio</string>
+    <string name="about_source_telegram_title">Telegram oficial</string>
+    <string name="about_source_telegram_url">t.me/eltoque_oficial</string>
+    <string name="about_chip_sources">4 fuentes</string>
+    <string name="about_chip_history">30d hist.</string>
+    <string name="about_chip_currencies">%1$d divisas</string>
+    <string name="about_transparency_title">Transparencia y caché</string>
+    <string name="about_transparency_body">TasasCUP consulta fuentes públicas con caché HTTP ETag/304 respetuoso, conserva hasta 30 días de historial local en Room con hora de La Habana y cifra claves opcionales mediante Android Keystore AES-GCM.</string>
+    <string name="about_no_browser">No se encontró una aplicación compatible para abrir el enlace.</string>
+
+    <!-- Widget Glance -->
+    <string name="widget_description">TasasCUP: tasa de cambio en Cuba (Informal y último registro)</string>
+    <string name="widget_last_record">Último registro: %1$s</string>
+    <string name="widget_last_record_short">Reg: %1$s</string>
+    <string name="widget_refresh_cd">Actualizar tasas en el widget</string>
+    <string name="widget_loading">Actualizando…</string>
+    <string name="widget_no_data">Toca actualizar para cargar tasas</string>
+    <string name="widget_trend_title">Tendencia %1$s</string>
+    <string name="widget_action_converter">Conversor</string>
+    <string name="widget_cycle_cd">Cambiar moneda principal del widget</string>
+    <string name="widget_source_web_short">Web</string>
+    <string name="widget_source_cubadivisas_short">CDiv</string>
+    <string name="widget_source_tg_short">TG</string>
+    <string name="widget_source_api_short">API</string>
+    <string name="widget_source_bcc_short">BCC</string>
+    <string name="widget_source_cache_short">Local</string>
+
+    <!-- Errores y accesibilidad -->
+    <string name="error_network_fallback">No se pudo conectar con las fuentes. Mostrando datos locales.</string>
+    <string name="cd_refresh">Actualizar tasas</string>
+    <string name="cd_toolbar_actions">Acciones rápidas</string>
+    <string name="share_summary_template">TasasCUP (%1$s · %2$s):\n%3$s</string>
+</resources>

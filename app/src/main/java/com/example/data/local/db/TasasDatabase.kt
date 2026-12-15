@@ -1,0 +1,45 @@
+package com.example.data.local.db
+
+import androidx.room.Database
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+@Database(
+    entities = [
+        RateSnapshotEntity::class,
+        RateEntryEntity::class,
+        BankRateEntity::class,
+        OfficialHistoryEntity::class
+    ],
+    version = 2,
+    exportSchema = false
+)
+abstract class TasasDatabase : RoomDatabase() {
+    abstract fun tasasDao(): TasasDao
+
+    companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `official_history_points` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `currency` TEXT NOT NULL,
+                        `segment` TEXT NOT NULL,
+                        `cup` REAL NOT NULL,
+                        `timestampEpochMillis` INTEGER NOT NULL,
+                        `source` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS `index_official_history_points_currency_segment_timestampEpochMillis`
+                    ON `official_history_points` (`currency`, `segment`, `timestampEpochMillis`)
+                    """.trimIndent()
+                )
+            }
+        }
+    }
+}

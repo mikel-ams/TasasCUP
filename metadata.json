@@ -1,0 +1,6 @@
+{
+  "name": "TasasCUP",
+  "description": "Monitor de tasas de cambio del mercado informal y formal de Cuba (elTOQUE Web + Telegram) con histórico local, conversor y widget Glance Material 3 Expressive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,195 @@
+name: Android CI & Release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  verify:
+    name: Lint, Pruebas Unitarias y Debug Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configurar Gradle con caché
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ejecutar Android Lint (Debug)
+        run: ./gradlew :app:lintDebug --stacktrace
+
+      - name: Ejecutar pruebas unitarias y Robolectric
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Compilar APK Debug
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Subir reporte de Lint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report-debug
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Subir reporte de pruebas unitarias
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Subir APK Debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasascup-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+  release:
+    name: Compilar, Verificar y Publicar Release Firmado
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Validar versión SemVer, versionName y versionCode
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::El tag '$TAG' no cumple el formato SemVer vX.Y.Z"
+            exit 1
+          fi
+          TAG_VERSION="${BASH_REMATCH[1]}"
+
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+
+          if [[ -z "$VERSION_NAME" || "$VERSION_NAME" != "$TAG_VERSION" ]]; then
+            echo "::error::versionName ('$VERSION_NAME') en app/build.gradle.kts debe coincidir exactamente con el tag ('$TAG_VERSION')."
+            exit 1
+          fi
+
+          if [[ -z "$VERSION_CODE" || "$VERSION_CODE" -lt 1 ]]; then
+            echo "::error::versionCode ('$VERSION_CODE') debe ser un entero positivo en app/build.gradle.kts."
+            exit 1
+          fi
+
+          echo "Validación correcta: tag=$TAG, versionName=$VERSION_NAME, versionCode=$VERSION_CODE"
+
+      - name: Validar secretos de firma
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_B64" || -z "$STORE_PW" || -z "$KEY_PW" ]]; then
+            echo "::error::Faltan secretos obligatorios de firma: ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD o ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+
+      - name: Configurar Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configurar Gradle con caché
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decodificar keystore temporal de firma
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/upload-keystore.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Compilar APK Release firmado
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verificar firma del APK y generar checksum SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_SOURCE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n1)"
+          if [[ -z "$APK_SOURCE" || ! -f "$APK_SOURCE" ]]; then
+            echo "::error::No se encontró el APK release firmado."
+            exit 1
+          fi
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)"
+          if [[ -z "$APKSIGNER" || ! -x "$APKSIGNER" ]]; then
+            echo "::error::No se encontró apksigner en ANDROID_HOME/build-tools."
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE"
+
+          OUT_DIR="${RUNNER_TEMP}/release-artifacts"
+          mkdir -p "$OUT_DIR"
+          APK_NAME="TasasCUP-${GITHUB_REF_NAME}-release.apk"
+          cp "$APK_SOURCE" "${OUT_DIR}/${APK_NAME}"
+          (
+            cd "$OUT_DIR"
+            sha256sum "$APK_NAME" > SHA256SUMS.txt
+          )
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+      - name: Eliminar keystore temporal
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
+
+      - name: Publicar en GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "TasasCUP ${{ github.ref_name }}"
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}/release-artifacts/TasasCUP-${{ github.ref_name }}-release.apk
+            ${{ runner.temp }}/release-artifacts/SHA256SUMS.txt
