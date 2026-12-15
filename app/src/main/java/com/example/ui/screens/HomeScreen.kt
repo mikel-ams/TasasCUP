@@ -4,8 +4,10 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -20,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -83,6 +86,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.material3.ToggleFloatingActionButtonDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -140,6 +144,8 @@ import com.example.ui.components.RollingNumberText
 import com.example.ui.components.TopFixedBlurredHeader
 import com.example.ui.components.defaultFixedHeaderHeightDp
 import com.example.ui.components.glassTopHighlight
+import com.example.ui.components.rememberMorphingPillShape
+import com.example.ui.components.rememberMorphingToggleShape
 import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.viewmodel.HomeUiState
@@ -148,6 +154,7 @@ import com.example.ui.viewmodel.SyncStatus
 import com.example.util.Formatters
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 
 private data class HeroScrollProgress(
@@ -197,8 +204,22 @@ fun HomeScreen(
 
     val defaultHeaderHeight = defaultFixedHeaderHeightDp()
     var headerHeightDp by remember { mutableStateOf(defaultHeaderHeight) }
+    val topHeaderHazeState = rememberHazeState()
+    val gridState = rememberLazyGridState()
+    var hasInitialStaggerPlayed by rememberSaveable { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    LaunchedEffect(uiState.bundle != null) {
+        if (uiState.bundle != null && !hasInitialStaggerPlayed) {
+            delay(360)
+            hasInitialStaggerPlayed = true
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         PullToRefreshBox(
             isRefreshing = uiState.isRefreshing,
             onRefresh = {
@@ -243,12 +264,19 @@ fun HomeScreen(
             },
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = topHeaderHazeState)
                 .hazeSource(state = hazeState)
         ) {
             SharedTransitionLayout {
                 AnimatedContent(
                     targetState = uiState.selectedDetailCode,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    transitionSpec = {
+                        fadeIn(
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                        ) togetherWith fadeOut(
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium)
+                        )
+                    },
                     label = "homeDetailTransition"
                 ) { detailCode ->
                     val bundle = uiState.bundle
@@ -277,7 +305,6 @@ fun HomeScreen(
                             onClose = { onOpenDetail(null) }
                         )
                     } else {
-                        val gridState = rememberLazyGridState()
                         val density = LocalDensity.current
                         val primaryEntry = if (uiState.selectedTab == MarketTab.INFORMAL && bundle != null) {
                             bundle.informal.firstOrNull { it.code == uiState.primaryCurrency }
@@ -293,7 +320,7 @@ fun HomeScreen(
                         val defaultExpandedHeightPx = with(density) { 218.dp.roundToPx() }
                         val fontScaleExtra = (density.fontScale - 1f).coerceAtLeast(0f)
                         val collapsedTargetHeightPx = with(density) {
-                            (94f + 14f * fontScaleExtra).dp.roundToPx()
+                            (108f + 14f * fontScaleExtra).dp.roundToPx()
                         }
 
                         var headerSectionHeightPx by remember { mutableIntStateOf(defaultHeaderSectionPx) }
@@ -322,20 +349,21 @@ fun HomeScreen(
                                     val item0 = visible.firstOrNull { it.index == 0 }
                                     val item1 = visible.firstOrNull { it.index == 1 }
 
-                                    val headerAlpha = if (item0 != null && item0.size.height > 0) {
-                                        val passed = (-item0.offset.y).coerceAtLeast(0).toFloat()
-                                        (1f - passed / (item0.size.height * 0.70f)).coerceIn(0f, 1f)
-                                    } else if (gridState.firstVisibleItemIndex >= 1) {
-                                        0f
-                                    } else {
-                                        1f
-                                    }
-
                                     val heroSlotTop = when {
                                         item1 != null -> item1.offset.y
                                         gridState.firstVisibleItemIndex >= 2 -> -heroExpandedHeightPx
                                         item0 != null -> item0.offset.y + item0.size.height + gridSpacingPx
                                         else -> headerSectionHeightPx + gridSpacingPx
+                                    }
+
+                                    // Los elementos superiores alcanzan 100% transparencia justo cuando la tarjeta llega al tope superior
+                                    val initialHeroSlotTop = (headerSectionHeightPx + gridSpacingPx)
+                                        .coerceAtLeast(1)
+                                        .toFloat()
+                                    val headerAlpha = if (heroSlotTop <= 0) {
+                                        0f
+                                    } else {
+                                        (heroSlotTop.toFloat() / initialHeroSlotTop).coerceIn(0f, 1f)
                                     }
 
                                     val heroTopPx = headerHeightPx + heroSlotTop.coerceAtLeast(0)
@@ -352,6 +380,12 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+
+                        val heroBottomInGridPx = if (isHeroStickyMode) {
+                            (scrollProgress.heroTopPx - headerHeightPx).coerceAtLeast(0) + heroCurrentHeightPx
+                        } else {
+                            0
                         }
 
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -427,12 +461,29 @@ fun HomeScreen(
 
                                     val secondary = bundle.informal.filter { it.code != primaryEntry?.code }
                                     if (secondary.isNotEmpty()) {
-                                        item(span = { GridItemSpan(columns) }) {
+                                        item(key = "otras_divisas_header", span = { GridItemSpan(columns) }) {
+                                            val headerCardAlpha by remember(heroBottomInGridPx) {
+                                                derivedStateOf {
+                                                    if (!isHeroStickyMode) 1f
+                                                    else {
+                                                        val info = gridState.layoutInfo.visibleItemsInfo
+                                                            .firstOrNull { it.key == "otras_divisas_header" }
+                                                        if (info == null) 1f
+                                                        else {
+                                                            val overlap = (heroBottomInGridPx - info.offset.y).coerceAtLeast(0)
+                                                            val spanPx = info.size.height.coerceAtLeast(1).toFloat()
+                                                            (1f - overlap / spanPx).coerceIn(0f, 1f)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             Text(
                                                 text = stringResource(R.string.home_all_currencies),
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(top = 4.dp)
+                                                modifier = Modifier
+                                                    .padding(top = 4.dp)
+                                                    .graphicsLayer { alpha = headerCardAlpha }
                                             )
                                         }
                                     }
@@ -441,7 +492,26 @@ fun HomeScreen(
                                         items = secondary,
                                         key = { _, item -> item.code }
                                     ) { index, entry ->
-                                        StaggeredAppearItem(index = index) {
+                                        val cardAlpha by remember(heroBottomInGridPx, entry.code) {
+                                            derivedStateOf {
+                                                if (!isHeroStickyMode) 1f
+                                                else {
+                                                    val info = gridState.layoutInfo.visibleItemsInfo
+                                                        .firstOrNull { it.key == entry.code }
+                                                    if (info == null) 1f
+                                                    else {
+                                                        val overlap = (heroBottomInGridPx - info.offset.y).coerceAtLeast(0)
+                                                        val spanPx = info.size.height.coerceAtLeast(1).toFloat()
+                                                        (1f - overlap / spanPx).coerceIn(0f, 1f)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        StaggeredAppearItem(
+                                            index = index,
+                                            skipAnimation = hasInitialStaggerPlayed,
+                                            modifier = Modifier.graphicsLayer { alpha = cardAlpha }
+                                        ) {
                                             InformalCurrencyCard(
                                                 entry = entry,
                                                 isPrimary = false,
@@ -475,7 +545,10 @@ fun HomeScreen(
                                             items = groupedByEntity,
                                             key = { _, (entity, _) -> entity }
                                         ) { index, (entity, rates) ->
-                                            StaggeredAppearItem(index = index) {
+                                            StaggeredAppearItem(
+                                                index = index,
+                                                skipAnimation = hasInitialStaggerPlayed
+                                            ) {
                                                 FormalBankCard(entity = entity, rates = rates)
                                             }
                                         }
@@ -560,7 +633,7 @@ fun HomeScreen(
 
         if (uiState.selectedDetailCode == null) {
             TopFixedBlurredHeader(
-                hazeState = hazeState,
+                hazeState = topHeaderHazeState,
                 title = stringResource(R.string.app_name),
                 subtitle = stringResource(R.string.home_subtitle),
                 onMeasuredHeight = { headerHeightDp = it },
@@ -702,17 +775,25 @@ private fun HomeHeaderSection(
                 val labelRes = if (tab == MarketTab.INFORMAL) R.string.market_informal else R.string.market_formal
                 customItem(
                     buttonGroupContent = {
+                        val toggleInteraction = remember { MutableInteractionSource() }
+                        val toggleShape = rememberMorphingToggleShape(
+                            checked = checked,
+                            isFirst = index == 0,
+                            isLast = index == options.lastIndex,
+                            interactionSource = toggleInteraction
+                        )
                         ToggleButton(
                             checked = checked,
                             onCheckedChange = { if (it) onSelectTab(tab) },
-                            shapes = if (index == 0) {
-                                ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            } else {
-                                ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            },
+                            interactionSource = toggleInteraction,
+                            shapes = ToggleButtonShapes(
+                                shape = toggleShape,
+                                pressedShape = toggleShape,
+                                checkedShape = toggleShape
+                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .glassTopHighlight(shape = RoundedCornerShape(24.dp), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = toggleShape, fadeDistance = 18.dp)
                                 .testTag(
                                     if (tab == MarketTab.INFORMAL) "tab_informal" else "tab_formal"
                                 )
@@ -858,11 +939,15 @@ private fun HomeHeaderSection(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
+                        val retryInteraction = remember { MutableInteractionSource() }
+                        val retryShape = rememberMorphingPillShape(interactionSource = retryInteraction)
                         FilledTonalButton(
                             onClick = onRetry,
+                            interactionSource = retryInteraction,
+                            shape = retryShape,
                             modifier = Modifier
                                 .height(48.dp)
-                                .glassTopHighlight(shape = RoundedCornerShape(50), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = retryShape, fadeDistance = 18.dp)
                                 .testTag("home_error_retry_button")
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null)
@@ -904,6 +989,15 @@ private fun HeroRateCard(
     val badgeVisibility = (1f - collapseFraction * 1.75f).coerceIn(0f, 1f)
     val sourceVisibility = (1f - collapseFraction * 1.45f).coerceIn(0f, 1f)
 
+    val sharedBoundsTransform = remember {
+        BoundsTransform { _, _ ->
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        }
+    }
+
     with(sharedTransitionScope) {
         ExpressiveMorphSurface(
             onClick = onClick,
@@ -919,7 +1013,9 @@ private fun HeroRateCard(
                 }
                 .sharedBounds(
                     sharedContentState = rememberSharedContentState(key = "card_${entry.code}"),
-                    animatedVisibilityScope = animatedVisibilityScope
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = sharedBoundsTransform,
+                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
                 )
                 .testTag("hero_rate_card")
         ) {
@@ -943,7 +1039,12 @@ private fun HeroRateCard(
                             CurrencyMorphAvatar(
                                 code = entry.code,
                                 selected = true,
-                                size = avatarSize
+                                size = avatarSize,
+                                modifier = Modifier.sharedElement(
+                                    sharedContentState = rememberSharedContentState(key = "avatar_${entry.code}"),
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    boundsTransform = sharedBoundsTransform
+                                )
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(lerp(2.dp, 0.dp, collapseFraction))) {
                                 if (badgeVisibility > 0.01f) {
@@ -981,7 +1082,12 @@ private fun HeroRateCard(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "title_${entry.code}"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        boundsTransform = sharedBoundsTransform
+                                    )
                                 )
                             }
                         }
@@ -991,28 +1097,33 @@ private fun HeroRateCard(
                         AnimatedDeltaBadge(
                             delta = entry.delta24h,
                             referenceCup = entry.cup,
-                            collapseFraction = collapseFraction
+                            collapseFraction = collapseFraction,
+                            modifier = Modifier.sharedElement(
+                                sharedContentState = rememberSharedContentState(key = "delta_${entry.code}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = sharedBoundsTransform
+                            )
                         )
                     }
 
                     Spacer(Modifier.height(rowGap))
 
-                    // Número principal: disminuye exactamente un 50% (58sp -> 29sp) y cambia forma
-                    // tipográfica (ancho horizontal, tracking y grosor) al contraerse la tarjeta.
+                    // Número principal: disminuye al 75% de su tamaño original (58sp -> 43.5sp)
+                    // y se engrosa a negritas manteniendo legibilidad al contraerse la tarjeta.
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val textMeasurer = rememberTextMeasurer()
                         val density = LocalDensity.current
                         val numberText = Formatters.formatCup(entry.cup)
                         val unitText = stringResource(R.string.home_cup_unit)
 
-                        val targetFontSizeSp = lerp(58f, 29f, collapseFraction)
-                        val targetLineHeightSp = lerp(62f, 31f, collapseFraction)
+                        val targetFontSizeSp = lerp(58f, 43.5f, collapseFraction)
+                        val targetLineHeightSp = lerp(62f, 46.5f, collapseFraction)
                         val targetWeight = FontWeight(lerp(650, 950, collapseFraction).coerceIn(100, 1000))
-                        val targetScaleX = lerp(1.20f, 0.88f, collapseFraction)
-                        val targetLetterSpacing = lerp(-0.2f, -0.7f, collapseFraction).sp
-                        val unitFontSizeSp = lerp(21f, 12.5f, collapseFraction)
+                        val targetScaleX = lerp(1.12f, 0.90f, collapseFraction)
+                        val targetLetterSpacing = lerp(-0.2f, -0.5f, collapseFraction).sp
+                        val unitFontSizeSp = lerp(21f, 15.75f, collapseFraction)
 
-                        val unitReserveDp = lerp(54.dp, 34.dp, collapseFraction)
+                        val unitReserveDp = lerp(54.dp, 42.dp, collapseFraction)
                         val availableWidthPx = with(density) {
                             (maxWidth - unitReserveDp - 8.dp).toPx().coerceAtLeast(40f)
                         }
@@ -1038,13 +1149,18 @@ private fun HeroRateCard(
                             1f
                         }
                         val fittedStyle = baseCandidateStyle.copy(
-                            fontSize = (targetFontSizeSp * fitFactor).coerceAtLeast(24f).sp,
-                            lineHeight = (targetLineHeightSp * fitFactor).coerceAtLeast(26f).sp
+                            fontSize = (targetFontSizeSp * fitFactor).coerceAtLeast(32f).sp,
+                            lineHeight = (targetLineHeightSp * fitFactor).coerceAtLeast(35f).sp
                         )
 
                         Row(
                             verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.sharedBounds(
+                                sharedContentState = rememberSharedContentState(key = "rate_${entry.code}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = sharedBoundsTransform
+                            )
                         ) {
                             RollingNumberText(
                                 text = numberText,
@@ -1058,7 +1174,7 @@ private fun HeroRateCard(
                                     fontWeight = targetWeight
                                 ),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
-                                modifier = Modifier.padding(bottom = lerp(8.dp, 3.dp, collapseFraction))
+                                modifier = Modifier.padding(bottom = lerp(8.dp, 4.dp, collapseFraction))
                             )
                         }
                     }
@@ -1159,6 +1275,14 @@ private fun InformalCurrencyCard(
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope,
     onClick: () -> Unit
 ) {
+    val sharedBoundsTransform = remember {
+        BoundsTransform { _, _ ->
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        }
+    }
     with(sharedTransitionScope) {
         ExpressiveMorphSurface(
             onClick = onClick,
@@ -1169,7 +1293,9 @@ private fun InformalCurrencyCard(
                 .fillMaxWidth()
                 .sharedBounds(
                     sharedContentState = rememberSharedContentState(key = "card_${entry.code}"),
-                    animatedVisibilityScope = animatedVisibilityScope
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = sharedBoundsTransform,
+                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
                 )
                 .testTag("currency_card_${entry.code}")
         ) {
@@ -1184,10 +1310,23 @@ private fun InformalCurrencyCard(
                     CurrencyMorphAvatar(
                         code = entry.code,
                         selected = isPrimary,
-                        size = 48.dp
+                        size = 48.dp,
+                        modifier = Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(key = "avatar_${entry.code}"),
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            boundsTransform = sharedBoundsTransform
+                        )
                     )
                     Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .sharedBounds(
+                                sharedContentState = rememberSharedContentState(key = "title_${entry.code}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = sharedBoundsTransform
+                            )
+                    ) {
                         Text(
                             text = "1 ${Formatters.currencyShortCode(entry.code)}",
                             style = MaterialTheme.typography.titleMedium,
@@ -1202,7 +1341,14 @@ private fun InformalCurrencyCard(
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Row(verticalAlignment = Alignment.Bottom) {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            modifier = Modifier.sharedBounds(
+                                sharedContentState = rememberSharedContentState(key = "rate_${entry.code}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = sharedBoundsTransform
+                            )
+                        ) {
                             RollingNumberText(
                                 text = Formatters.formatCup(entry.cup),
                                 style = MaterialTheme.typography.titleLarge.merge(TabularNumericStyle),
@@ -1219,7 +1365,12 @@ private fun InformalCurrencyCard(
                         Spacer(Modifier.height(4.dp))
                         AnimatedDeltaBadge(
                             delta = entry.delta24h,
-                            referenceCup = entry.cup
+                            referenceCup = entry.cup,
+                            modifier = Modifier.sharedElement(
+                                sharedContentState = rememberSharedContentState(key = "delta_${entry.code}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                boundsTransform = sharedBoundsTransform
+                            )
                         )
                     }
                 }
@@ -1431,6 +1582,21 @@ private fun CurrencyDetailOverlay(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val sharedBoundsTransform = remember {
+        BoundsTransform { _, _ ->
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        }
+    }
+    val detailTopColor = if (isPrimary) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val detailBottomColor = MaterialTheme.colorScheme.surfaceContainerHigh
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1443,19 +1609,29 @@ private fun CurrencyDetailOverlay(
             Card(
                 shape = detailShape,
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    containerColor = detailBottomColor
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
-                    .glassTopHighlight(shape = detailShape)
                     .sharedBounds(
                         sharedContentState = rememberSharedContentState(key = "card_${entry.code}"),
-                        animatedVisibilityScope = animatedVisibilityScope
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        boundsTransform = sharedBoundsTransform,
+                        resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
                     )
+                    .glassTopHighlight(shape = detailShape)
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to detailTopColor.copy(alpha = if (isPrimary) 0.55f else 0.15f),
+                                0.55f to detailBottomColor,
+                                1.0f to detailBottomColor
+                            )
+                        )
+                        .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     Row(
@@ -1465,14 +1641,26 @@ private fun CurrencyDetailOverlay(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             CurrencyMorphAvatar(
                                 code = entry.code,
                                 selected = true,
-                                size = 56.dp
+                                size = 56.dp,
+                                modifier = Modifier.sharedElement(
+                                    sharedContentState = rememberSharedContentState(key = "avatar_${entry.code}"),
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    boundsTransform = sharedBoundsTransform
+                                )
                             )
-                            Column {
+                            Column(
+                                modifier = Modifier.sharedBounds(
+                                    sharedContentState = rememberSharedContentState(key = "title_${entry.code}"),
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    boundsTransform = sharedBoundsTransform
+                                )
+                            ) {
                                 Text(
                                     text = "1 ${entry.code}",
                                     style = MaterialTheme.typography.headlineSmall,
@@ -1481,7 +1669,9 @@ private fun CurrencyDetailOverlay(
                                 Text(
                                     text = entry.name,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1498,7 +1688,12 @@ private fun CurrencyDetailOverlay(
 
                     Row(
                         verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.sharedBounds(
+                            sharedContentState = rememberSharedContentState(key = "rate_${entry.code}"),
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            boundsTransform = sharedBoundsTransform
+                        )
                     ) {
                         RollingNumberText(
                             text = Formatters.formatCup(entry.cup),
@@ -1513,7 +1708,15 @@ private fun CurrencyDetailOverlay(
                         )
                     }
 
-                    AnimatedDeltaBadge(delta = entry.delta24h, referenceCup = entry.cup)
+                    AnimatedDeltaBadge(
+                        delta = entry.delta24h,
+                        referenceCup = entry.cup,
+                        modifier = Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(key = "delta_${entry.code}"),
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            boundsTransform = sharedBoundsTransform
+                        )
+                    )
 
                     val sourceLabel = Formatters.sourceLabel(
                         context,
@@ -1536,12 +1739,16 @@ private fun CurrencyDetailOverlay(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val convInteraction = remember { MutableInteractionSource() }
+                        val convShape = rememberMorphingPillShape(interactionSource = convInteraction)
                         FilledTonalButton(
                             onClick = onOpenConverter,
+                            interactionSource = convInteraction,
+                            shape = convShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                                .glassTopHighlight(shape = RoundedCornerShape(50), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = convShape, fadeDistance = 18.dp)
                                 .testTag("detail_converter_button")
                         ) {
                             Icon(Icons.Rounded.Calculate, contentDescription = null)
@@ -1549,12 +1756,16 @@ private fun CurrencyDetailOverlay(
                             Text(stringResource(R.string.home_open_converter))
                         }
 
+                        val histInteraction = remember { MutableInteractionSource() }
+                        val histShape = rememberMorphingPillShape(interactionSource = histInteraction)
                         OutlinedButton(
                             onClick = onOpenHistory,
+                            interactionSource = histInteraction,
+                            shape = histShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                                .glassTopHighlight(shape = RoundedCornerShape(50), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = histShape, fadeDistance = 18.dp)
                                 .testTag("detail_history_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ShowChart, contentDescription = null)
@@ -1564,12 +1775,16 @@ private fun CurrencyDetailOverlay(
                     }
 
                     if (!isPrimary) {
+                        val primaryInteraction = remember { MutableInteractionSource() }
+                        val primaryBtnShape = rememberMorphingPillShape(interactionSource = primaryInteraction)
                         Button(
                             onClick = onSetPrimary,
+                            interactionSource = primaryInteraction,
+                            shape = primaryBtnShape,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
-                                .glassTopHighlight(shape = RoundedCornerShape(50), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = primaryBtnShape, fadeDistance = 18.dp)
                                 .testTag("detail_set_primary_button")
                         ) {
                             Icon(Icons.Rounded.Star, contentDescription = null)
@@ -1613,11 +1828,15 @@ private fun EmptyRatesCard(onRetry: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val emptyRetryInteraction = remember { MutableInteractionSource() }
+            val emptyRetryShape = rememberMorphingPillShape(interactionSource = emptyRetryInteraction)
             Button(
                 onClick = onRetry,
+                interactionSource = emptyRetryInteraction,
+                shape = emptyRetryShape,
                 modifier = Modifier
                     .height(48.dp)
-                    .glassTopHighlight(shape = RoundedCornerShape(50), fadeDistance = 18.dp)
+                    .glassTopHighlight(shape = emptyRetryShape, fadeDistance = 18.dp)
                     .testTag("empty_retry_button")
             ) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null)
@@ -1631,27 +1850,36 @@ private fun EmptyRatesCard(onRetry: () -> Unit) {
 @Composable
 private fun StaggeredAppearItem(
     index: Int,
+    skipAnimation: Boolean = false,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     val reduceMotion = LocalReduceMotion.current
-    var visible by remember { mutableStateOf(reduceMotion) }
-    LaunchedEffect(Unit) {
-        if (!reduceMotion) {
-            delay((index.coerceAtMost(8) * 35).toLong())
+    val immediate = reduceMotion || skipAnimation
+    var visible by remember { mutableStateOf(immediate) }
+    LaunchedEffect(immediate) {
+        if (!immediate && !visible) {
+            delay((index.coerceAtMost(8) * 30).toLong())
             visible = true
         }
     }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + slideInVertically(
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
-        ) { it / 4 } + scaleIn(initialScale = 0.96f),
-        exit = fadeOut() + scaleOut()
-    ) {
-        content()
+    Box(modifier = modifier) {
+        if (immediate) {
+            content()
+        } else {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn() + slideInVertically(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) { it / 4 } + scaleIn(initialScale = 0.96f),
+                exit = fadeOut() + scaleOut()
+            ) {
+                content()
+            }
+        }
     }
 }
 

@@ -128,14 +128,16 @@ fun TopFixedBlurredHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = if (centerTitle) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = if (centerTitle) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -199,6 +201,7 @@ fun BackdropBlurGlassSurface(
     content: @Composable BoxScope.() -> Unit
 ) {
     val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val isDarkSurface = androidx.compose.foundation.isSystemInDarkTheme()
     val navStyle = HazeMaterials.ultraThin(containerColor = tintColor)
 
     Box(
@@ -209,14 +212,19 @@ fun BackdropBlurGlassSurface(
             .background(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        highlightColor.copy(alpha = 0.22f),
+                        highlightColor.copy(alpha = 0.24f),
                         Color.Transparent
                     )
                 ),
                 shape = shape
             )
             .border(border = border, shape = shape)
-            .glassTopHighlight(shape = shape, fadeDistance = 24.dp)
+            .glassTopHighlight(
+                shape = shape,
+                fadeDistance = 28.dp,
+                strokeWidthPx = 1.5f,
+                highlightColor = Color.White.copy(alpha = if (isDarkSurface) 0.50f else 0.90f)
+            )
     ) {
         content()
     }

@@ -194,6 +194,12 @@
     <string name="about_action_telegram_cd">Abrir canal de Telegram oficial</string>
     <string name="about_share_button">Compartir app</string>
     <string name="about_share_message">Descarga o consulta las tasas de cambio en Cuba con %1$s v%2$s (elTOQUE, CubaDivisas, BCC y Telegram con histórico de 30 días offline).</string>
+    <string name="about_share_apk_error">No se pudo preparar el archivo APK; compartiendo enlace informativo.</string>
+    <string name="about_other_apps_toggle">Otras apps</string>
+    <string name="about_app_megascu_title">MegasCU</string>
+    <string name="about_app_megascu_desc">Monitor de consumo de datos y saldo móvil en Cuba</string>
+    <string name="about_app_nautago_title">NautaGo</string>
+    <string name="about_app_nautago_desc">Cliente rápido para gestionar cuentas y sesiones Nauta</string>
     <string name="about_sources_toggle">Fuentes consultadas</string>
     <string name="about_source_eltoque_title">elTOQUE Web</string>
     <string name="about_source_eltoque_url">eltoque.com/tasas-de-cambio-cuba</string>

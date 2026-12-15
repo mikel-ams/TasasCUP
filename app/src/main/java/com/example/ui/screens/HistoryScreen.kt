@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +82,7 @@ import com.example.ui.components.TopFixedBlurredHeader
 import com.example.ui.components.chartColorForCurrency
 import com.example.ui.components.defaultFixedHeaderHeightDp
 import com.example.ui.components.glassTopHighlight
+import com.example.ui.components.rememberMorphingToggleShape
 import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.LocalTrendColors
 import com.example.ui.theme.TabularNumericStyle
@@ -90,6 +93,7 @@ import com.example.ui.viewmodel.HistoryUiState
 import com.example.util.Formatters
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -110,11 +114,17 @@ fun HistoryScreen(
     val haptic = LocalHapticFeedback.current
     val defaultHeaderHeight = defaultFixedHeaderHeightDp()
     val headerHeightDp = remember { mutableStateOf(defaultHeaderHeight) }
+    val topHeaderHazeState = rememberHazeState()
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = topHeaderHazeState)
                 .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
                 .padding(
@@ -153,6 +163,13 @@ fun HistoryScreen(
                     val checked = uiState.marketMode == mMode
                     customItem(
                         buttonGroupContent = {
+                            val marketInteraction = remember { MutableInteractionSource() }
+                            val marketShape = rememberMorphingToggleShape(
+                                checked = checked,
+                                isFirst = index == 0,
+                                isLast = index == marketModes.lastIndex,
+                                interactionSource = marketInteraction
+                            )
                             ToggleButton(
                                 checked = checked,
                                 onCheckedChange = { isChecked ->
@@ -161,15 +178,16 @@ fun HistoryScreen(
                                         onSelectMarketMode(mMode)
                                     }
                                 },
-                                shapes = if (index == 0) {
-                                    ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                } else {
-                                    ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                },
-                            modifier = Modifier
-                                .weight(1f)
-                                .glassTopHighlight(shape = RoundedCornerShape(24.dp), fadeDistance = 18.dp)
-                                .testTag("history_market_${mMode.name}")
+                                interactionSource = marketInteraction,
+                                shapes = ToggleButtonShapes(
+                                    shape = marketShape,
+                                    pressedShape = marketShape,
+                                    checkedShape = marketShape
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .glassTopHighlight(shape = marketShape, fadeDistance = 18.dp)
+                                    .testTag("history_market_${mMode.name}")
                             ) {
                                 Icon(
                                     imageVector = if (mMode == HistoryMarketMode.INFORMAL) {
@@ -249,6 +267,13 @@ fun HistoryScreen(
                 val checked = uiState.chartMode == mode
                 customItem(
                     buttonGroupContent = {
+                        val modeInteraction = remember { MutableInteractionSource() }
+                        val modeShape = rememberMorphingToggleShape(
+                            checked = checked,
+                            isFirst = index == 0,
+                            isLast = index == modes.lastIndex,
+                            interactionSource = modeInteraction
+                        )
                         ToggleButton(
                             checked = checked,
                             onCheckedChange = { isChecked ->
@@ -257,14 +282,15 @@ fun HistoryScreen(
                                     onSelectChartMode(mode)
                                 }
                             },
-                            shapes = if (index == 0) {
-                                ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            } else {
-                                ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            },
+                            interactionSource = modeInteraction,
+                            shapes = ToggleButtonShapes(
+                                shape = modeShape,
+                                pressedShape = modeShape,
+                                checkedShape = modeShape
+                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .glassTopHighlight(shape = RoundedCornerShape(24.dp), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = modeShape, fadeDistance = 18.dp)
                                 .testTag("history_mode_${mode.name}")
                         ) {
                             Icon(
@@ -339,22 +365,31 @@ fun HistoryScreen(
             ranges.forEachIndexed { index, (range, label) ->
                 customItem(
                     buttonGroupContent = {
+                        val checked = uiState.selectedRange == range
+                        val rangeInteraction = remember { MutableInteractionSource() }
+                        val rangeShape = rememberMorphingToggleShape(
+                            checked = checked,
+                            isFirst = index == 0,
+                            isLast = index == ranges.lastIndex,
+                            interactionSource = rangeInteraction
+                        )
                         ToggleButton(
-                            checked = uiState.selectedRange == range,
-                            onCheckedChange = { checked ->
-                                if (checked) {
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                if (isChecked) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectRange(range)
                                 }
                             },
-                            shapes = when (index) {
-                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                ranges.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                            },
+                            interactionSource = rangeInteraction,
+                            shapes = ToggleButtonShapes(
+                                shape = rangeShape,
+                                pressedShape = rangeShape,
+                                checkedShape = rangeShape
+                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .glassTopHighlight(shape = RoundedCornerShape(24.dp), fadeDistance = 18.dp)
+                                .glassTopHighlight(shape = rangeShape, fadeDistance = 18.dp)
                                 .testTag("history_range_${range.name}")
                         ) {
                             Text(label, maxLines = 1)
@@ -538,7 +573,7 @@ fun HistoryScreen(
         }
 
         TopFixedBlurredHeader(
-            hazeState = hazeState,
+            hazeState = topHeaderHazeState,
             title = stringResource(R.string.history_title),
             subtitle = stringResource(R.string.history_subtitle),
             onMeasuredHeight = { headerHeightDp.value = it },

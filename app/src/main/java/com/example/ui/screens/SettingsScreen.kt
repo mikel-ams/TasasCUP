@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,11 +89,14 @@ import com.example.ui.components.CurrencyMorphAvatar
 import com.example.ui.components.TopFixedBlurredHeader
 import com.example.ui.components.defaultFixedHeaderHeightDp
 import com.example.ui.components.glassTopHighlight
+import com.example.ui.components.rememberMorphingPillShape
+import com.example.ui.components.rememberMorphingToggleShape
 import com.example.ui.theme.palettePreviewSwatches
 import com.example.ui.viewmodel.SettingsUiState
 import com.example.util.Formatters
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 
 private enum class ApiKeyFeedback { NONE, SAVED, DELETED }
 
@@ -121,6 +127,7 @@ fun SettingsScreen(
     var notificationPermissionDenied by remember { mutableStateOf(false) }
     val defaultHeaderHeight = defaultFixedHeaderHeightDp()
     var headerHeightDp by remember { mutableStateOf(defaultHeaderHeight) }
+    val topHeaderHazeState = rememberHazeState()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -140,10 +147,15 @@ fun SettingsScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = topHeaderHazeState)
                 .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
                 .padding(
@@ -331,21 +343,31 @@ fun SettingsScreen(
                 themes.forEachIndexed { idx, (mode, label) ->
                     customItem(
                         buttonGroupContent = {
+                            val checked = prefs.themeMode == mode
+                            val themeInteraction = remember { MutableInteractionSource() }
+                            val themeShape = rememberMorphingToggleShape(
+                                checked = checked,
+                                isFirst = idx == 0,
+                                isLast = idx == themes.lastIndex,
+                                interactionSource = themeInteraction
+                            )
                             ToggleButton(
-                                checked = prefs.themeMode == mode,
-                                onCheckedChange = { checked ->
-                                    if (checked) {
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    if (isChecked) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSetThemeMode(mode)
                                     }
                                 },
-                                shapes = when (idx) {
-                                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                    themes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                },
+                                interactionSource = themeInteraction,
+                                shapes = ToggleButtonShapes(
+                                    shape = themeShape,
+                                    pressedShape = themeShape,
+                                    checkedShape = themeShape
+                                ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .glassTopHighlight(shape = themeShape, fadeDistance = 18.dp)
                                     .testTag("settings_theme_${mode.id}")
                             ) {
                                 Text(label, maxLines = 1)
@@ -662,7 +684,8 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (prefs.hasApiKey) {
-                    val pillBtnShape = RoundedCornerShape(50)
+                    val deleteInteraction = remember { MutableInteractionSource() }
+                    val pillBtnShape = rememberMorphingPillShape(interactionSource = deleteInteraction)
                     OutlinedButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -670,6 +693,7 @@ fun SettingsScreen(
                             onClearApiKey()
                             apiKeyFeedback = ApiKeyFeedback.DELETED
                         },
+                        interactionSource = deleteInteraction,
                         shape = pillBtnShape,
                         modifier = Modifier
                             .height(48.dp)
@@ -685,7 +709,8 @@ fun SettingsScreen(
                         Text(stringResource(R.string.settings_api_key_delete))
                     }
                 }
-                val saveBtnShape = RoundedCornerShape(50)
+                val saveInteraction = remember { MutableInteractionSource() }
+                val saveBtnShape = rememberMorphingPillShape(interactionSource = saveInteraction)
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -697,6 +722,7 @@ fun SettingsScreen(
                         }
                     },
                     enabled = apiKeyDraft.isNotBlank(),
+                    interactionSource = saveInteraction,
                     shape = saveBtnShape,
                     modifier = Modifier
                         .height(48.dp)
@@ -712,7 +738,7 @@ fun SettingsScreen(
         }
 
         TopFixedBlurredHeader(
-            hazeState = hazeState,
+            hazeState = topHeaderHazeState,
             title = stringResource(R.string.settings_title),
             subtitle = stringResource(R.string.settings_subtitle),
             onMeasuredHeight = { headerHeightDp = it },
@@ -835,7 +861,8 @@ private fun RateAlertRuleRow(
                         .weight(1f)
                         .testTag("settings_alert_input_$code")
                 )
-                val alertSaveShape = RoundedCornerShape(50)
+                val alertInteraction = remember { MutableInteractionSource() }
+                val alertSaveShape = rememberMorphingPillShape(interactionSource = alertInteraction)
                 FilledTonalButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -845,6 +872,7 @@ private fun RateAlertRuleRow(
                         }
                     },
                     enabled = parsedDraft != null,
+                    interactionSource = alertInteraction,
                     shape = alertSaveShape,
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer,

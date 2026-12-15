@@ -75,40 +75,106 @@ import com.example.util.Formatters
 import kotlin.math.abs
 
 /**
- * Contorno especular de 1px en la parte superior y esquinas superiores de tarjetas y botones,
- * desvaneciéndose verticalmente a los pocos píxeles de descender por los laterales para simular
- * un destello sutil de borde de cristal.
+ * Contorno especular de 1.5px en la parte superior y esquinas superiores de tarjetas, botones y pills,
+ * ajustándose en tiempo real incluso cuando la forma hace morphing al pulsar o seleccionar,
+ * y desvaneciéndose verticalmente al descender por los laterales para simular un borde de cristal.
  */
 fun Modifier.glassTopHighlight(
     shape: Shape,
     fadeDistance: Dp = 26.dp,
-    strokeWidthPx: Float = 1f,
+    strokeWidthPx: Float = 1.5f,
     highlightColor: Color? = null
 ): Modifier = composed {
     val isDark = isSystemInDarkTheme()
     val tint = highlightColor ?: if (isDark) {
-        Color.White.copy(alpha = 0.32f)
+        Color.White.copy(alpha = 0.36f)
     } else {
-        Color.White.copy(alpha = 0.72f)
+        Color.White.copy(alpha = 0.78f)
     }
+    val currentShape by androidx.compose.runtime.rememberUpdatedState(shape)
+    val currentTint by androidx.compose.runtime.rememberUpdatedState(tint)
+    val currentFade by androidx.compose.runtime.rememberUpdatedState(fadeDistance)
+    val currentStroke by androidx.compose.runtime.rememberUpdatedState(strokeWidthPx)
+
     drawWithContent {
         drawContent()
-        if (size.width <= 0f || size.height <= 0f) return@drawWithContent
-        val fadePx = minOf(fadeDistance.toPx(), size.height * 0.48f).coerceAtLeast(2f)
+        if (size.width <= 0f || size.height <= 0f || currentTint.alpha <= 0.004f) return@drawWithContent
+        val fadePx = minOf(currentFade.toPx(), size.height * 0.48f).coerceAtLeast(2f)
         val brush = Brush.verticalGradient(
-            0.0f to tint,
-            0.38f to tint.copy(alpha = tint.alpha * 0.42f),
+            0.0f to currentTint,
+            0.34f to currentTint.copy(alpha = currentTint.alpha * 0.45f),
             1.0f to Color.Transparent,
             startY = 0f,
             endY = fadePx
         )
-        val outline = shape.createOutline(size, layoutDirection, this)
+        val outline = currentShape.createOutline(size, layoutDirection, this)
         drawOutline(
             outline = outline,
             brush = brush,
-            style = Stroke(width = strokeWidthPx)
+            style = Stroke(width = currentStroke)
         )
     }
+}
+
+@Composable
+fun rememberMorphingToggleShape(
+    checked: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
+    interactionSource: MutableInteractionSource,
+    outerCorner: Dp = 24.dp,
+    checkedInnerCorner: Dp = 24.dp,
+    uncheckedInnerCorner: Dp = 10.dp,
+    pressedOuterCorner: Dp = 16.dp,
+    pressedInnerCorner: Dp = 6.dp
+): Shape {
+    val reduceMotion = LocalReduceMotion.current
+    val pressed by interactionSource.collectIsPressedAsState()
+    val cornerSpec = if (reduceMotion) snap() else spring<Dp>(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = Spring.StiffnessMedium
+    )
+    val outer by animateDpAsState(
+        targetValue = if (pressed) pressedOuterCorner else outerCorner,
+        animationSpec = cornerSpec,
+        label = "morphToggleOuter"
+    )
+    val inner by animateDpAsState(
+        targetValue = when {
+            pressed -> pressedInnerCorner
+            checked -> checkedInnerCorner
+            else -> uncheckedInnerCorner
+        },
+        animationSpec = cornerSpec,
+        label = "morphToggleInner"
+    )
+    val start = if (isFirst) outer else inner
+    val end = if (isLast) outer else inner
+    return RoundedCornerShape(
+        topStart = start,
+        bottomStart = start,
+        topEnd = end,
+        bottomEnd = end
+    )
+}
+
+@Composable
+fun rememberMorphingPillShape(
+    interactionSource: MutableInteractionSource,
+    restingCorner: Dp = 24.dp,
+    pressedCorner: Dp = 12.dp
+): Shape {
+    val reduceMotion = LocalReduceMotion.current
+    val pressed by interactionSource.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) pressedCorner else restingCorner,
+        animationSpec = if (reduceMotion) snap() else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "morphPillCorner"
+    )
+    return RoundedCornerShape(corner)
 }
 
 class MorphPolygonShape(
@@ -343,10 +409,13 @@ fun AnimatedDeltaBadge(
         else -> stringResource(R.string.delta_flat_cd)
     }
 
+    val badgeShape = RoundedCornerShape(50)
     Surface(
-        modifier = modifier.semantics { contentDescription = cdText },
+        modifier = modifier
+            .glassTopHighlight(shape = badgeShape, fadeDistance = 12.dp, strokeWidthPx = 1.5f)
+            .semantics { contentDescription = cdText },
         color = containerColor,
-        shape = RoundedCornerShape(50)
+        shape = badgeShape
     ) {
         Row(
             modifier = Modifier.padding(horizontal = hPad, vertical = vPad),

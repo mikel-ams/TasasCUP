@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,6 +75,7 @@ import com.example.ui.viewmodel.ConverterUiState
 import com.example.util.Formatters
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 
 @Composable
 fun ConverterScreen(
@@ -91,11 +93,17 @@ fun ConverterScreen(
     val isWide = widthSizeClass != WindowWidthSizeClass.Compact
     val defaultHeaderHeight = defaultFixedHeaderHeightDp()
     var headerHeightDp by remember { mutableStateOf(defaultHeaderHeight) }
+    val topHeaderHazeState = rememberHazeState()
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = topHeaderHazeState)
                 .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
                 .padding(
@@ -166,7 +174,7 @@ fun ConverterScreen(
         }
 
         TopFixedBlurredHeader(
-            hazeState = hazeState,
+            hazeState = topHeaderHazeState,
             title = stringResource(R.string.converter_title),
             subtitle = stringResource(R.string.converter_subtitle),
             onMeasuredHeight = { headerHeightDp = it },

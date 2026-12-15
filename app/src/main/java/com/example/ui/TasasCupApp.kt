@@ -9,6 +9,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -93,6 +94,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.ui.components.BackdropBlurGlassSurface
 import com.example.ui.components.BottomProgressiveBlurOverlay
+import com.example.ui.components.glassTopHighlight
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.ConverterScreen
 import com.example.ui.screens.HistoryScreen
@@ -274,17 +276,17 @@ fun TasasCupApp(
                             val dir = if (toIdx >= fromIdx) 1 else -1
                             fadeIn(
                                 animationSpec = tween(
-                                    durationMillis = 210,
-                                    delayMillis = 50,
+                                    durationMillis = 175,
+                                    delayMillis = 95,
                                     easing = FastOutSlowInEasing
                                 )
                             ) + slideInHorizontally(
                                 animationSpec = tween(
-                                    durationMillis = 240,
-                                    delayMillis = 30,
+                                    durationMillis = 185,
+                                    delayMillis = 95,
                                     easing = FastOutSlowInEasing
                                 ),
-                                initialOffsetX = { width -> dir * (width / 16) }
+                                initialOffsetX = { width -> dir * (width / 22) }
                             )
                         }
                     },
@@ -297,15 +299,15 @@ fun TasasCupApp(
                             val dir = if (toIdx >= fromIdx) 1 else -1
                             fadeOut(
                                 animationSpec = tween(
-                                    durationMillis = 120,
+                                    durationMillis = 85,
                                     easing = FastOutSlowInEasing
                                 )
                             ) + slideOutHorizontally(
                                 animationSpec = tween(
-                                    durationMillis = 150,
+                                    durationMillis = 85,
                                     easing = FastOutSlowInEasing
                                 ),
-                                targetOffsetX = { width -> -dir * (width / 16) }
+                                targetOffsetX = { width -> -dir * (width / 24) }
                             )
                         }
                     },
@@ -315,17 +317,17 @@ fun TasasCupApp(
                         } else {
                             fadeIn(
                                 animationSpec = tween(
-                                    durationMillis = 210,
-                                    delayMillis = 50,
+                                    durationMillis = 175,
+                                    delayMillis = 95,
                                     easing = FastOutSlowInEasing
                                 )
                             ) + slideInHorizontally(
                                 animationSpec = tween(
-                                    durationMillis = 240,
-                                    delayMillis = 30,
+                                    durationMillis = 185,
+                                    delayMillis = 95,
                                     easing = FastOutSlowInEasing
                                 ),
-                                initialOffsetX = { width -> -(width / 16) }
+                                initialOffsetX = { width -> -(width / 22) }
                             )
                         }
                     },
@@ -335,15 +337,15 @@ fun TasasCupApp(
                         } else {
                             fadeOut(
                                 animationSpec = tween(
-                                    durationMillis = 120,
+                                    durationMillis = 85,
                                     easing = FastOutSlowInEasing
                                 )
                             ) + slideOutHorizontally(
                                 animationSpec = tween(
-                                    durationMillis = 150,
+                                    durationMillis = 85,
                                     easing = FastOutSlowInEasing
                                 ),
-                                targetOffsetX = { width -> width / 16 }
+                                targetOffsetX = { width -> width / 24 }
                             )
                         }
                     },
@@ -506,13 +508,29 @@ private fun FloatingBottomNavBar(
                     label = "floatingNavContentColor"
                 )
 
+                val pillCorner by animateDpAsState(
+                    targetValue = if (pressed) 16.dp else 24.dp,
+                    animationSpec = if (reduceMotion) snap() else spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "floatingNavPillCorner"
+                )
+                val navPillShape = RoundedCornerShape(pillCorner)
+
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = navPillShape,
                     color = pillColor,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .widthIn(min = 48.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(navPillShape)
+                        .glassTopHighlight(
+                            shape = navPillShape,
+                            fadeDistance = 18.dp,
+                            strokeWidthPx = 1.5f,
+                            highlightColor = Color.White.copy(alpha = if (isSelected) 0.78f else 0f)
+                        )
                         .semantics { selected = isSelected }
                         .clickable(
                             interactionSource = interactionSource,
