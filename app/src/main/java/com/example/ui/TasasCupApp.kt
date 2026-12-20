@@ -1,13 +1,16 @@
 package com.example.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -18,12 +21,9 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
@@ -42,18 +43,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ShowChart
-import androidx.compose.material.icons.automirrored.outlined.ShowChart
-import androidx.compose.material.icons.filled.Calculate
-import androidx.compose.material.icons.filled.CurrencyExchange
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.Calculate
-import androidx.compose.material.icons.outlined.CurrencyExchange
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -66,22 +55,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination
@@ -92,8 +95,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.domain.model.RateEntry
+import com.example.domain.model.RateHistoryPoint
 import com.example.ui.components.BackdropBlurGlassSurface
 import com.example.ui.components.BottomProgressiveBlurOverlay
+import com.example.ui.components.ConfirmPrimaryCurrencyDialog
+import com.example.ui.components.CurrencyDetailOverlay
+import com.example.ui.components.ExpressiveAnimatedNavIcon
+import com.example.ui.components.NavIconKind
 import com.example.ui.components.glassTopHighlight
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.ConverterScreen
@@ -101,14 +110,16 @@ import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.ConverterViewModel
 import com.example.ui.viewmodel.HistoryViewModel
 import com.example.ui.viewmodel.HomeViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import java.io.File
 
 @Serializable data object HomeRoute
 @Serializable data object HistoryRoute
@@ -119,8 +130,7 @@ import kotlinx.serialization.Serializable
 private data class TopDestination(
     val route: Any,
     @StringRes val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
+    val iconKind: NavIconKind,
     val testTag: String
 )
 
@@ -128,45 +138,41 @@ private val TopDestinations = listOf(
     TopDestination(
         route = HomeRoute,
         labelRes = R.string.nav_home,
-        selectedIcon = Icons.Filled.CurrencyExchange,
-        unselectedIcon = Icons.Outlined.CurrencyExchange,
+        iconKind = NavIconKind.HOME_CUP_EXCHANGE,
         testTag = "nav_home"
     ),
     TopDestination(
         route = HistoryRoute,
         labelRes = R.string.nav_history,
-        selectedIcon = Icons.AutoMirrored.Filled.ShowChart,
-        unselectedIcon = Icons.AutoMirrored.Outlined.ShowChart,
+        iconKind = NavIconKind.HISTORY_LINE,
         testTag = "nav_history"
     ),
     TopDestination(
         route = ConverterRoute,
         labelRes = R.string.nav_converter,
-        selectedIcon = Icons.Filled.Calculate,
-        unselectedIcon = Icons.Outlined.Calculate,
+        iconKind = NavIconKind.CONVERTER_CALC,
         testTag = "nav_converter"
     ),
     TopDestination(
         route = SettingsRoute,
         labelRes = R.string.nav_settings,
-        selectedIcon = Icons.Filled.Settings,
-        unselectedIcon = Icons.Outlined.Settings,
+        iconKind = NavIconKind.SETTINGS_GEAR,
         testTag = "nav_settings"
     ),
     TopDestination(
         route = AboutRoute,
         labelRes = R.string.nav_about,
-        selectedIcon = Icons.Filled.Info,
-        unselectedIcon = Icons.Outlined.Info,
+        iconKind = NavIconKind.ABOUT_INFO,
         testTag = "nav_about"
     )
 )
 
-private fun NavDestination?.topRouteIndex(): Int {
-    if (this == null) return 0
-    return TopDestinations.indexOfFirst { hasRoute(it.route::class) }.takeIf { it >= 0 } ?: 0
+private class DetailOverlayCache {
+    var entry: RateEntry? = null
+    var history: List<RateHistoryPoint> = emptyList()
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun TasasCupApp(
     widthSizeClass: WindowWidthSizeClass,
@@ -175,15 +181,74 @@ fun TasasCupApp(
     homeViewModel: HomeViewModel = hiltViewModel(),
     historyViewModel: HistoryViewModel = hiltViewModel(),
     converterViewModel: ConverterViewModel = hiltViewModel(),
-    settingsViewModel: SettingsViewModel = hiltViewModel()
+    settingsViewModel: SettingsViewModel = hiltViewModel(),
+    appUpdateViewModel: AppUpdateViewModel = hiltViewModel()
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val useNavigationRail = widthSizeClass != WindowWidthSizeClass.Compact
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val reduceMotion = LocalReduceMotion.current
     val hazeState = rememberHazeState()
+    val detailBackdropHazeState = rememberHazeState()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
+    val installLaunchErrorMsg = stringResource(R.string.updates_install_launch_error)
+    val isOnHome = currentDestination?.hasRoute<HomeRoute>() == true
+    var pendingPrimaryCurrency by rememberSaveable { mutableStateOf<String?>(null) }
+    val detailCache = remember { DetailOverlayCache() }
+
+    fun launchApkInstaller(apkFile: File) {
+        try {
+            context.startActivity(appUpdateViewModel.buildInstallIntent(apkFile))
+        } catch (_: Exception) {
+            Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        try {
+            context.startActivity(appUpdateViewModel.buildInstallPermissionIntent())
+        } catch (_: Exception) {
+            Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(appUpdateViewModel, context) {
+        appUpdateViewModel.autoInstallRequests.collect { apkFile ->
+            if (appUpdateViewModel.canInstallPackages()) {
+                launchApkInstaller(apkFile)
+            }
+        }
+    }
+
+    val detailEntry = remember(homeState.selectedDetailCode, homeState.bundle) {
+        homeState.selectedDetailCode?.let { code ->
+            homeState.bundle?.informal?.firstOrNull { it.code == code }
+        }
+    }
+    if (detailEntry != null) {
+        detailCache.entry = detailEntry
+        detailCache.history = homeState.detailHistory7d
+    }
+    val activeDetailEntry = detailEntry ?: detailCache.entry
+    val activeDetailHistory = if (detailEntry != null) homeState.detailHistory7d else detailCache.history
+
+    LaunchedEffect(isOnHome) {
+        if (!isOnHome && homeState.selectedDetailCode != null) {
+            homeViewModel.openDetail(null)
+        }
+    }
+
+    BackHandler(enabled = pendingPrimaryCurrency != null) {
+        pendingPrimaryCurrency = null
+    }
+    BackHandler(enabled = isOnHome && detailEntry != null && pendingPrimaryCurrency == null) {
+        homeViewModel.openDetail(null)
+    }
 
     fun navigateTo(route: Any) {
         navController.navigate(route) {
@@ -211,12 +276,18 @@ fun TasasCupApp(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
-        Box(
+        SharedTransitionLayout(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            Row(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hazeSource(state = detailBackdropHazeState)
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
                 if (useNavigationRail) {
                     NavigationRail(
                         modifier = Modifier
@@ -233,7 +304,7 @@ fun TasasCupApp(
                                 selected = selected,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    tapTrigger++
+                                    if (selected) tapTrigger++
                                     navigateTo(dest.route)
                                 },
                                 interactionSource = interactionSource,
@@ -263,170 +334,164 @@ fun TasasCupApp(
                     }
                 }
 
-                val reduceMotion = LocalReduceMotion.current
-                NavHost(
-                    navController = navController,
-                    startDestination = HomeRoute,
-                    enterTransition = {
-                        if (reduceMotion) {
-                            EnterTransition.None
-                        } else {
-                            val fromIdx = initialState.destination.topRouteIndex()
-                            val toIdx = targetState.destination.topRouteIndex()
-                            val dir = if (toIdx >= fromIdx) 1 else -1
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = 175,
-                                    delayMillis = 95,
-                                    easing = FastOutSlowInEasing
-                                )
-                            ) + slideInHorizontally(
-                                animationSpec = tween(
-                                    durationMillis = 185,
-                                    delayMillis = 95,
-                                    easing = FastOutSlowInEasing
-                                ),
-                                initialOffsetX = { width -> dir * (width / 22) }
-                            )
-                        }
-                    },
-                    exitTransition = {
-                        if (reduceMotion) {
-                            ExitTransition.None
-                        } else {
-                            val fromIdx = initialState.destination.topRouteIndex()
-                            val toIdx = targetState.destination.topRouteIndex()
-                            val dir = if (toIdx >= fromIdx) 1 else -1
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = 85,
-                                    easing = FastOutSlowInEasing
-                                )
-                            ) + slideOutHorizontally(
-                                animationSpec = tween(
-                                    durationMillis = 85,
-                                    easing = FastOutSlowInEasing
-                                ),
-                                targetOffsetX = { width -> -dir * (width / 24) }
-                            )
-                        }
-                    },
-                    popEnterTransition = {
-                        if (reduceMotion) {
-                            EnterTransition.None
-                        } else {
-                            fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = 175,
-                                    delayMillis = 95,
-                                    easing = FastOutSlowInEasing
-                                )
-                            ) + slideInHorizontally(
-                                animationSpec = tween(
-                                    durationMillis = 185,
-                                    delayMillis = 95,
-                                    easing = FastOutSlowInEasing
-                                ),
-                                initialOffsetX = { width -> -(width / 22) }
-                            )
-                        }
-                    },
-                    popExitTransition = {
-                        if (reduceMotion) {
-                            ExitTransition.None
-                        } else {
-                            fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = 85,
-                                    easing = FastOutSlowInEasing
-                                )
-                            ) + slideOutHorizontally(
-                                animationSpec = tween(
-                                    durationMillis = 85,
-                                    easing = FastOutSlowInEasing
-                                ),
-                                targetOffsetX = { width -> width / 24 }
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clipToBounds()
+                        .background(MaterialTheme.colorScheme.background)
+                        .hazeSource(state = hazeState)
                 ) {
-                    composable<HomeRoute> {
-                        val state by homeViewModel.uiState.collectAsStateWithLifecycle()
-                        HomeScreen(
-                            uiState = state,
-                            widthSizeClass = widthSizeClass,
-                            hazeState = hazeState,
-                            onSelectTab = homeViewModel::selectTab,
-                            onRefresh = { homeViewModel.refresh(forceRefresh = true) },
-                            onOpenDetail = homeViewModel::openDetail,
-                            onSetPrimaryCurrency = homeViewModel::setPrimaryCurrency,
-                            onNavigateToConverter = { code ->
-                                converterViewModel.selectCurrency(code)
-                                navigateTo(ConverterRoute)
-                            },
-                            onNavigateToHistory = { code ->
-                                historyViewModel.selectInformalCurrencyFromHome(code)
-                                navigateTo(HistoryRoute)
-                            },
-                            onDismissError = homeViewModel::dismissError
-                        )
-                    }
+                    NavHost(
+                        navController = navController,
+                        startDestination = HomeRoute,
+                        enterTransition = {
+                            if (reduceMotion) {
+                                EnterTransition.None
+                            } else {
+                                fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = 170,
+                                        delayMillis = 75,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                ) + scaleIn(
+                                    initialScale = 0.985f,
+                                    animationSpec = tween(
+                                        durationMillis = 170,
+                                        delayMillis = 75,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
+                            }
+                        },
+                        exitTransition = {
+                            if (reduceMotion) {
+                                ExitTransition.None
+                            } else {
+                                fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = 80,
+                                        easing = LinearOutSlowInEasing
+                                    )
+                                )
+                            }
+                        },
+                        popEnterTransition = {
+                            if (reduceMotion) {
+                                EnterTransition.None
+                            } else {
+                                fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = 170,
+                                        delayMillis = 75,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                ) + scaleIn(
+                                    initialScale = 0.985f,
+                                    animationSpec = tween(
+                                        durationMillis = 170,
+                                        delayMillis = 75,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
+                            }
+                        },
+                        popExitTransition = {
+                            if (reduceMotion) {
+                                ExitTransition.None
+                            } else {
+                                fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = 80,
+                                        easing = LinearOutSlowInEasing
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        composable<HomeRoute> {
+                            HomeScreen(
+                                uiState = homeState,
+                                widthSizeClass = widthSizeClass,
+                                sharedTransitionScope = this@SharedTransitionLayout,
+                                onSelectTab = homeViewModel::selectTab,
+                                onRefresh = { homeViewModel.refresh(forceRefresh = true) },
+                                onOpenDetail = homeViewModel::openDetail,
+                                onNavigateToConverter = { code ->
+                                    converterViewModel.selectCurrency(code)
+                                    navigateTo(ConverterRoute)
+                                },
+                                onDismissError = homeViewModel::dismissError
+                            )
+                        }
 
-                    composable<HistoryRoute> {
-                        val state by historyViewModel.uiState.collectAsStateWithLifecycle()
-                        HistoryScreen(
-                            uiState = state,
-                            hazeState = hazeState,
-                            onSelectMarketMode = historyViewModel::selectMarketMode,
-                            onSelectBccSegment = historyViewModel::selectBccSegment,
-                            onSelectCurrency = historyViewModel::selectCurrency,
-                            onSelectRange = historyViewModel::selectRange,
-                            onSelectChartMode = historyViewModel::selectChartMode,
-                            onToggleComparisonCurrency = historyViewModel::toggleComparisonCurrency
-                        )
-                    }
+                        composable<HistoryRoute> {
+                            val state by historyViewModel.uiState.collectAsStateWithLifecycle()
+                            HistoryScreen(
+                                uiState = state,
+                                onSelectMarketMode = historyViewModel::selectMarketMode,
+                                onSelectBccSegment = historyViewModel::selectBccSegment,
+                                onSelectCurrency = historyViewModel::selectCurrency,
+                                onSelectRange = historyViewModel::selectRange,
+                                onSelectChartMode = historyViewModel::selectChartMode,
+                                onToggleComparisonCurrency = historyViewModel::toggleComparisonCurrency
+                            )
+                        }
 
-                    composable<ConverterRoute> {
-                        val state by converterViewModel.uiState.collectAsStateWithLifecycle()
-                        ConverterScreen(
-                            uiState = state,
-                            widthSizeClass = widthSizeClass,
-                            hazeState = hazeState,
-                            onSelectCurrency = converterViewModel::selectCurrency,
-                            onToggleDirection = converterViewModel::toggleDirection,
-                            onAppendDigit = converterViewModel::appendDigit,
-                            onBackspace = converterViewModel::backspace,
-                            onClear = converterViewModel::clear,
-                            onQuickAmount = converterViewModel::setQuickAmount
-                        )
-                    }
+                        composable<ConverterRoute> {
+                            val state by converterViewModel.uiState.collectAsStateWithLifecycle()
+                            ConverterScreen(
+                                uiState = state,
+                                widthSizeClass = widthSizeClass,
+                                onSelectCurrency = converterViewModel::selectCurrency,
+                                onToggleDirection = converterViewModel::toggleDirection,
+                                onAdjustRateOffset = converterViewModel::adjustRateOffset,
+                                onSetRateOffsetText = converterViewModel::setRateOffsetText,
+                                onResetRateOffset = converterViewModel::resetRateOffset,
+                                onAppendDigit = converterViewModel::appendDigit,
+                                onBackspace = converterViewModel::backspace,
+                                onClear = converterViewModel::clear,
+                                onQuickAmount = converterViewModel::setQuickAmount
+                            )
+                        }
 
-                    composable<SettingsRoute> {
-                        val state by settingsViewModel.uiState.collectAsStateWithLifecycle()
-                        SettingsScreen(
-                            uiState = state,
-                            hazeState = hazeState,
-                            onSetPrimaryCurrency = settingsViewModel::setPrimaryCurrency,
-                            onSetSyncInterval = settingsViewModel::setSyncIntervalMinutes,
-                            onSetThemeMode = settingsViewModel::setThemeMode,
-                            onSetAccentPalette = settingsViewModel::setAccentPalette,
-                            onSetDynamicColor = settingsViewModel::setDynamicColor,
-                            onSetRateAlertsEnabled = settingsViewModel::setRateAlertsEnabled,
-                            onUpdateRateAlertRule = settingsViewModel::updateRateAlertRule,
-                            onSetSyncSourcePreference = settingsViewModel::setSyncSourcePreference,
-                            onSetIncludeBccOfficial = settingsViewModel::setIncludeBccOfficial,
-                            onSaveApiKey = settingsViewModel::saveApiKey,
-                            onClearApiKey = settingsViewModel::clearApiKey
-                        )
-                    }
+                        composable<SettingsRoute> {
+                            val state by settingsViewModel.uiState.collectAsStateWithLifecycle()
+                            SettingsScreen(
+                                uiState = state,
+                                onSetPrimaryCurrency = settingsViewModel::setPrimaryCurrency,
+                                onSetSecondaryAlertCurrency = settingsViewModel::setSecondaryAlertCurrency,
+                                onSetSyncInterval = settingsViewModel::setSyncIntervalMinutes,
+                                onSetThemeMode = settingsViewModel::setThemeMode,
+                                onSetAccentPalette = settingsViewModel::setAccentPalette,
+                                onSetDynamicColor = settingsViewModel::setDynamicColor,
+                                onSetRateAlertsEnabled = settingsViewModel::setRateAlertsEnabled,
+                                onUpdateRateAlertConfig = settingsViewModel::updateRateAlertConfig,
+                                onSetIncludeBccOfficial = settingsViewModel::setIncludeBccOfficial,
+                                updateState = updateState,
+                                onCheckForUpdates = appUpdateViewModel::checkForUpdates,
+                                onDownloadUpdate = appUpdateViewModel::downloadUpdate,
+                                onCancelUpdateDownload = appUpdateViewModel::cancelDownload,
+                                onInstallUpdate = ::launchApkInstaller,
+                                onOpenInstallPermissionSettings = ::openInstallPermissionSettings,
+                                onRefreshInstallPermission = appUpdateViewModel::refreshInstallPermission
+                            )
+                        }
 
-                    composable<AboutRoute> {
-                        val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
-                        AboutScreen(
-                            hazeState = hazeState,
-                            liveCurrenciesCount = homeState.bundle?.informal?.size ?: 0
-                        )
+                        composable<AboutRoute> {
+                            AboutScreen(
+                                liveCurrenciesCount = homeState.bundle?.informal?.size ?: 0,
+                                updateState = updateState,
+                                onCheckForUpdates = appUpdateViewModel::checkForUpdates,
+                                onDownloadUpdate = appUpdateViewModel::downloadUpdate,
+                                onCancelUpdateDownload = appUpdateViewModel::cancelDownload,
+                                onInstallUpdate = ::launchApkInstaller,
+                                onOpenInstallPermissionSettings = ::openInstallPermissionSettings,
+                                onRefreshInstallPermission = appUpdateViewModel::refreshInstallPermission
+                            )
+                        }
                     }
                 }
             }
@@ -438,20 +503,67 @@ fun TasasCupApp(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
 
-            // Barra de navegación flotante posicionada más abajo con cristal desenfocado Haze
-            if (!useNavigationRail) {
-                FloatingBottomNavBar(
-                    currentDestination = currentDestination,
-                    hazeState = hazeState,
-                    onSelectDestination = { dest ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        navigateTo(dest.route)
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 4.dp)
-                )
+                    // Barra de navegación flotante posicionada más abajo con cristal desenfocado Haze
+                    if (!useNavigationRail) {
+                        FloatingBottomNavBar(
+                            currentDestination = currentDestination,
+                            hazeState = hazeState,
+                            onSelectDestination = { dest ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                navigateTo(dest.route)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 4.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = isOnHome && detailEntry != null,
+                    enter = if (reduceMotion) EnterTransition.None else fadeIn(
+                        tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    ),
+                    exit = if (reduceMotion) ExitTransition.None else fadeOut(
+                        tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    )
+                ) {
+                    activeDetailEntry?.let { entry ->
+                        CurrencyDetailOverlay(
+                            entry = entry,
+                            history7d = activeDetailHistory,
+                            isPrimary = entry.code == homeState.primaryCurrency,
+                            backdropHazeState = detailBackdropHazeState,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedVisibility,
+                            onSetPrimary = { pendingPrimaryCurrency = entry.code },
+                            onOpenConverter = {
+                                homeViewModel.openDetail(null)
+                                converterViewModel.selectCurrency(entry.code)
+                                navigateTo(ConverterRoute)
+                            },
+                            onOpenHistory = {
+                                homeViewModel.openDetail(null)
+                                historyViewModel.selectInformalCurrencyFromHome(entry.code)
+                                navigateTo(HistoryRoute)
+                            },
+                            onClose = { homeViewModel.openDetail(null) }
+                        )
+                    }
+                }
+
+                pendingPrimaryCurrency?.let { candidateCode ->
+                    ConfirmPrimaryCurrencyDialog(
+                        targetCode = candidateCode,
+                        onConfirm = {
+                            pendingPrimaryCurrency = null
+                            homeViewModel.setPrimaryCurrency(candidateCode)
+                            homeViewModel.openDetail(null)
+                        },
+                        onDismiss = { pendingPrimaryCurrency = null }
+                    )
+                }
             }
         }
     }
@@ -465,128 +577,295 @@ private fun FloatingBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val navPillShape = RoundedCornerShape(24.dp)
+    val navBarShape = RoundedCornerShape(32.dp)
+    val innerTrackShape = RoundedCornerShape(26.dp)
+
+    val selectedIndex = TopDestinations.indexOfFirst {
+        currentDestination?.hasRoute(it.route::class) == true
+    }.takeIf { it >= 0 } ?: 0
+
+    val resolvedLabels = TopDestinations.map { stringResource(it.labelRes) }
+    val collapsedWidthPx = with(density) { 48.dp.toPx() }
+    val spacingPx = with(density) { 2.dp.toPx() }
+    val expandedChromePx = with(density) { (12.dp + 24.dp + 5.dp + 12.dp).toPx() }
+
+    // Anchos finales pre-calculados para que el indicador adopte el tamaño del tab destino
+    // desde el primer frame del recorrido (sin encogerse al ancho solo-ícono durante el viaje).
+    val targetExpandedWidthsPx = remember(resolvedLabels, labelStyle, density) {
+        resolvedLabels.map { label ->
+            val labelW = textMeasurer.measure(
+                text = label,
+                style = labelStyle,
+                maxLines = 1,
+                softWrap = false
+            ).size.width.toFloat()
+            max(collapsedWidthPx, expandedChromePx + labelW)
+        }
+    }
+
+    val measuredRowBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+    val computedTargetOffsetPx = selectedIndex * (collapsedWidthPx + spacingPx)
+    val computedTargetWidthPx = targetExpandedWidthsPx.getOrElse(selectedIndex) { collapsedWidthPx }
+
+    var isReady by remember { mutableStateOf(false) }
+    var selectedTabPressed by remember { mutableStateOf(false) }
+    var rowMaxWidthPx by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        isReady = true
+    }
+
+    val slideOffsetSpec = if (!isReady || reduceMotion) {
+        snap()
+    } else {
+        spring<Float>(
+            dampingRatio = 0.68f,
+            stiffness = 560f
+        )
+    }
+    val slideWidthSpec = if (!isReady || reduceMotion) {
+        snap()
+    } else {
+        spring<Float>(
+            dampingRatio = 0.72f,
+            stiffness = 620f
+        )
+    }
+
+    val indicatorOffsetPxState = animateFloatAsState(
+        targetValue = computedTargetOffsetPx,
+        animationSpec = slideOffsetSpec,
+        label = "floatingNavIndicatorOffset"
+    )
+    val indicatorWidthPxState = animateFloatAsState(
+        targetValue = computedTargetWidthPx,
+        animationSpec = slideWidthSpec,
+        label = "floatingNavIndicatorWidth"
+    )
+
+    val indicatorPressScale by animateFloatAsState(
+        targetValue = if (selectedTabPressed && !reduceMotion) 0.94f else 1f,
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else if (selectedTabPressed) {
+            tween(durationMillis = 80, easing = FastOutSlowInEasing)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
+        label = "floatingNavIndicatorPressScale"
+    )
 
     BackdropBlurGlassSurface(
         hazeState = hazeState,
-        shape = RoundedCornerShape(32.dp),
+        shape = navBarShape,
         tintColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(
             width = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)
         ),
         shadowElevation = 10.dp,
-        modifier = modifier.testTag("floating_nav_bar")
+        modifier = modifier
+            .clip(navBarShape)
+            .testTag("floating_nav_bar")
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .clip(innerTrackShape)
+                .onGloballyPositioned { coords ->
+                    val w = coords.size.width.toFloat()
+                    if (w > 0f && abs(w - rowMaxWidthPx) > 0.5f) {
+                        rowMaxWidthPx = w
+                    }
+                }
         ) {
-            TopDestinations.forEach { dest ->
-                val isSelected = currentDestination?.hasRoute(dest.route::class) == true
-                val interactionSource = remember { MutableInteractionSource() }
-                val pressed by interactionSource.collectIsPressedAsState()
-                var tapTrigger by remember { mutableIntStateOf(0) }
-
-                val pillColor by animateColorAsState(
-                    targetValue = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    },
-                    animationSpec = if (reduceMotion) snap() else spring(
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
-                    label = "floatingNavPillColor"
-                )
-                val contentColor by animateColorAsState(
-                    targetValue = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    label = "floatingNavContentColor"
-                )
-
-                val pillCorner by animateDpAsState(
-                    targetValue = if (pressed) 16.dp else 24.dp,
-                    animationSpec = if (reduceMotion) snap() else spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "floatingNavPillCorner"
-                )
-                val navPillShape = RoundedCornerShape(pillCorner)
-
-                Surface(
-                    shape = navPillShape,
-                    color = pillColor,
+            // Indicador único deslizante recortado y acotado dentro de la barra (nunca se desborda)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(innerTrackShape),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .widthIn(min = 48.dp)
+                        .fillMaxHeight()
+                        .layout { measurable, constraints ->
+                            val maxW = constraints.maxWidth.coerceAtLeast(0)
+                            val targetW = indicatorWidthPxState.value.roundToInt()
+                                .coerceIn(0, maxW)
+                            val placeable = measurable.measure(
+                                constraints.copy(minWidth = targetW, maxWidth = targetW)
+                            )
+                            layout(targetW, placeable.height) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
+                        .graphicsLayer {
+                            val currentW = size.width
+                            val boundMaxX = (rowMaxWidthPx - currentW).coerceAtLeast(0f)
+                            translationX = indicatorOffsetPxState.value.coerceIn(0f, boundMaxX)
+                            scaleX = indicatorPressScale
+                            scaleY = indicatorPressScale
+                        }
                         .clip(navPillShape)
+                        .background(MaterialTheme.colorScheme.primary)
                         .glassTopHighlight(
                             shape = navPillShape,
                             fadeDistance = 18.dp,
                             strokeWidthPx = 1.5f,
-                            highlightColor = Color.White.copy(alpha = if (isSelected) 0.78f else 0f)
+                            highlightColor = Color.White.copy(alpha = 0.30f)
                         )
-                        .semantics { selected = isSelected }
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = androidx.compose.material3.ripple(),
-                            role = Role.Tab,
-                            onClick = {
-                                tapTrigger++
-                                onSelectDestination(dest)
-                            }
-                        )
-                        .testTag(dest.testTag)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(
-                            horizontal = if (isSelected) 12.dp else 10.dp,
-                            vertical = 10.dp
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TopDestinations.forEachIndexed { index, dest ->
+                    val isSelected = index == selectedIndex
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    var tapTrigger by remember { mutableIntStateOf(0) }
+
+                    LaunchedEffect(isSelected, pressed) {
+                        if (isSelected) {
+                            selectedTabPressed = pressed
+                        }
+                    }
+
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = if (reduceMotion) snap() else tween(
+                            durationMillis = 150,
+                            easing = FastOutSlowInEasing
                         ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        AnimatedNavIcon(
-                            destination = dest,
-                            selected = isSelected,
-                            pressed = pressed,
-                            tapTrigger = tapTrigger,
-                            tint = contentColor
-                        )
-                        AnimatedVisibility(
-                            visible = isSelected,
-                            enter = if (reduceMotion) fadeIn(snap()) else {
-                                fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
-                                    expandHorizontally(
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        ),
-                                        expandFrom = Alignment.Start
-                                    )
-                            },
-                            exit = if (reduceMotion) fadeOut(snap()) else {
-                                fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                                    shrinkHorizontally(
-                                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                                        shrinkTowards = Alignment.Start
-                                    )
+                        label = "floatingNavContentColor"
+                    )
+
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (pressed && !reduceMotion) 0.92f else 1f,
+                        animationSpec = if (reduceMotion) {
+                            snap()
+                        } else if (pressed) {
+                            tween(durationMillis = 80, easing = FastOutSlowInEasing)
+                        } else {
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        },
+                        label = "floatingNavPressScale"
+                    )
+                    val pillHorizontalPadding by animateDpAsState(
+                        targetValue = if (isSelected) 12.dp else 10.dp,
+                        animationSpec = if (reduceMotion) snap() else spring(
+                            dampingRatio = 0.86f,
+                            stiffness = 750f
+                        ),
+                        label = "floatingNavPillPadH"
+                    )
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .onGloballyPositioned { coords ->
+                                val x = coords.positionInParent().x
+                                val w = coords.size.width.toFloat()
+                                if (w > 0f) {
+                                    val prev = measuredRowBounds[index]
+                                    if (prev == null || abs(prev.first - x) > 0.5f || abs(prev.second - w) > 0.5f) {
+                                        measuredRowBounds[index] = x to w
+                                    }
+                                }
                             }
+                            .heightIn(min = 48.dp)
+                            .widthIn(min = 48.dp)
+                            .graphicsLayer {
+                                scaleX = pressScale
+                                scaleY = pressScale
+                            }
+                            .clip(navPillShape)
+                            .semantics { selected = isSelected }
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = androidx.compose.material3.ripple(
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                ),
+                                role = Role.Tab,
+                                onClick = {
+                                    if (isSelected) {
+                                        tapTrigger++
+                                    }
+                                    onSelectDestination(dest)
+                                }
+                            )
+                            .testTag(dest.testTag)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = pillHorizontalPadding,
+                                vertical = 10.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = stringResource(dest.labelRes),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = contentColor,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            AnimatedNavIcon(
+                                destination = dest,
+                                selected = isSelected,
+                                pressed = false,
+                                tapTrigger = tapTrigger,
+                                tint = contentColor
+                            )
+                            AnimatedVisibility(
+                                visible = isSelected,
+                                enter = if (reduceMotion) fadeIn(snap()) else {
+                                    fadeIn(tween(durationMillis = 150, easing = FastOutSlowInEasing)) +
+                                        expandHorizontally(
+                                            animationSpec = spring(
+                                                dampingRatio = 0.86f,
+                                                stiffness = 750f
+                                            ),
+                                            expandFrom = Alignment.Start
+                                        )
+                                },
+                                exit = if (reduceMotion) fadeOut(snap()) else {
+                                    fadeOut(tween(durationMillis = 100, easing = FastOutSlowInEasing)) +
+                                        shrinkHorizontally(
+                                            animationSpec = spring<IntSize>(
+                                                dampingRatio = 0.90f,
+                                                stiffness = 850f
+                                            ),
+                                            shrinkTowards = Alignment.Start
+                                        )
+                                }
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = contentColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -604,228 +883,12 @@ private fun AnimatedNavIcon(
     tapTrigger: Int,
     tint: Color
 ) {
-    val reduceMotion = LocalReduceMotion.current
-
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) 0.84f else 1f,
-        animationSpec = if (reduceMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessHigh
-        ),
-        label = "navPressScale"
+    ExpressiveAnimatedNavIcon(
+        kind = destination.iconKind,
+        contentDescription = stringResource(destination.labelRes),
+        selected = selected,
+        pressed = pressed,
+        tapTrigger = tapTrigger,
+        tint = tint
     )
-
-    val bounceScale = remember { Animatable(1f) }
-    val hopOffset = remember { Animatable(0f) }
-    val spinRotation = remember { Animatable(0f) }
-
-    LaunchedEffect(tapTrigger, selected) {
-        if (reduceMotion) {
-            bounceScale.snapTo(1f)
-            hopOffset.snapTo(0f)
-            spinRotation.snapTo(0f)
-            return@LaunchedEffect
-        }
-        if (tapTrigger > 0 || selected) {
-            launch {
-                try {
-                    bounceScale.snapTo(if (tapTrigger > 0) 0.88f else 0.94f)
-                    bounceScale.animateTo(
-                        targetValue = 1.16f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    )
-                    bounceScale.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    )
-                } finally {
-                    bounceScale.snapTo(1f)
-                }
-            }
-
-            when (destination.route) {
-                HomeRoute -> {
-                    if (tapTrigger > 0) {
-                        launch {
-                            try {
-                                spinRotation.snapTo(0f)
-                                spinRotation.animateTo(
-                                    targetValue = 360f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                )
-                            } finally {
-                                spinRotation.snapTo(0f)
-                            }
-                        }
-                    } else {
-                        spinRotation.snapTo(0f)
-                    }
-                }
-                HistoryRoute -> {
-                    launch {
-                        try {
-                            spinRotation.animateTo(
-                                targetValue = -12f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium)
-                            )
-                            spinRotation.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
-                        } finally {
-                            spinRotation.snapTo(0f)
-                        }
-                    }
-                    launch {
-                        try {
-                            hopOffset.animateTo(
-                                targetValue = -3f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium)
-                            )
-                            hopOffset.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
-                        } finally {
-                            hopOffset.snapTo(0f)
-                        }
-                    }
-                }
-                ConverterRoute -> {
-                    launch {
-                        try {
-                            hopOffset.animateTo(
-                                targetValue = -4f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            )
-                            hopOffset.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
-                        } finally {
-                            hopOffset.snapTo(0f)
-                        }
-                    }
-                }
-                SettingsRoute -> {
-                    if (tapTrigger > 0) {
-                        launch {
-                            try {
-                                spinRotation.snapTo(0f)
-                                spinRotation.animateTo(
-                                    targetValue = 60f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                )
-                            } finally {
-                                spinRotation.snapTo(0f)
-                            }
-                        }
-                    } else {
-                        spinRotation.snapTo(0f)
-                    }
-                }
-                AboutRoute -> {
-                    launch {
-                        try {
-                            spinRotation.animateTo(
-                                targetValue = -14f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium)
-                            )
-                            spinRotation.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
-                        } finally {
-                            spinRotation.snapTo(0f)
-                        }
-                    }
-                    launch {
-                        try {
-                            hopOffset.animateTo(
-                                targetValue = -3f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium)
-                            )
-                            hopOffset.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
-                        } finally {
-                            hopOffset.snapTo(0f)
-                        }
-                    }
-                }
-            }
-        } else {
-            bounceScale.snapTo(1f)
-            hopOffset.snapTo(0f)
-            spinRotation.snapTo(0f)
-        }
-    }
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.graphicsLayer {
-            val totalScale = pressScale * bounceScale.value
-            scaleX = totalScale
-            scaleY = totalScale
-            translationY = hopOffset.value * density
-            rotationZ = spinRotation.value
-        }
-    ) {
-        AnimatedContent(
-            targetState = selected,
-            transitionSpec = {
-                if (reduceMotion) {
-                    fadeIn(snap()) togetherWith fadeOut(snap())
-                } else {
-                    (fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
-                        scaleIn(
-                            initialScale = 0.78f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )) togetherWith (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                        scaleOut(targetScale = 0.85f))
-                }
-            },
-            label = "navIconSwap"
-        ) { isSelected ->
-            Icon(
-                imageVector = if (isSelected) destination.selectedIcon else destination.unselectedIcon,
-                contentDescription = stringResource(destination.labelRes),
-                tint = tint
-            )
-        }
-    }
 }

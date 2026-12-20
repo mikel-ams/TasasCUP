@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Top and bottom vertical Zelle accent bars -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 462 128 L 538 128 L 538 258 L 462 258 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 462 742 L 538 742 L 538 872 L 462 872 Z" />
+    <!-- Geometric Z -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 272 238 L 728 238 L 728 318 L 392 682 L 728 682 L 728 762 L 272 762 L 272 682 L 608 318 L 272 318 Z" />
+</vector>

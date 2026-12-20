@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Swiss Franc ₣ (F with lower currency bar) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 332 190 L 728 190 L 728 272 L 420 272 L 420 444 L 680 444 L 680 524 L 420 524 L 420 810 L 332 810 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 250 618 L 622 618 L 622 684 L 250 684 Z" />
+</vector>

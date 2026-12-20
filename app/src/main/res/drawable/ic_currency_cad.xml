@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Dollar symbol ($) without leading initial -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 464 130 L 536 130 L 536 870 L 464 870 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 678 320 C 678 242, 606 198, 502 198 C 392 198, 326 248, 326 322 C 326 402, 396 444, 514 472 C 632 500, 696 544, 696 634 C 696 724, 616 782, 496 782 C 380 782, 308 730, 304 646"
+        android:strokeWidth="84"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

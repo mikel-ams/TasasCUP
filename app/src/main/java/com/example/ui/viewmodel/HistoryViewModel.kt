@@ -27,6 +27,8 @@ enum class HistoryMarketMode {
 enum class HistoryRange(val days: Long?) {
     SEVEN_DAYS(7L),
     THIRTY_DAYS(30L),
+    NINETY_DAYS(90L),
+    ONE_YEAR(365L),
     ALL(null)
 }
 
@@ -51,7 +53,11 @@ data class HistoryUiState(
     val maxCup: Double? = null,
     val avgCup: Double? = null,
     val periodDeltaCup: Double? = null,
-    val periodDeltaPercent: Double? = null
+    val periodDeltaPercent: Double? = null,
+    val availableHistoryDays: Int? = null,
+    val requestedHistoryDays: Int? = null,
+    val isIncompleteHistory: Boolean = false,
+    val isLoadingRange: Boolean = false
 ) {
     companion object {
         val MAJOR_COMPARISON_CURRENCIES: List<String> = listOf("USD", "EUR", "MLC")
@@ -76,6 +82,8 @@ class HistoryViewModel @Inject constructor(
         MutableStateFlow(HistoryUiState.MAJOR_COMPARISON_CURRENCIES.toSet())
     private val visibleOfficialComparison =
         MutableStateFlow<Set<String>>(emptySet())
+    private val isLoadingRange = MutableStateFlow(false)
+    private val syncedRangeDays = mutableSetOf<Int>()
 
     init {
         viewModelScope.launch {
@@ -98,6 +106,15 @@ class HistoryViewModel @Inject constructor(
         }
     }
 
+    private val effectiveInformalCurrenciesFlow = knownInformalCurrenciesFlow.map { known ->
+        val preferredOrder = listOf(
+            "USD", "EUR", "MLC", "CLA", "CAD", "ZELLE",
+            "MXN", "GBP", "CHF", "BRL", "RUB", "INR", "TRX", "USDT"
+        )
+        val ordered = (preferredOrder.filter { it in known } + known).distinct()
+        ordered.ifEmpty { listOf("USD", "EUR", "MLC", "CLA", "CAD", "ZELLE", "MXN") }
+    }
+
     private val effectiveOfficialCurrenciesFlow = knownOfficialCurrenciesFlow.map { known ->
         val ordered = (listOf("USD", "EUR", "CAD", "GBP", "MXN")
             .filter { it in known } + known)
@@ -105,18 +122,15 @@ class HistoryViewModel @Inject constructor(
         ordered.ifEmpty { HistoryUiState.DEFAULT_BCC_CURRENCIES }
     }
 
-    private val effectiveBccCompareCurrenciesFlow = effectiveOfficialCurrenciesFlow.map { available ->
-        available.take(3).ifEmpty { listOf("USD", "EUR", "CAD") }
-    }
-
     private val effectiveSingleCurrencyFlow = combine(
         marketMode,
         selectedInformalCurrency,
         selectedOfficialCurrency,
+        effectiveInformalCurrenciesFlow,
         effectiveOfficialCurrenciesFlow
-    ) { mode, informalCode, officialCode, availableOfficial ->
+    ) { mode, informalCode, officialCode, availableInformal, availableOfficial ->
         if (mode == HistoryMarketMode.INFORMAL) {
-            informalCode
+            if (informalCode in availableInformal) informalCode else availableInformal.first()
         } else {
             if (officialCode in availableOfficial) officialCode else availableOfficial.first()
         }
@@ -139,14 +153,15 @@ class HistoryViewModel @Inject constructor(
     private val comparisonHistoryFlow = combine(
         marketMode,
         effectiveBccSegmentFlow,
-        effectiveBccCompareCurrenciesFlow
-    ) { mode, segment, bccCompareCodes ->
-        Triple(mode, segment, bccCompareCodes)
-    }.flatMapLatest { (mode, segment, bccCompareCodes) ->
+        effectiveInformalCurrenciesFlow,
+        effectiveOfficialCurrenciesFlow
+    ) { mode, segment, informalCodes, officialCodes ->
+        Triple(mode, segment, if (mode == HistoryMarketMode.INFORMAL) informalCodes else officialCodes)
+    }.flatMapLatest { (mode, segment, codes) ->
         if (mode == HistoryMarketMode.INFORMAL) {
-            repository.observeMultiCurrencyHistory(HistoryUiState.MAJOR_COMPARISON_CURRENCIES)
+            repository.observeMultiCurrencyHistory(codes)
         } else {
-            repository.observeOfficialMultiCurrencyHistory(bccCompareCodes, segment)
+            repository.observeOfficialMultiCurrencyHistory(codes, segment)
         }
     }
 
@@ -161,65 +176,74 @@ class HistoryViewModel @Inject constructor(
     }
 
     private val metadataFlow = combine(
-        knownInformalCurrenciesFlow,
+        effectiveInformalCurrenciesFlow,
         effectiveOfficialCurrenciesFlow,
         knownOfficialSegmentsFlow,
-        effectiveBccCompareCurrenciesFlow,
-        combine(visibleInformalComparison, visibleOfficialComparison) { inf, off -> inf to off }
-    ) { knownInformal, availableOfficial, availableSegments, bccCompare, visiblePair ->
+        visibleInformalComparison,
+        visibleOfficialComparison
+    ) { availableInformal, availableOfficial, availableSegments, visInformal, visOfficial ->
         HistoryMetadata(
-            knownInformal = knownInformal,
+            availableInformal = availableInformal,
             availableOfficial = availableOfficial,
             availableSegments = availableSegments,
-            bccCompare = bccCompare,
-            visibleInformal = visiblePair.first,
-            visibleOfficial = visiblePair.second
+            visibleInformal = visInformal,
+            visibleOfficial = visOfficial
         )
+    }
+
+    private val workerHistoryMetaFlow = combine(
+        preferencesStore.preferencesFlow,
+        isLoadingRange
+    ) { prefs, loading ->
+        Triple(prefs.workerAvailableHistoryDays, prefs.workerRequestedHistoryDays, loading)
     }
 
     val uiState: StateFlow<HistoryUiState> = combine(
         filtersFlow,
         metadataFlow,
         singleHistoryFlow,
-        comparisonHistoryFlow
-    ) { filters, meta, rawPoints, rawComparison ->
+        comparisonHistoryFlow,
+        workerHistoryMetaFlow
+    ) { filters, meta, rawPoints, rawComparison, workerHistoryMeta ->
         val cutoff = filters.range.days?.let { days ->
             System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
         }
         val filtered = filterByCutoff(rawPoints, cutoff)
 
         val compareCodes = if (filters.marketMode == HistoryMarketMode.INFORMAL) {
-            HistoryUiState.MAJOR_COMPARISON_CURRENCIES
+            meta.availableInformal
         } else {
-            meta.bccCompare
+            meta.availableOfficial
         }
         val filteredComparison = compareCodes.associateWith { code ->
             filterByCutoff(rawComparison[code].orEmpty(), cutoff)
         }
 
         val visibleCodes = if (filters.marketMode == HistoryMarketMode.INFORMAL) {
-            meta.visibleInformal
+            val active = meta.visibleInformal.filter { it in compareCodes }.toSet()
+            active.ifEmpty { compareCodes.take(3).toSet() }
         } else {
             val active = meta.visibleOfficial.filter { it in compareCodes }.toSet()
-            active.ifEmpty { compareCodes.toSet() }
+            active.ifEmpty { compareCodes.take(3).toSet() }
         }
 
-        val currencies = if (filters.marketMode == HistoryMarketMode.INFORMAL) {
-            (HistoryUiState.MAJOR_COMPARISON_CURRENCIES + meta.knownInformal)
-                .distinct()
-                .ifEmpty { listOf("USD", "EUR", "MLC", "CLA", "CAD", "ZELLE", "MXN") }
-        } else {
-            meta.availableOfficial
-        }
+        val currencies = compareCodes
 
         val firstCup = filtered.firstOrNull()?.cup
         val lastCup = filtered.lastOrNull()?.cup
         val deltaCup = if (filtered.size >= 2 && firstCup != null && lastCup != null) {
-            lastCup - firstCup
+            (lastCup - firstCup).takeIf { it.isFinite() }
         } else null
         val deltaPercent = if (deltaCup != null && firstCup != null && firstCup > 0.0) {
-            (deltaCup / firstCup) * 100.0
+            ((deltaCup / firstCup) * 100.0).takeIf { it.isFinite() }
         } else null
+
+        val availableDays = workerHistoryMeta.first
+        val requestedDays = filters.range.days?.toInt()
+        val isIncomplete = filters.marketMode == HistoryMarketMode.INFORMAL &&
+            requestedDays != null &&
+            availableDays != null &&
+            availableDays < requestedDays
 
         HistoryUiState(
             marketMode = filters.marketMode,
@@ -237,7 +261,11 @@ class HistoryViewModel @Inject constructor(
             maxCup = filtered.maxOfOrNull { it.cup },
             avgCup = if (filtered.isNotEmpty()) filtered.map { it.cup }.average() else null,
             periodDeltaCup = deltaCup,
-            periodDeltaPercent = deltaPercent
+            periodDeltaPercent = deltaPercent,
+            availableHistoryDays = availableDays,
+            requestedHistoryDays = requestedDays,
+            isIncompleteHistory = isIncomplete,
+            isLoadingRange = workerHistoryMeta.third
         )
     }.stateIn(
         scope = viewModelScope,
@@ -271,6 +299,21 @@ class HistoryViewModel @Inject constructor(
 
     fun selectRange(range: HistoryRange) {
         selectedRange.value = range
+        val days = range.days?.toInt() ?: return
+        if (marketMode.value == HistoryMarketMode.INFORMAL && days >= 90 && days !in syncedRangeDays) {
+            syncedRangeDays.add(days)
+            viewModelScope.launch {
+                isLoadingRange.value = true
+                try {
+                    val result = repository.syncHistoryForRange(days)
+                    if (result.isFailure) {
+                        syncedRangeDays.remove(days)
+                    }
+                } finally {
+                    isLoadingRange.value = false
+                }
+            }
+        }
     }
 
     fun selectChartMode(mode: HistoryChartMode) {
@@ -315,10 +358,9 @@ class HistoryViewModel @Inject constructor(
     )
 
     private data class HistoryMetadata(
-        val knownInformal: List<String>,
+        val availableInformal: List<String>,
         val availableOfficial: List<String>,
         val availableSegments: List<String>,
-        val bccCompare: List<String>,
         val visibleInformal: Set<String>,
         val visibleOfficial: Set<String>
     )

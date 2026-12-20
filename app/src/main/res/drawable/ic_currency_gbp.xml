@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Pound arch, stem and base -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 692 316 C 680 236, 616 192, 532 192 C 424 192, 366 266, 366 376 L 366 648 C 366 720, 330 774, 270 792 L 732 792"
+        android:strokeWidth="84"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Horizontal crossbar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 244 470 L 630 470 L 630 534 L 244 534 Z" />
+</vector>

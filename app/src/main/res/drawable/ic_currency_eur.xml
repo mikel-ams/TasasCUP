@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Euro C arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 744 294 C 696 226, 622 192, 536 192 C 384 192, 286 318, 286 500 C 286 682, 384 808, 536 808 C 624 808, 698 772, 746 704"
+        android:strokeWidth="84"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Upper bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 192 406 L 638 406 L 616 468 L 192 468 Z" />
+    <!-- Lower bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 192 532 L 592 532 L 570 594 L 192 594 Z" />
+</vector>

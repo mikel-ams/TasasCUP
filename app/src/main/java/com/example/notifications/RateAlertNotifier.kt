@@ -14,29 +14,35 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.model.AlertCurrencies
+import com.example.domain.model.RateAlertType
 import com.example.domain.model.RateEntry
 import com.example.domain.model.UserPreferences
 import com.example.util.Formatters
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 data class TriggeredRateAlert(
     val code: String,
     val displayName: String,
     val currentCup: Double,
-    val thresholdCup: Double
+    val thresholdCup: Double,
+    val alertType: RateAlertType = RateAlertType.REACHES_TARGET,
+    val riseAmountCup: Double? = null,
+    val baselineCup: Double? = null
 )
 
 data class AlertEvaluationResult(
     val alertsToFire: List<TriggeredRateAlert>,
-    val updatedTriggeredCodes: Set<String>
+    val updatedTriggeredCodes: Set<String>,
+    val baselinesToSeed: Map<String, Double> = emptyMap()
 )
 
 /**
- * Evalúa umbrales personalizados definidos por el usuario para USD, EUR, Clásica y MLC.
- * Dispara alerta solo al cruzar por encima del umbral y se rearma automáticamente
- * cuando la tasa vuelve a estar en o por debajo del umbral o el usuario edita la regla.
+ * Evalúa umbrales objetivo ("cuando llegue a X CUP") e incrementos respecto a base
+ * ("cuando suba +X CUP") configurados por el usuario para la moneda actual o cualquier
+ * divisa adicional. Se rearma automáticamente al volver por debajo o editar la regla.
  */
 object RateAlertEvaluator {
     fun evaluate(
@@ -53,37 +59,90 @@ object RateAlertEvaluator {
         val ratesByNormalizedCode = rates.associateBy { AlertCurrencies.normalizeCode(it.code) }
         val alertsToFire = mutableListOf<TriggeredRateAlert>()
         val updatedTriggered = prefs.triggeredAlertCurrencies.toMutableSet()
+        val baselinesToSeed = mutableMapOf<String, Double>()
 
-        AlertCurrencies.SUPPORTED.forEach { code ->
+        val candidateCodes = (
+            AlertCurrencies.SUPPORTED +
+                prefs.rateAlertRules.keys.map(AlertCurrencies::normalizeCode) +
+                listOf(
+                    AlertCurrencies.normalizeCode(prefs.primaryCurrency),
+                    AlertCurrencies.normalizeCode(prefs.secondaryAlertCurrency)
+                )
+            ).distinct()
+
+        candidateCodes.forEach { code ->
             val rule = prefs.rateAlertRules[code]
-            val threshold = rule?.thresholdCup
-            if (rule == null || !rule.enabled || threshold == null || !threshold.isFinite() || threshold <= 0.0) {
+            val riseToken = AlertCurrencies.riseTriggerToken(code)
+            if (rule == null) {
                 updatedTriggered.remove(code)
+                updatedTriggered.remove(riseToken)
                 return@forEach
             }
 
-            val rate = ratesByNormalizedCode[code] ?: return@forEach
-            if (!rate.cup.isFinite() || rate.cup <= 0.0) return@forEach
+            val rate = ratesByNormalizedCode[code]
+            val validRate = rate != null && rate.cup.isFinite() && rate.cup > 0.0
 
-            if (rate.cup > threshold) {
-                if (code !in updatedTriggered) {
-                    alertsToFire += TriggeredRateAlert(
-                        code = code,
-                        displayName = Formatters.currencyShortCode(code),
-                        currentCup = rate.cup,
-                        thresholdCup = threshold
-                    )
-                }
-                updatedTriggered.add(code)
-            } else {
-                // La cotización volvió a estar <= umbral: rearmar alerta para el próximo cruce
+            // 1. Regla "cuando llegue a X CUP"
+            val threshold = rule.thresholdCup
+            if (!rule.enabled || threshold == null || !threshold.isFinite() || threshold <= 0.0) {
                 updatedTriggered.remove(code)
+            } else if (validRate) {
+                val reached = if (rule.inclusiveThreshold) {
+                    rate.cup >= threshold
+                } else {
+                    rate.cup > threshold
+                }
+                if (reached) {
+                    if (code !in updatedTriggered) {
+                        alertsToFire += TriggeredRateAlert(
+                            code = code,
+                            displayName = Formatters.currencyShortCode(code),
+                            currentCup = rate.cup,
+                            thresholdCup = threshold,
+                            alertType = RateAlertType.REACHES_TARGET
+                        )
+                    }
+                    updatedTriggered.add(code)
+                } else {
+                    updatedTriggered.remove(code)
+                }
+            }
+
+            // 2. Regla "cuando suba +X CUP" desde la base registrada
+            val riseAmount = rule.riseAmountCup
+            if (!rule.riseEnabled || riseAmount == null || !riseAmount.isFinite() || riseAmount <= 0.0) {
+                updatedTriggered.remove(riseToken)
+            } else if (validRate) {
+                val baseline = rule.baselineCup?.takeIf { it.isFinite() && it > 0.0 }
+                if (baseline == null) {
+                    baselinesToSeed[code] = rate.cup
+                    updatedTriggered.remove(riseToken)
+                } else {
+                    val riseTarget = baseline + riseAmount
+                    if (rate.cup >= riseTarget) {
+                        if (riseToken !in updatedTriggered) {
+                            alertsToFire += TriggeredRateAlert(
+                                code = code,
+                                displayName = Formatters.currencyShortCode(code),
+                                currentCup = rate.cup,
+                                thresholdCup = riseTarget,
+                                alertType = RateAlertType.RISES_BY_AMOUNT,
+                                riseAmountCup = riseAmount,
+                                baselineCup = baseline
+                            )
+                        }
+                        updatedTriggered.add(riseToken)
+                    } else {
+                        updatedTriggered.remove(riseToken)
+                    }
+                }
             }
         }
 
         return AlertEvaluationResult(
             alertsToFire = alertsToFire,
-            updatedTriggeredCodes = updatedTriggered
+            updatedTriggeredCodes = updatedTriggered,
+            baselinesToSeed = baselinesToSeed
         )
     }
 }
@@ -125,18 +184,41 @@ class AndroidRateAlertNotifier @Inject constructor(
 
         alerts.forEach { alert ->
             val symbol = Formatters.currencySymbol(alert.code)
-            val title = context.getString(
-                R.string.alert_notification_title,
-                symbol,
-                alert.displayName,
-                Formatters.formatCup(alert.currentCup)
-            )
-            val body = context.getString(
-                R.string.alert_notification_body,
-                alert.displayName,
-                Formatters.formatCup(alert.thresholdCup),
-                Formatters.formatCup(alert.currentCup)
-            )
+            val (title, body) = when (alert.alertType) {
+                RateAlertType.REACHES_TARGET -> {
+                    val t = context.getString(
+                        R.string.alert_notification_title,
+                        symbol,
+                        alert.displayName,
+                        Formatters.formatCup(alert.currentCup)
+                    )
+                    val b = context.getString(
+                        R.string.alert_notification_body,
+                        alert.displayName,
+                        Formatters.formatCup(alert.thresholdCup),
+                        Formatters.formatCup(alert.currentCup)
+                    )
+                    t to b
+                }
+                RateAlertType.RISES_BY_AMOUNT -> {
+                    val riseText = Formatters.formatCup(alert.riseAmountCup ?: 0.0)
+                    val baseText = Formatters.formatCup(alert.baselineCup ?: alert.currentCup)
+                    val t = context.getString(
+                        R.string.alert_notification_rise_title,
+                        symbol,
+                        alert.displayName,
+                        riseText
+                    )
+                    val b = context.getString(
+                        R.string.alert_notification_rise_body,
+                        alert.displayName,
+                        riseText,
+                        baseText,
+                        Formatters.formatCup(alert.currentCup)
+                    )
+                    t to b
+                }
+            }
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_tasascup)
                 .setColor(0xFF006B76.toInt())
@@ -149,7 +231,8 @@ class AndroidRateAlertNotifier @Inject constructor(
                 .setContentIntent(pendingIntent)
                 .build()
 
-            val notificationId = NOTIFICATION_ID_BASE + AlertCurrencies.SUPPORTED.indexOf(alert.code).coerceAtLeast(0)
+            val codeBucket = abs(AlertCurrencies.normalizeCode(alert.code).hashCode()) % 400
+            val notificationId = NOTIFICATION_ID_BASE + codeBucket * 2 + alert.alertType.ordinal
             runCatching {
                 manager.notify(notificationId, notification)
             }

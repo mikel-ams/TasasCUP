@@ -15,7 +15,7 @@ android {
   compileSdk = 37
 
   defaultConfig {
-    applicationId = "com.aistudio.tasascup.cubaex"
+    applicationId = "com.ams.elcambio"
     minSdk = 26
     targetSdk = 37
     versionCode = 1
@@ -71,7 +71,16 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 2)
+        it.forkEvery = 0L
+        it.jvmArgs("-Xmx1280m")
+      }
+    }
+  }
   androidResources {
     localeFilters += listOf("es", "en")
   }
@@ -128,10 +137,14 @@ dependencies {
   // implementation(libs.androidx.camera.core)
   // implementation(libs.androidx.camera.lifecycle)
   // implementation(libs.androidx.camera.view)
+  implementation(libs.androidx.compose.animation)
+  implementation(libs.androidx.compose.foundation)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.androidx.compose.material.ripple)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material3.window.size)
+  implementation(libs.androidx.compose.runtime)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)

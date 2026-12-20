@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Russian Ruble ₽ -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M 320 810 L 320 190 L 538 190 C 648 190, 728 266, 728 372 C 728 478, 648 554, 538 554 L 408 554 L 408 810 Z M 408 270 L 532 270 C 598 270, 646 312, 646 372 C 646 432, 598 474, 532 474 L 408 474 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 244 486 L 560 486 L 560 554 L 244 554 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 244 614 L 600 614 L 600 680 L 244 680 Z" />
+</vector>

@@ -2,7 +2,6 @@ package com.example.util
 
 import android.content.Context
 import com.example.R
-import com.example.data.remote.parser.ElToqueWebParser
 import com.example.domain.model.DataSourceType
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -22,7 +21,8 @@ object Formatters {
     fun formatCup(value: Double): String = String.format(Locale.US, "%.2f", value)
 
     fun formatDelta(delta: Double?): String {
-        if (delta == null || abs(delta) < 0.005) return "0.00"
+        if (delta == null || !delta.isFinite()) return "—"
+        if (abs(delta) < 0.005) return "0.00"
         val sign = if (delta > 0) "+" else ""
         return String.format(Locale.US, "%s%.2f", sign, delta)
     }
@@ -36,32 +36,40 @@ object Formatters {
         return String.format(Locale.US, "%s%.2f%%", sign, pct)
     }
 
-    fun formatDateTime(zonedDateTime: ZonedDateTime): String =
-        zonedDateTime.withZoneSameInstant(ElToqueWebParser.HAVANA).format(shortDateFormatter)
+    fun formatDateTime(zonedDateTime: ZonedDateTime): String {
+        val instant = zonedDateTime.toInstant()
+        return instant.atZone(HavanaTime.displayZoneFor(instant)).format(shortDateFormatter)
+    }
 
-    fun formatCompactDateTime(zonedDateTime: ZonedDateTime): String =
-        zonedDateTime.withZoneSameInstant(ElToqueWebParser.HAVANA).format(compactDateFormatter)
+    fun formatCompactDateTime(zonedDateTime: ZonedDateTime): String {
+        val instant = zonedDateTime.toInstant()
+        return instant.atZone(HavanaTime.displayZoneFor(instant)).format(compactDateFormatter)
+    }
 
-    fun formatShort24hDateTime(zonedDateTime: ZonedDateTime): String =
-        zonedDateTime.withZoneSameInstant(ElToqueWebParser.HAVANA).format(short24hDateFormatter)
+    fun formatShort24hDateTime(zonedDateTime: ZonedDateTime): String {
+        val instant = zonedDateTime.toInstant()
+        return instant.atZone(HavanaTime.displayZoneFor(instant)).format(short24hDateFormatter)
+    }
 
-    fun formatMicroDateTime(zonedDateTime: ZonedDateTime): String =
-        zonedDateTime.withZoneSameInstant(ElToqueWebParser.HAVANA).format(microDateFormatter)
+    fun formatMicroDateTime(zonedDateTime: ZonedDateTime): String {
+        val instant = zonedDateTime.toInstant()
+        return instant.atZone(HavanaTime.displayZoneFor(instant)).format(microDateFormatter)
+    }
 
-    fun formatAxisDate(epochMillis: Long): String =
-        java.time.Instant.ofEpochMilli(epochMillis)
-            .atZone(ElToqueWebParser.HAVANA)
-            .format(axisDateFormatter)
+    fun formatAxisDate(epochMillis: Long): String {
+        val instant = java.time.Instant.ofEpochMilli(epochMillis)
+        return instant.atZone(HavanaTime.displayZoneFor(instant)).format(axisDateFormatter)
+    }
 
-    fun formatPointDate(epochMillis: Long): String =
-        java.time.Instant.ofEpochMilli(epochMillis)
-            .atZone(ElToqueWebParser.HAVANA)
-            .format(fullPointDateFormatter)
+    fun formatPointDate(epochMillis: Long): String {
+        val instant = java.time.Instant.ofEpochMilli(epochMillis)
+        return instant.atZone(HavanaTime.displayZoneFor(instant)).format(fullPointDateFormatter)
+    }
 
     fun formatRelativeTime(
         context: Context,
         zonedDateTime: ZonedDateTime,
-        now: ZonedDateTime = ZonedDateTime.now(ElToqueWebParser.HAVANA)
+        now: ZonedDateTime = ZonedDateTime.now(HavanaTime.ZONE_ID)
     ): String {
         val minutes = Duration.between(zonedDateTime, now).toMinutes().coerceAtLeast(0)
         return when {
@@ -73,34 +81,41 @@ object Formatters {
     }
 
     fun sourceLabel(context: Context, source: DataSourceType): String = when (source) {
-        DataSourceType.WEB -> context.getString(R.string.home_source_web)
-        DataSourceType.CUBADIVISAS -> context.getString(R.string.home_source_cubadivisas)
-        DataSourceType.TELEGRAM -> context.getString(R.string.home_source_telegram)
-        DataSourceType.API -> context.getString(R.string.home_source_api)
+        DataSourceType.API,
+        DataSourceType.WEB,
+        DataSourceType.TELEGRAM,
+        DataSourceType.CACHE -> context.getString(R.string.home_source_eltoque)
+        DataSourceType.CUBADIVISAS -> context.getString(R.string.home_source_alternative)
         DataSourceType.BCC -> context.getString(R.string.home_source_bcc)
-        DataSourceType.CACHE -> context.getString(R.string.home_source_cache)
     }
 
     fun sourceShortLabel(context: Context, source: DataSourceType): String = when (source) {
-        DataSourceType.WEB -> context.getString(R.string.widget_source_web_short)
-        DataSourceType.CUBADIVISAS -> context.getString(R.string.widget_source_cubadivisas_short)
-        DataSourceType.TELEGRAM -> context.getString(R.string.widget_source_tg_short)
-        DataSourceType.API -> context.getString(R.string.widget_source_api_short)
+        DataSourceType.API,
+        DataSourceType.WEB,
+        DataSourceType.TELEGRAM -> context.getString(R.string.widget_source_eltoque_short)
+        DataSourceType.CUBADIVISAS -> context.getString(R.string.widget_source_alt_short)
         DataSourceType.BCC -> context.getString(R.string.widget_source_bcc_short)
         DataSourceType.CACHE -> context.getString(R.string.widget_source_cache_short)
     }
 
     /**
      * Devuelve el símbolo monetario compacto para etiquetas pequeñas y avatares:
-     * €, £, ¢ para las divisas correspondientes y $ para USD y monedas cubanas (CUP, MLC, Clásica, etc.).
+     * ₱ para monedas de peso (CUP, MXN, etc.), $ para dólares y €, £, etc. para el resto.
      */
     fun currencySymbol(code: String): String = when (code.trim().uppercase(Locale.US)) {
         "EUR", "EURO" -> "€"
         "GBP", "LIBRA" -> "£"
+        "CHF", "FRANCO", "FRANCO SUIZO" -> "₣"
+        "RUB", "RUBLO" -> "₽"
+        "INR", "RUPIA" -> "₹"
+        "BRL", "REAL" -> "R$"
+        "BTC", "BITCOIN" -> "₿"
+        "USDT", "USDT_TRC20" -> "₮"
         "CENT", "CENTS", "CENTAVO", "CENTAVOS" -> "¢"
         "JPY", "CNY" -> "¥"
-        "USD", "CUP", "MLC", "CLA", "CLASICA", "CLÁSICA", "ECU",
-        "CAD", "MXN", "ZELLE", "USDT", "USDT_TRC20" -> "$"
+        "CUP", "PESO", "PESO CUBANO", "MXN", "DOP", "COP", "ARS", "CLP", "UYU", "PHP" -> "₱"
+        "USD", "MLC", "CLA", "CLASICA", "CLÁSICA", "ECU",
+        "CAD", "AUD", "NZD", "SGD", "HKD", "TWD", "ZELLE" -> "$"
         else -> "$"
     }
 

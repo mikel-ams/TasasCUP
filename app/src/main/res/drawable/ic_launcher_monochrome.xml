@@ -1,17 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Interlocking exchange arrows monochrome silhouette scaled strictly inside 66dp safe circle -->
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="0.78"
-        android:scaleY="0.78">
-        <path
-            android:fillColor="#000000"
-            android:pathData="M54,28C41.8,28 31.7,35.9 28.4,47.0L36.8,49.4C39.1,42.0 45.9,36.8 54,36.8C60.6,36.8 66.4,40.3 69.5,45.6L62.0,45.6L62.0,53.2L82.0,53.2L82.0,33.2L74.4,33.2L74.4,38.9C69.6,32.3 62.2,28 54,28ZM71.2,58.6C68.9,66.0 62.1,71.2 54,71.2C47.4,71.2 41.6,67.7 38.5,62.4L46.0,62.4L46.0,54.8L26.0,54.8L26.0,74.8L33.6,74.8L33.6,69.1C38.4,75.7 45.8,80 54,80C66.2,80 76.3,72.1 79.6,61.0L71.2,58.6Z" />
-    </group>
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="108dp"
+        android:height="108dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+        </shape>
+    </item>
+    <item
+        android:width="108dp"
+        android:height="108dp"
+        android:drawable="@drawable/ic_launcher_monochrome_art"
+        android:gravity="center" />
+</layer-list>

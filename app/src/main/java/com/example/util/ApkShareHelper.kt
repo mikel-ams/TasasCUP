@@ -27,7 +27,7 @@ object ApkShareHelper {
 
             val targetDir = File(context.cacheDir, SHARED_APK_DIR).apply { mkdirs() }
             val safeVersion = BuildConfig.VERSION_NAME.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val targetFile = File(targetDir, "TasasCUP-v$safeVersion.apk")
+            val targetFile = File(targetDir, "elCAMBIO-v$safeVersion.apk")
 
             if (!targetFile.exists() || targetFile.length() != sourceFile.length()) {
                 sourceFile.inputStream().use { input ->

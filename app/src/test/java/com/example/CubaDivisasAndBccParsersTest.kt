@@ -2,10 +2,11 @@ package com.example
 
 import com.example.data.remote.parser.BccRatesParser
 import com.example.data.remote.parser.CubaDivisasParser
-import com.example.data.remote.parser.ElToqueWebParser
 import com.example.data.remote.parser.HtmlExtractionUtils
+import com.example.domain.model.BankRate
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.ParseException
+import com.example.ui.screens.orderFormalEntityGroups
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -188,36 +189,6 @@ class CubaDivisasAndBccParsersTest {
     }
 
     @Test
-    fun `eltoque parser keeps table parsing and extracts embedded 30d chart history`() {
-        val html = """
-            <html>
-              <body>
-                <p>15 de abril de 2026 a las 12:00 p. m.</p>
-                <table>
-                  <tbody>
-                    <tr><td>1 USD Dólar Estadounidense</td><td>365.00 CUP +2.00</td></tr>
-                    <tr><td>1 EUR Euro</td><td>380.00 CUP -1.00</td></tr>
-                  </tbody>
-                </table>
-                <script>
-                  new Chart(ctx, {
-                    data: {
-                      labels: ["2026-04-12", "2026-04-13", "2026-04-14"],
-                      datasets: [{ label: "USD", data: [359, 361, 363] }]
-                    }
-                  });
-                </script>
-              </body>
-            </html>
-        """.trimIndent()
-
-        val snap = ElToqueWebParser.parse(html, fetchedAt = refNow)
-        assertEquals(2, snap.informal.size)
-        assertEquals(365.0, snap.informal.first { it.code == "USD" }.cup, 0.001)
-        assertEquals(3, snap.historicalInformal.filter { it.code == "USD" }.size)
-    }
-
-    @Test
     fun `bcc parses api json schema with all currencies and 30d history`() {
         val activeJson = """
             {
@@ -393,5 +364,22 @@ class CubaDivisasAndBccParsersTest {
         }
         assertEquals(130.50, popEur.buy, 0.001)
         assertEquals(140.20, popEur.sell, 0.001)
+    }
+
+    @Test
+    fun `orderFormalEntityGroups orders Especial Poblacion Oficial descending by highest rate`() {
+        val formalRates = listOf(
+            BankRate(entity = "${BccRatesParser.BCC_ENTITY_PREFIX} · ${BccRatesParser.SEGMENT_DEFAULT}", currency = "USD", buy = 24.0, buyDelta = null, sell = 24.0, sellDelta = null, timestamp = refNow),
+            BankRate(entity = "${BccRatesParser.BCC_ENTITY_PREFIX} · ${BccRatesParser.SEGMENT_POPULATION}", currency = "USD", buy = 110.4, buyDelta = null, sell = 123.6, sellDelta = null, timestamp = refNow),
+            BankRate(entity = "${BccRatesParser.BCC_ENTITY_PREFIX} · ${BccRatesParser.SEGMENT_SPECIAL}", currency = "USD", buy = 412.5, buyDelta = null, sell = 412.5, sellDelta = null, timestamp = refNow),
+            BankRate(entity = "${BccRatesParser.BCC_ENTITY_PREFIX} · ${BccRatesParser.SEGMENT_SPECIAL}", currency = "EUR", buy = 446.2, buyDelta = null, sell = 446.2, sellDelta = null, timestamp = refNow),
+            BankRate(entity = "${BccRatesParser.BCC_ENTITY_PREFIX} · ${BccRatesParser.SEGMENT_DEFAULT}", currency = "EUR", buy = 26.15, buyDelta = null, sell = 26.15, sellDelta = null, timestamp = refNow)
+        )
+
+        val ordered = orderFormalEntityGroups(formalRates)
+        assertEquals(3, ordered.size)
+        assertTrue(ordered[0].first.contains(BccRatesParser.SEGMENT_SPECIAL))
+        assertTrue(ordered[1].first.contains(BccRatesParser.SEGMENT_POPULATION))
+        assertTrue(ordered[2].first.contains(BccRatesParser.SEGMENT_DEFAULT))
     }
 }

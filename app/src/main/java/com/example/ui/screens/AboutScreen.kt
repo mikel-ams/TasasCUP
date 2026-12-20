@@ -4,28 +4,33 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.widget.Toast
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -47,13 +53,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Timeline
@@ -63,27 +67,37 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -96,23 +110,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.domain.model.AppUpdateState
+import com.example.ui.components.AppUpdateCard
 import com.example.ui.components.PolygonShape
+import com.example.ui.components.RotatedPolygonShape
 import com.example.ui.components.TopFixedBlurredHeader
 import com.example.ui.components.defaultFixedHeaderHeightDp
 import com.example.ui.components.glassTopHighlight
 import com.example.ui.components.rememberMorphingPillShape
 import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.theme.LocalUseGranateIcon
 import com.example.util.ApkShareHelper
-import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
-
-private data class AboutSourceLink(
-    val titleRes: Int,
-    val urlLabelRes: Int,
-    val url: String
-)
+import java.io.File
 
 private data class AboutOtherApp(
     val titleRes: Int,
@@ -121,29 +133,6 @@ private data class AboutOtherApp(
     val isCircleIcon: Boolean,
     val url: String,
     val testTag: String
-)
-
-private val ABOUT_SOURCES = listOf(
-    AboutSourceLink(
-        titleRes = R.string.about_source_eltoque_title,
-        urlLabelRes = R.string.about_source_eltoque_url,
-        url = "https://eltoque.com/tasas-de-cambio-cuba"
-    ),
-    AboutSourceLink(
-        titleRes = R.string.about_source_cubadivisas_title,
-        urlLabelRes = R.string.about_source_cubadivisas_url,
-        url = "https://cubadivisas.com"
-    ),
-    AboutSourceLink(
-        titleRes = R.string.about_source_bcc_title,
-        urlLabelRes = R.string.about_source_bcc_url,
-        url = "https://www.bc.gob.cu/tasas-de-cambio"
-    ),
-    AboutSourceLink(
-        titleRes = R.string.about_source_telegram_title,
-        urlLabelRes = R.string.about_source_telegram_url,
-        url = "https://t.me/eltoque_oficial"
-    )
 )
 
 private val ABOUT_OTHER_APPS = listOf(
@@ -165,11 +154,17 @@ private val ABOUT_OTHER_APPS = listOf(
     )
 )
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun AboutScreen(
-    hazeState: HazeState,
     liveCurrenciesCount: Int,
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadUpdate: () -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onInstallUpdate: (File) -> Unit = {},
+    onOpenInstallPermissionSettings: () -> Unit = {},
+    onRefreshInstallPermission: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -179,40 +174,141 @@ fun AboutScreen(
     val defaultHeaderHeight = defaultFixedHeaderHeightDp()
     var headerHeightDp by remember { mutableStateOf(defaultHeaderHeight) }
     val topHeaderHazeState = rememberHazeState()
-    var sourcesExpanded by rememberSaveable { mutableStateOf(false) }
     var otherAppsExpanded by rememberSaveable { mutableStateOf(false) }
 
-    val sourcesArrowRotation by animateFloatAsState(
-        targetValue = if (sourcesExpanded) 180f else 0f,
-        animationSpec = if (reduceMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "aboutSourcesArrow"
-    )
-    val otherAppsArrowRotation by animateFloatAsState(
-        targetValue = if (otherAppsExpanded) 180f else 0f,
-        animationSpec = if (reduceMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "aboutOtherAppsArrow"
-    )
+    var isCookieHeld by remember { mutableStateOf(false) }
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+    var cookieSpin by remember { mutableFloatStateOf(0f) }
+    var showStockGame by rememberSaveable { mutableStateOf(false) }
 
-    val cookieSpin by if (reduceMotion) {
-        remember { mutableStateOf(0f) }
-    } else {
-        val infiniteTransition = rememberInfiniteTransition(label = "aboutCookieSpin")
-        infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 18000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "aboutCookieAxisRotation"
-        )
+    val currentHeld by androidx.compose.runtime.rememberUpdatedState(isCookieHeld)
+    val currentReduceMotion by androidx.compose.runtime.rememberUpdatedState(reduceMotion)
+
+    val vibrator = remember(context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
     }
+
+    DisposableEffect(vibrator) {
+        onDispose {
+            runCatching { vibrator?.cancel() }
+        }
+    }
+
+    fun triggerProgressivePulse(progress: Float) {
+        val eased = (progress * progress).coerceIn(0f, 1f)
+        val durationMs = (18L + (eased * 32f).toLong()).coerceIn(16L, 52L)
+        val amplitude = (40 + (eased * 215f).toInt()).coerceIn(40, 255)
+        val vibrated = runCatching {
+            if (vibrator != null && vibrator.hasVibrator()) {
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createOneShot(durationMs, amplitude)
+                } else {
+                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                }
+                vibrator.vibrate(effect)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!vibrated) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun triggerUnlockClimax() {
+        val vibrated = runCatching {
+            if (vibrator != null && vibrator.hasVibrator()) {
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0L, 45L, 35L, 95L),
+                        intArrayOf(0, 200, 0, 255),
+                        -1
+                    )
+                } else {
+                    VibrationEffect.createOneShot(110L, VibrationEffect.DEFAULT_AMPLITUDE)
+                }
+                vibrator.vibrate(effect)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!vibrated) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    LaunchedEffect(showStockGame) {
+        if (showStockGame) {
+            isCookieHeld = false
+            holdProgress = 0f
+            runCatching { vibrator?.cancel() }
+            return@LaunchedEffect
+        }
+        var lastFrameNs = 0L
+        var vibrationAccumulator = 0f
+        var angularVelocity = 20f // 360° / 18s en reposo
+        while (true) {
+            withFrameNanos { frameNs ->
+                if (lastFrameNs == 0L) {
+                    lastFrameNs = frameNs
+                    return@withFrameNanos
+                }
+                val dt = ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastFrameNs = frameNs
+
+                if (currentHeld) {
+                    holdProgress = (holdProgress + dt / 7.0f).coerceIn(0f, 1f)
+                    if (holdProgress >= 1f) {
+                        triggerUnlockClimax()
+                        isCookieHeld = false
+                        holdProgress = 0f
+                        vibrationAccumulator = 0f
+                        showStockGame = true
+                    } else {
+                        // La vibración se intensifica y acelera de forma progresiva según holdProgress
+                        val eased = holdProgress * holdProgress
+                        val pulseIntervalSec = (0.36f - eased * 0.305f).coerceAtLeast(0.055f)
+                        vibrationAccumulator += dt
+                        if (vibrationAccumulator >= pulseIntervalSec) {
+                            vibrationAccumulator = 0f
+                            triggerProgressivePulse(holdProgress)
+                        }
+                    }
+                } else if (holdProgress > 0f) {
+                    holdProgress = (holdProgress - dt * 1.4f).coerceAtLeast(0f)
+                    if (holdProgress == 0f) {
+                        vibrationAccumulator = 0f
+                        runCatching { vibrator?.cancel() }
+                    }
+                }
+
+                if (!currentReduceMotion) {
+                    val easedRamp = holdProgress * holdProgress
+                    val targetVelocity = 20f + easedRamp * 760f
+                    angularVelocity += (targetVelocity - angularVelocity) * (dt * 4.5f).coerceAtMost(1f)
+                    cookieSpin = (cookieSpin + angularVelocity * dt) % 360f
+                }
+            }
+        }
+    }
+
+    val cookiePressScale by animateFloatAsState(
+        targetValue = if (isCookieHeld && !reduceMotion) 1f + holdProgress * 0.06f else 1f,
+        animationSpec = if (reduceMotion) snap() else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "cookieHoldScale"
+    )
 
     val appName = stringResource(R.string.app_name)
     val headerTitle = stringResource(R.string.about_header_version, appName, BuildConfig.VERSION_NAME)
@@ -221,8 +317,14 @@ fun AboutScreen(
     val shareTitle = stringResource(R.string.about_share_button)
     val shareApkError = stringResource(R.string.about_share_apk_error)
 
+    val useGranateIcon = LocalUseGranateIcon.current
+    val cookieIconRes = if (useGranateIcon) {
+        R.drawable.ic_launcher_foreground_art_granate
+    } else {
+        R.drawable.ic_launcher_foreground_art
+    }
     val scallopedShape = remember { PolygonShape(MaterialShapes.Cookie9Sided) }
-    val cookieBgColor = Color(0xFFEBF3FD)
+    val cookieBgColor = if (useGranateIcon) Color(0xFFFDF2F4) else Color(0xFFEBF3FD)
 
     val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val summaryStripBg = if (isDarkSurface) {
@@ -250,7 +352,6 @@ fun AboutScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .hazeSource(state = topHeaderHazeState)
-                .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 20.dp,
@@ -263,46 +364,57 @@ fun AboutScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Galleta giratoria sobre su eje con el mismo color de fondo #EBF3FD y el ícono al 150%
+            val rotatingCookieShape = if (reduceMotion) {
+                scallopedShape
+            } else {
+                RotatedPolygonShape(MaterialShapes.Cookie9Sided, cookieSpin)
+            }
+
+            // Galleta giratoria (sin anillo de progreso); mantener 7 s acelera y abre Bolsa Express
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(176.dp)
-                    .testTag("about_app_badge"),
-                contentAlignment = Alignment.Center
+                    .size(202.dp)
+                    .graphicsLayer {
+                        scaleX = cookiePressScale
+                        scaleY = cookiePressScale
+                    }
+                    .pointerInput(showStockGame) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            isCookieHeld = true
+                            waitForUpOrCancellation()
+                            isCookieHeld = false
+                        }
+                    }
+                    .clip(rotatingCookieShape)
+                    .background(cookieBgColor)
+                    .glassTopHighlight(
+                        shape = rotatingCookieShape,
+                        fadeDistance = 48.dp,
+                        strokeWidthPx = 1.5f,
+                        highlightColor = Color.White.copy(alpha = 0.90f)
+                    )
+                    .testTag("about_app_badge")
             ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer { rotationZ = cookieSpin }
-                        .clip(scallopedShape)
-                        .background(cookieBgColor)
-                        .glassTopHighlight(
-                            shape = scallopedShape,
-                            fadeDistance = 44.dp,
-                            strokeWidthPx = 1.5f,
-                            highlightColor = Color.White.copy(alpha = 0.90f)
-                        )
-                )
                 Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_art),
+                    painter = painterResource(id = cookieIconRes),
                     contentDescription = stringResource(R.string.about_icon_cd),
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(144.dp)
+                    modifier = Modifier
+                        .fillMaxSize(0.88f)
+                        .graphicsLayer {
+                            scaleX = 1.20f
+                            scaleY = 1.20f
+                        }
                 )
             }
 
-            // Descripción trasladada debajo de la galleta + atribución centrada
+            // Atribución centrada (sin subtítulo descriptivo bajo la galleta)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.about_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("about_subtitle_text")
-                )
                 Text(
                     text = stringResource(R.string.about_tagline_primary),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -332,9 +444,9 @@ fun AboutScreen(
                 }
             }
 
-            // Grupo conectado de 3 botones de acción (elTOQUE Web | BCC | Telegram)
+            // Grupo conectado de botones de acción (elTOQUE Web | BCC)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 2.dp)
             ) {
@@ -353,23 +465,12 @@ fun AboutScreen(
                     icon = Icons.Rounded.AccountBalance,
                     contentDescription = stringResource(R.string.about_action_bcc_cd),
                     startCorner = 10.dp,
-                    endCorner = 10.dp,
+                    endCorner = 28.dp,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         openExternalUrl(context, "https://www.bc.gob.cu/tasas-de-cambio", noBrowserMsg)
                     },
                     modifier = Modifier.testTag("about_action_bcc")
-                )
-                ConnectedAboutIconButton(
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = stringResource(R.string.about_action_telegram_cd),
-                    startCorner = 10.dp,
-                    endCorner = 28.dp,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        openExternalUrl(context, "https://t.me/eltoque_oficial", noBrowserMsg)
-                    },
-                    modifier = Modifier.testTag("about_action_telegram")
                 )
             }
 
@@ -423,237 +524,210 @@ fun AboutScreen(
                 }
             }
 
-            // Desplegable "Otras apps" (MegasCU y NautaGo)
-            val otherAppsInteraction = remember { MutableInteractionSource() }
-            val otherAppsShape = rememberMorphingPillShape(
-                interactionSource = otherAppsInteraction,
-                restingCorner = 26.dp,
-                pressedCorner = 12.dp
-            )
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    otherAppsExpanded = !otherAppsExpanded
-                },
-                interactionSource = otherAppsInteraction,
-                shape = otherAppsShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .glassTopHighlight(shape = otherAppsShape, fadeDistance = 20.dp)
-                    .testTag("about_other_apps_toggle")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Apps,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.about_other_apps_toggle),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .graphicsLayer { rotationZ = otherAppsArrowRotation }
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = otherAppsExpanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                val appsCardShape = RoundedCornerShape(24.dp)
-                Card(
-                    shape = appsCardShape,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassTopHighlight(shape = appsCardShape)
-                        .testTag("about_other_apps_panel")
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                        ABOUT_OTHER_APPS.forEachIndexed { idx, app ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                )
-                            }
-                            Row(
+            // Botón "Otras apps" con transición shared content hacia su tarjeta desplegable
+            SharedTransitionLayout(modifier = Modifier.fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = otherAppsExpanded,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
+                        } else {
+                            fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+                        }
+                    },
+                    contentAlignment = Alignment.TopCenter,
+                    label = "otherAppsSharedMorph",
+                    modifier = Modifier.fillMaxWidth()
+                ) { expanded ->
+                    if (!expanded) {
+                        val otherAppsInteraction = remember { MutableInteractionSource() }
+                        val otherAppsShape = rememberMorphingPillShape(
+                            interactionSource = otherAppsInteraction,
+                            restingCorner = 26.dp,
+                            pressedCorner = 12.dp
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    otherAppsExpanded = true
+                                },
+                                interactionSource = otherAppsInteraction,
+                                shape = otherAppsShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                ),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 60.dp)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        openExternalUrl(context, app.url, noBrowserMsg)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    .testTag(app.testTag),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "other_apps_container"),
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                        boundsTransform = { _, _ ->
+                                            if (reduceMotion) snap() else spring(
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        },
+                                        resizeMode = androidx.compose.animation.SharedTransitionScope.ResizeMode.scaleToBounds()
+                                    )
+                                    .heightIn(min = 48.dp)
+                                    .glassTopHighlight(shape = otherAppsShape, fadeDistance = 20.dp)
+                                    .testTag("about_other_apps_toggle")
                             ) {
-                                val iconShape = if (app.isCircleIcon) CircleShape else RoundedCornerShape(12.dp)
-                                Image(
-                                    painter = painterResource(id = app.iconRes),
-                                    contentDescription = stringResource(app.titleRes),
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(iconShape)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(app.titleRes),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Apps,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = stringResource(app.descRes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = stringResource(R.string.about_other_apps_toggle),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.sharedBounds(
+                                            sharedContentState = rememberSharedContentState(key = "other_apps_title"),
+                                            animatedVisibilityScope = this@AnimatedContent
+                                        )
                                     )
                                 }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = stringResource(app.titleRes),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
                             }
                         }
-                    }
-                }
-            }
-
-            // Desplegable "Fuentes consultadas"
-            val sourcesInteraction = remember { MutableInteractionSource() }
-            val sourcesBtnShape = rememberMorphingPillShape(
-                interactionSource = sourcesInteraction,
-                restingCorner = 26.dp,
-                pressedCorner = 12.dp
-            )
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    sourcesExpanded = !sourcesExpanded
-                },
-                interactionSource = sourcesInteraction,
-                shape = sourcesBtnShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .glassTopHighlight(shape = sourcesBtnShape, fadeDistance = 20.dp)
-                    .testTag("about_sources_toggle")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Dns,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.about_sources_toggle),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .graphicsLayer { rotationZ = sourcesArrowRotation }
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = sourcesExpanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                val dropdownCardShape = RoundedCornerShape(24.dp)
-                Card(
-                    shape = dropdownCardShape,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassTopHighlight(shape = dropdownCardShape)
-                        .testTag("about_sources_panel")
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                        ABOUT_SOURCES.forEachIndexed { idx, source ->
-                            if (idx > 0) {
+                    } else {
+                        val appsCardShape = RoundedCornerShape(24.dp)
+                        Card(
+                            shape = appsCardShape,
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .sharedBounds(
+                                    sharedContentState = rememberSharedContentState(key = "other_apps_container"),
+                                    animatedVisibilityScope = this@AnimatedContent,
+                                    boundsTransform = { _, _ ->
+                                        if (reduceMotion) snap() else spring(
+                                            dampingRatio = Spring.DampingRatioLowBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    },
+                                    resizeMode = androidx.compose.animation.SharedTransitionScope.ResizeMode.scaleToBounds()
+                                )
+                                .glassTopHighlight(shape = appsCardShape)
+                                .testTag("about_other_apps_panel")
+                        ) {
+                            Column(modifier = Modifier.padding(bottom = 6.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Apps,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.about_other_apps_toggle),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.sharedBounds(
+                                                sharedContentState = rememberSharedContentState(key = "other_apps_title"),
+                                                animatedVisibilityScope = this@AnimatedContent
+                                            )
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            otherAppsExpanded = false
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("about_other_apps_close")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.about_other_apps_close_cd),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        openExternalUrl(context, source.url, noBrowserMsg)
+                                ABOUT_OTHER_APPS.forEachIndexed { idx, app ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(source.titleRes),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(source.urlLabelRes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 60.dp)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                openExternalUrl(context, app.url, noBrowserMsg)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                                            .testTag(app.testTag),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        val iconShape = if (app.isCircleIcon) CircleShape else RoundedCornerShape(12.dp)
+                                        Image(
+                                            painter = painterResource(id = app.iconRes),
+                                            contentDescription = stringResource(app.titleRes),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(iconShape)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(app.titleRes),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = stringResource(app.descRes),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = stringResource(app.titleRes),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = stringResource(source.titleRes),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
                             }
                         }
                     }
@@ -721,6 +795,17 @@ fun AboutScreen(
                 }
             }
 
+            // Bloque de comprobación manual de actualizaciones desde GitHub Releases
+            AppUpdateCard(
+                updateState = updateState,
+                onCheckForUpdates = onCheckForUpdates,
+                onDownloadUpdate = onDownloadUpdate,
+                onCancelDownload = onCancelUpdateDownload,
+                onInstallApk = onInstallUpdate,
+                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                onRefreshInstallPermission = onRefreshInstallPermission
+            )
+
             // Bloque inferior de transparencia y caché
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -766,6 +851,134 @@ fun AboutScreen(
             testTag = "about_fixed_header",
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        if (showStockGame) {
+            Dialog(
+                onDismissRequest = { showStockGame = false },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                CookieZoomRevealContainer(
+                    cookieColor = cookieBgColor,
+                    iconRes = cookieIconRes,
+                    reduceMotion = reduceMotion,
+                    onCloseRequested = { showStockGame = false }
+                ) { requestClose ->
+                    StockMiniGameOverlay(onDismiss = requestClose)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CookieZoomRevealContainer(
+    cookieColor: Color,
+    @DrawableRes iconRes: Int,
+    reduceMotion: Boolean,
+    onCloseRequested: () -> Unit,
+    content: @Composable (requestClose: () -> Unit) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val revealProgress = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    val exitAlpha = remember { Animatable(1f) }
+    var isClosing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (reduceMotion) {
+            revealProgress.snapTo(1f)
+        } else {
+            revealProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val requestClose: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            scope.launch {
+                if (!reduceMotion) {
+                    exitAlpha.animateTo(0f, tween(durationMillis = 200))
+                }
+                onCloseRequested()
+            }
+        }
+    }
+
+    val p = revealProgress.value
+    // Fase 1 (0 -> 0.55): la galleta escala hasta cubrir toda la pantalla
+    val zoomFraction = (p / 0.55f).coerceIn(0f, 1f)
+    val cookieScale = 1f + zoomFraction * 13f
+    val cookieRotation = zoomFraction * 220f
+    // Fase 2 (0.40 -> 1.0): fade con blur revelando el juego mientras se desvanece la galleta
+    val contentFraction = ((p - 0.40f) / 0.60f).coerceIn(0f, 1f)
+    val blurDp = ((1f - contentFraction) * 24f).dp
+    val cookieAlpha = (1f - contentFraction).coerceIn(0f, 1f)
+    val scallopedShape = remember { PolygonShape(MaterialShapes.Cookie9Sided) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = exitAlpha.value }
+    ) {
+        // Contenido del minijuego con fade y blur dinámico
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = contentFraction
+                    renderEffect = if (!reduceMotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.2.dp) {
+                        val px = blurDp.toPx()
+                        BlurEffect(px, px, TileMode.Decal)
+                    } else {
+                        null
+                    }
+                }
+        ) {
+            content(requestClose)
+        }
+
+        // Capa zoom reveal de la galleta a pantalla completa
+        if (cookieAlpha > 0.01f) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = cookieAlpha }
+                    .background(cookieColor.copy(alpha = (zoomFraction * 0.92f).coerceIn(0f, 1f)))
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(202.dp)
+                        .graphicsLayer {
+                            scaleX = cookieScale
+                            scaleY = cookieScale
+                            rotationZ = cookieRotation
+                        }
+                        .clip(scallopedShape)
+                        .background(cookieColor)
+                ) {
+                    Image(
+                        painter = painterResource(id = iconRes),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize(0.88f)
+                            .graphicsLayer {
+                                scaleX = 1.20f
+                                scaleY = 1.20f
+                                alpha = (1f - zoomFraction * 0.85f).coerceIn(0f, 1f)
+                            }
+                    )
+                }
+            }
+        }
     }
 }
 

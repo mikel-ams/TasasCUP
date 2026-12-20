@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Tether USDT ₮ -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 228 204 L 772 204 L 772 288 L 544 288 L 544 806 L 456 806 L 456 288 L 228 288 Z" />
+    <!-- Signature elliptical ring around T stem -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 390 420 C 266 432, 198 468, 198 504 C 198 548, 332 586, 500 586 C 668 586, 802 548, 802 504 C 802 468, 734 432, 610 420"
+        android:strokeWidth="58"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+</vector>

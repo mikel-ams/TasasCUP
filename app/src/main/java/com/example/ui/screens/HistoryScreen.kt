@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +42,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -91,7 +94,6 @@ import com.example.ui.viewmodel.HistoryMarketMode
 import com.example.ui.viewmodel.HistoryRange
 import com.example.ui.viewmodel.HistoryUiState
 import com.example.util.Formatters
-import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.PI
@@ -102,7 +104,6 @@ import kotlin.math.sin
 @Composable
 fun HistoryScreen(
     uiState: HistoryUiState,
-    hazeState: HazeState,
     onSelectMarketMode: (HistoryMarketMode) -> Unit,
     onSelectBccSegment: (String) -> Unit,
     onSelectCurrency: (String) -> Unit,
@@ -125,7 +126,6 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .hazeSource(state = topHeaderHazeState)
-                .hazeSource(state = hazeState)
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = 16.dp,
@@ -157,6 +157,7 @@ fun HistoryScreen(
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
                 expandedRatio = 1f,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 marketModes.forEachIndexed { index, (mMode, label) ->
@@ -186,6 +187,7 @@ fun HistoryScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .glassTopHighlight(shape = marketShape, fadeDistance = 18.dp)
                                     .testTag("history_market_${mMode.name}")
                             ) {
@@ -248,12 +250,7 @@ fun HistoryScreen(
             }
 
         // Selector de modo gráfico: Comparativa | Detalle individual
-        val compareLabel = if (uiState.marketMode == HistoryMarketMode.INFORMAL) {
-            stringResource(R.string.history_mode_compare)
-        } else {
-            uiState.compareCurrencies.joinToString(" · ") { Formatters.currencyShortCode(it) }
-                .ifBlank { stringResource(R.string.history_compare_mode_label) }
-        }
+        val compareLabel = stringResource(R.string.history_mode_compare)
         val modes = listOf(
             HistoryChartMode.COMPARE_MAJOR to compareLabel,
             HistoryChartMode.SINGLE to stringResource(R.string.history_mode_single)
@@ -261,6 +258,7 @@ fun HistoryScreen(
         ButtonGroup(
             overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
             expandedRatio = 1f,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             modes.forEachIndexed { index, (mode, label) ->
@@ -290,18 +288,22 @@ fun HistoryScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .glassTopHighlight(shape = modeShape, fadeDistance = 18.dp)
                                 .testTag("history_mode_${mode.name}")
                         ) {
-                            Icon(
-                                imageVector = if (mode == HistoryChartMode.COMPARE_MAJOR) {
-                                    Icons.Rounded.MultilineChart
-                                } else {
-                                    Icons.AutoMirrored.Rounded.ShowChart
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (mode == HistoryChartMode.COMPARE_MAJOR) {
+                                CompareTwoLinesIcon(
+                                    tint = androidx.compose.material3.LocalContentColor.current,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ShowChart,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                             Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
                             Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -353,6 +355,8 @@ fun HistoryScreen(
         val ranges = listOf(
             HistoryRange.SEVEN_DAYS to stringResource(R.string.history_range_7d),
             HistoryRange.THIRTY_DAYS to stringResource(R.string.history_range_30d),
+            HistoryRange.NINETY_DAYS to stringResource(R.string.history_range_90d),
+            HistoryRange.ONE_YEAR to stringResource(R.string.history_range_365d),
             HistoryRange.ALL to stringResource(R.string.history_range_all)
         )
         ButtonGroup(
@@ -360,6 +364,7 @@ fun HistoryScreen(
                 ButtonGroupDefaults.OverflowIndicator(menuState = menuState)
             },
             expandedRatio = 1f,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             ranges.forEachIndexed { index, (range, label) ->
@@ -389,6 +394,7 @@ fun HistoryScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .glassTopHighlight(shape = rangeShape, fadeDistance = 18.dp)
                                 .testTag("history_range_${range.name}")
                         ) {
@@ -404,6 +410,46 @@ fun HistoryScreen(
                             }
                         )
                     }
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = uiState.isLoadingRange) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LinearProgressIndicator(modifier = Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.history_loading_range),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isIncompleteHistory &&
+                uiState.availableHistoryDays != null &&
+                uiState.requestedHistoryDays != null
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("history_incomplete_notice")
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.history_incomplete_notice,
+                        uiState.availableHistoryDays ?: 0,
+                        uiState.requestedHistoryDays ?: 0
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
@@ -448,22 +494,45 @@ fun HistoryScreen(
                     onToggleSeries = onToggleComparisonCurrency
                 )
 
-                // Tarjetas comparativas de variación por período
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    majorSeries.forEach { spec ->
-                        ComparisonSummaryCard(
-                            code = spec.code,
-                            accentColor = spec.color,
-                            points = spec.points,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectCurrency(spec.code)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                // Tarjetas comparativas de variación por período para las monedas activas
+                val visibleSummarySeries = majorSeries.filter { it.visible }
+                if (visibleSummarySeries.size <= 3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        visibleSummarySeries.forEach { spec ->
+                            ComparisonSummaryCard(
+                                code = spec.code,
+                                accentColor = spec.color,
+                                points = spec.points,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectCurrency(spec.code)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        visibleSummarySeries.forEach { spec ->
+                            ComparisonSummaryCard(
+                                code = spec.code,
+                                accentColor = spec.color,
+                                points = spec.points,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectCurrency(spec.code)
+                                },
+                                modifier = Modifier.width(114.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -575,7 +644,7 @@ fun HistoryScreen(
         TopFixedBlurredHeader(
             hazeState = topHeaderHazeState,
             title = stringResource(R.string.history_title),
-            subtitle = stringResource(R.string.history_subtitle),
+            subtitle = "",
             onMeasuredHeight = { headerHeightDp.value = it },
             maxContentWidth = 920.dp,
             testTag = "history_fixed_header",
@@ -633,13 +702,10 @@ private fun ComparisonSummaryCard(
                 maxLines = 1
             )
             Text(
-                text = if (delta != null && abs(delta) >= 0.01) {
-                    val sign = if (delta > 0) "+" else ""
-                    "$sign${Formatters.formatCup(delta)}"
-                } else {
-                    "0.00"
-                },
-                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                text = Formatters.formatDelta(delta),
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle).copy(
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = when {
                     delta != null && delta > 0.01 -> trend.upAccent
                     delta != null && delta < -0.01 -> trend.downAccent
@@ -987,6 +1053,45 @@ private fun EmptyHistoryMotionGraphic(
                 .size(20.dp)
                 .clip(PolygonShape(MaterialShapes.SoftBurst))
                 .background(secondary.copy(alpha = 0.75f))
+        )
+    }
+}
+
+/**
+ * Icono de dos gráficas de línea cruzadas al estilo de la comparativa de la app.
+ */
+@Composable
+private fun CompareTwoLinesIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeWidth = w * 0.11f
+
+        val upperLine = Path().apply {
+            moveTo(w * 0.08f, h * 0.66f)
+            lineTo(w * 0.34f, h * 0.34f)
+            lineTo(w * 0.60f, h * 0.48f)
+            lineTo(w * 0.92f, h * 0.18f)
+        }
+        val lowerLine = Path().apply {
+            moveTo(w * 0.08f, h * 0.84f)
+            lineTo(w * 0.38f, h * 0.64f)
+            lineTo(w * 0.66f, h * 0.78f)
+            lineTo(w * 0.92f, h * 0.46f)
+        }
+
+        drawPath(
+            path = upperLine,
+            color = tint,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = lowerLine,
+            color = tint.copy(alpha = 0.62f),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 }

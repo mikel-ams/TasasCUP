@@ -62,15 +62,18 @@ class ConverterViewModelTest {
         usdCup: Double = 360.0,
         eurCup: Double = 380.0
     ): ConverterViewModel {
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            FetchOutcome.Success(sampleSnapshot(usdCup = usdCup, eurCup = eurCup))
-        }
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                sampleWorkerResult(snapshot = sampleSnapshot(usdCup = usdCup, eurCup = eurCup, formalRates = emptyList()))
+            }
+        )
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = web,
-            apiDataSource = web,
+            apiDataSource = api,
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
         repo.syncRates(forceRefresh = true)
@@ -148,5 +151,83 @@ class ConverterViewModelTest {
         vm.backspace()
         val backspaced = vm.uiState.first { it.isInputEmpty }
         assertNull(backspaced.convertedResult)
+    }
+
+    @Test
+    fun `applies street rate offset to base rate before multiply or divide and validates positive effective rate`() = runTest(testDispatcher) {
+        val harness = createTestPrefsHarness(context, backgroundScope, "conv_offset")
+        val vm = buildViewModel(harness, usdCup = 970.0)
+
+        val baseState = vm.uiState.first { it.availableRates.isNotEmpty() }
+        assertEquals(970.0, baseState.baseRateCup!!, 0.001)
+        assertEquals(970.0, baseState.currentRateCup!!, 0.001)
+        assertEquals(97000.0, baseState.convertedResult!!, 0.001)
+
+        // +20 CUP sobre tasa base -> 990 CUP -> 100 * 990 = 99000
+        vm.adjustRateOffset(10.0)
+        vm.adjustRateOffset(10.0)
+        val plus20 = vm.uiState.first { it.rateOffsetCup == 20.0 }
+        assertTrue(plus20.isOffsetValid)
+        assertTrue(plus20.isRateAvailable)
+        assertEquals("+20", plus20.rateOffsetText)
+        assertEquals(990.0, plus20.currentRateCup!!, 0.001)
+        assertEquals(99000.0, plus20.convertedResult!!, 0.001)
+
+        // -20 CUP manual -> 950 CUP -> al invertir a CUP -> USD: 1900 / 950 = 2.0
+        vm.setRateOffsetText("-20")
+        vm.setQuickAmount("1900")
+        vm.toggleDirection()
+        val minus20Inverse = vm.uiState.first {
+            it.rateOffsetCup == -20.0 && !it.foreignToCup && it.inputText == "1900"
+        }
+        assertTrue(minus20Inverse.isOffsetValid)
+        assertEquals(950.0, minus20Inverse.currentRateCup!!, 0.001)
+        assertEquals(2.0, minus20Inverse.convertedResult!!, 0.001)
+
+        // Ajuste que lleva la tasa efectiva a <= 0 debe invalidar y anular el resultado
+        vm.setRateOffsetText("-970")
+        val zeroRate = vm.uiState.first { it.rateOffsetText == "-970" }
+        assertFalse(zeroRate.isOffsetValid)
+        assertFalse(zeroRate.isRateAvailable)
+        assertNull(zeroRate.currentRateCup)
+        assertNull(zeroRate.convertedResult)
+
+        // Reinicio restaura la tasa base 970 CUP
+        vm.resetRateOffset()
+        val resetState = vm.uiState.first { it.rateOffsetText.isEmpty() && it.isOffsetValid }
+        assertEquals(0.0, resetState.rateOffsetCup, 0.001)
+        assertEquals(970.0, resetState.currentRateCup!!, 0.001)
+        assertEquals(1900.0 / 970.0, resetState.convertedResult!!, 0.001)
+    }
+
+    @Test
+    fun `enforces logical input and calculation limits with alert flags`() = runTest(testDispatcher) {
+        val harness = createTestPrefsHarness(context, backgroundScope, "conv_limits")
+        val vm = buildViewModel(harness, usdCup = 1_500.0)
+
+        vm.uiState.first { it.availableRates.isNotEmpty() }
+
+        // Monto dentro del límite pero cuyo resultado supera MAX_RESULT_AMOUNT (1T) -> RESULT_MAX
+        vm.setInputText("900000000")
+        val resultOverflow = vm.uiState.first { it.inputText == "900000000" }
+        assertEquals(com.example.ui.viewmodel.ConverterLimitAlert.RESULT_MAX, resultOverflow.limitAlert)
+        assertNull(resultOverflow.convertedResult)
+
+        // Intentar superar MAX_INPUT_AMOUNT -> INPUT_MAX
+        vm.setInputText("1000000000")
+        val inputOverflow = vm.uiState.first { it.inputText == "1000000000" }
+        assertEquals(com.example.ui.viewmodel.ConverterLimitAlert.INPUT_MAX, inputOverflow.limitAlert)
+        assertNull(inputOverflow.convertedResult)
+
+        // Limpiar quita la alerta
+        vm.clear()
+        val cleared = vm.uiState.first { it.isInputEmpty }
+        assertNull(cleared.limitAlert)
+
+        // Monto válido normal sin alerta
+        vm.setQuickAmount("250")
+        val normal = vm.uiState.first { it.inputText == "250" }
+        assertNull(normal.limitAlert)
+        assertEquals(375_000.0, normal.convertedResult!!, 0.001)
     }
 }

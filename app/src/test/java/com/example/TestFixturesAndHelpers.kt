@@ -8,7 +8,13 @@ import androidx.datastore.preferences.core.Preferences
 import com.example.data.local.prefs.SecureTokenStore
 import com.example.data.local.prefs.TokenCipher
 import com.example.data.local.prefs.UserPreferencesStore
-import com.example.data.remote.parser.ElToqueWebParser
+import com.example.util.HavanaTime
+import com.example.data.remote.source.TasasCupApiDataSource
+import com.example.data.remote.source.WorkerFormalPayload
+import com.example.data.remote.source.WorkerHistoryPayload
+import com.example.data.remote.source.WorkerRatesResult
+import com.example.data.remote.source.WorkerSyncMeta
+import com.example.domain.model.ApiDataStatus
 import com.example.domain.model.BankRate
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.FetchOutcome
@@ -16,7 +22,10 @@ import com.example.domain.model.RateEntry
 import com.example.domain.model.RatesDataSource
 import com.example.domain.model.WebSnapshot
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.time.ZonedDateTime
 import java.util.UUID
@@ -80,7 +89,7 @@ fun createTestPrefsHarness(
     val securePrefsName = "secure_$unique"
     val securePrefs = context.getSharedPreferences(securePrefsName, Context.MODE_PRIVATE)
     val secureTokenStore = SecureTokenStore(securePrefs, AesGcmTestTokenCipher())
-    val store = UserPreferencesStore(dataStore, secureTokenStore)
+    val store = UserPreferencesStore(dataStore)
     return TestPrefsHarness(dataStore, secureTokenStore, store, securePrefsName)
 }
 
@@ -99,9 +108,84 @@ class FakeRatesDataSource(
     }
 }
 
+class FakeTasasCupApiDataSource(
+    private val ratesHandler: suspend (includeHistory: Boolean, historyDays: Int, forceRefresh: Boolean) -> WorkerRatesResult,
+    private val formalHandler: suspend (forceRefresh: Boolean) -> WorkerFormalPayload = {
+        WorkerFormalPayload(rates = emptyList(), timestamp = null, isApproximate = false)
+    },
+    private val historyHandler: suspend (days: Int, forceRefresh: Boolean) -> WorkerHistoryPayload = { _, _ ->
+        throw IOException("history not stubbed")
+    },
+    private val statusHandler: suspend (forceRefresh: Boolean) -> WorkerSyncMeta = {
+        WorkerSyncMeta(
+            status = ApiDataStatus.OK,
+            stale = false,
+            lastError = null,
+            lastSuccessfulFetchMillis = null,
+            refreshIntervalSeconds = TasasCupApiDataSource.DEFAULT_REFRESH_INTERVAL_SECONDS
+        )
+    }
+) : TasasCupApiDataSource(
+    okHttpClient = OkHttpClient(),
+    json = Json { ignoreUnknownKeys = true }
+) {
+    var ratesCalls: Int = 0
+        private set
+    var formalCalls: Int = 0
+        private set
+    var historyCalls: Int = 0
+        private set
+    val forceRefreshArgs = mutableListOf<Boolean>()
+
+    override suspend fun fetchRatesAndHistory(
+        includeHistory: Boolean,
+        historyDays: Int,
+        forceRefresh: Boolean
+    ): WorkerRatesResult {
+        ratesCalls++
+        forceRefreshArgs += forceRefresh
+        return ratesHandler(includeHistory, historyDays, forceRefresh)
+    }
+
+    override suspend fun fetchFormal(forceRefresh: Boolean): WorkerFormalPayload {
+        formalCalls++
+        return formalHandler(forceRefresh)
+    }
+
+    override suspend fun fetchHistory(days: Int, forceRefresh: Boolean): WorkerHistoryPayload {
+        historyCalls++
+        return historyHandler(days, forceRefresh)
+    }
+
+    override suspend fun fetchStatus(forceRefresh: Boolean): WorkerSyncMeta =
+        statusHandler(forceRefresh)
+}
+
+fun sampleWorkerResult(
+    snapshot: WebSnapshot = sampleSnapshot(),
+    status: ApiDataStatus = ApiDataStatus.OK,
+    stale: Boolean = false,
+    lastError: String? = null,
+    lastSuccessfulFetchMillis: Long? = snapshot.fetchedAt.toInstant().toEpochMilli(),
+    refreshIntervalSeconds: Int = TasasCupApiDataSource.DEFAULT_REFRESH_INTERVAL_SECONDS,
+    historyPayload: WorkerHistoryPayload? = null
+): WorkerRatesResult = WorkerRatesResult(
+    snapshot = snapshot,
+    meta = WorkerSyncMeta(
+        status = status,
+        stale = stale,
+        lastError = lastError,
+        lastSuccessfulFetchMillis = lastSuccessfulFetchMillis,
+        refreshIntervalSeconds = refreshIntervalSeconds,
+        requestedHistoryDays = historyPayload?.requestedDays,
+        availableHistoryDays = historyPayload?.availableDays
+    ),
+    historyPayload = historyPayload
+)
+
 fun sampleSnapshot(
-    source: DataSourceType = DataSourceType.WEB,
-    timestamp: ZonedDateTime = ZonedDateTime.of(2026, 4, 10, 12, 0, 0, 0, ElToqueWebParser.HAVANA),
+    source: DataSourceType = DataSourceType.API,
+    timestamp: ZonedDateTime = ZonedDateTime.of(2026, 4, 10, 12, 0, 0, 0, HavanaTime.ZONE_ID),
     usdCup: Double = 360.0,
     usdDelta: Double? = 2.0,
     eurCup: Double = 375.0,

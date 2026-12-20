@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "TasasCUP"
+rootProject.name = "elCAMBIO"
 
 include(":app")

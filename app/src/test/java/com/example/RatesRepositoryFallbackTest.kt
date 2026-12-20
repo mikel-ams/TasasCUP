@@ -4,13 +4,13 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.db.TasasDatabase
-import com.example.data.remote.source.ElToqueApiDataSource
-import com.example.data.remote.source.TelegramScraperDataSource
-import com.example.data.remote.source.WebScraperDataSource
+import com.example.data.remote.source.TasasCupApiDataSource
 import com.example.data.repository.RatesRepository
 import com.example.data.repository.SyncResult
 import com.example.data.repository.WidgetUpdater
+import com.example.domain.model.ApiDataStatus
 import com.example.domain.model.DataSourceType
+import com.example.domain.model.FetchOutcome
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -29,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -36,11 +37,6 @@ class RatesRepositoryFallbackTest {
 
     private lateinit var database: TasasDatabase
     private lateinit var context: Context
-
-    private fun readResource(name: String): String =
-        requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {
-            "Missing test resource: $name"
-        }.bufferedReader().use { it.readText() }
 
     @Before
     fun setup() {
@@ -56,26 +52,33 @@ class RatesRepositoryFallbackTest {
     }
 
     @Test
-    fun `falls back to telegram when web html lacks informal table`() = runTest {
-        val noTableHtml = readResource("eltoque_no_table.html")
-        val telegramHtml = readResource("telegram_sample.html")
-
+    fun `falls back silently to cubadivisas when worker api returns 503`() = runTest {
         val interceptor = Interceptor { chain ->
-            val url = chain.request().url.toString()
-            val body = if (url.contains("t.me")) telegramHtml else noTableHtml
             Response.Builder()
                 .request(chain.request())
                 .protocol(Protocol.HTTP_1_1)
-                .code(200)
-                .message("OK")
-                .body(body.toResponseBody("text/html".toMediaType()))
+                .code(503)
+                .message("Service Unavailable")
+                .body("""{"success":false,"status":"unavailable","lastError":"upstream_down"}"""
+                    .toResponseBody("application/json".toMediaType()))
                 .build()
         }
 
         val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
-        val harness = createTestPrefsHarness(context, backgroundScope, "fallback")
+        val harness = createTestPrefsHarness(context, backgroundScope, "fallback_503")
         val prefsStore = harness.preferencesStore
+        prefsStore.setIncludeBccOfficial(false)
         val json = Json { ignoreUnknownKeys = true }
+
+        val cubaFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+            FetchOutcome.Success(
+                snapshot = sampleSnapshot(
+                    source = DataSourceType.CUBADIVISAS,
+                    usdCup = 970.00,
+                    formalRates = emptyList()
+                )
+            )
+        }
         var widgetUpdates = 0
         val widgetUpdater = object : WidgetUpdater {
             override suspend fun updateAllWidgets() {
@@ -86,22 +89,73 @@ class RatesRepositoryFallbackTest {
         val repository = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = prefsStore,
-            webDataSource = WebScraperDataSource(client, prefsStore),
-            telegramDataSource = TelegramScraperDataSource(client),
-            apiDataSource = ElToqueApiDataSource(client, prefsStore, json),
+            apiDataSource = TasasCupApiDataSource(client, json),
+            cubaDivisasFallback = cubaFallback,
+            bccDataSource = null,
             widgetUpdater = widgetUpdater
         )
 
         val result = repository.syncRates(forceRefresh = true)
         assertTrue(result is SyncResult.Updated)
         val updated = result as SyncResult.Updated
-        assertEquals(DataSourceType.TELEGRAM, updated.source)
+        assertEquals(DataSourceType.CUBADIVISAS, updated.source)
         assertTrue(updated.usedFallback)
+        assertEquals(ApiDataStatus.DEGRADED, updated.apiStatus)
+        assertEquals(1, cubaFallback.calls)
         assertEquals(1, widgetUpdates)
 
         val stored = repository.observeLatestRates().first()
         assertNotNull(stored)
-        assertEquals(DataSourceType.TELEGRAM, stored?.informalSource)
+        assertEquals(DataSourceType.CUBADIVISAS, stored?.informalSource)
+        assertTrue(stored?.isDegraded == true)
         assertEquals(970.00, stored?.informal?.first { it.code == "USD" }?.cup ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun `falls back silently to cubadivisas on network io error`() = runTest {
+        val interceptor = Interceptor {
+            throw IOException("Network timeout")
+        }
+
+        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val harness = createTestPrefsHarness(context, backgroundScope, "fallback_io")
+        val prefsStore = harness.preferencesStore
+        prefsStore.setIncludeBccOfficial(false)
+        val json = Json { ignoreUnknownKeys = true }
+
+        val cubaFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+            FetchOutcome.Success(
+                snapshot = sampleSnapshot(
+                    source = DataSourceType.CUBADIVISAS,
+                    usdCup = 965.00,
+                    formalRates = emptyList()
+                )
+            )
+        }
+        var widgetUpdates = 0
+        val widgetUpdater = object : WidgetUpdater {
+            override suspend fun updateAllWidgets() {
+                widgetUpdates++
+            }
+        }
+
+        val repository = RatesRepository(
+            dao = database.tasasDao(),
+            preferencesStore = prefsStore,
+            apiDataSource = TasasCupApiDataSource(client, json),
+            cubaDivisasFallback = cubaFallback,
+            bccDataSource = null,
+            widgetUpdater = widgetUpdater
+        )
+
+        val result = repository.syncRates(forceRefresh = true)
+        assertTrue(result is SyncResult.Updated)
+        val updated = result as SyncResult.Updated
+        assertEquals(DataSourceType.CUBADIVISAS, updated.source)
+        assertTrue(updated.usedFallback)
+        assertEquals(1, widgetUpdates)
+
+        val stored = repository.observeLatestRates().first()
+        assertEquals(965.00, stored?.informal?.first { it.code == "USD" }?.cup ?: 0.0, 0.001)
     }
 }

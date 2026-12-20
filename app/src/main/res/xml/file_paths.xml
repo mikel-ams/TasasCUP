@@ -3,4 +3,10 @@
     <cache-path
         name="shared_apk"
         path="shared_apk/" />
+    <cache-path
+        name="apk_updates"
+        path="apk_updates/" />
+    <cache-path
+        name="shared_summary"
+        path="shared_summary/" />
 </paths>

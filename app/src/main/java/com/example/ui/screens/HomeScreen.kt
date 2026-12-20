@@ -1,20 +1,29 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
@@ -35,14 +44,15 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -54,13 +64,13 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AttachMoney
-import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -81,7 +91,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
@@ -100,16 +109,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -121,6 +137,8 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextGeometricTransform
@@ -138,24 +156,33 @@ import com.example.domain.model.RateEntry
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.example.ui.components.AnimatedDeltaBadge
+import com.example.ui.components.AutoPingPongMarqueeText
 import com.example.ui.components.CurrencyMorphAvatar
+import com.example.ui.components.CurrencySymbolIcon
 import com.example.ui.components.ExpressiveMorphSurface
-import com.example.ui.components.RollingNumberText
+import com.example.ui.components.HomeRatesSkeleton
 import com.example.ui.components.TopFixedBlurredHeader
+import com.example.ui.components.currencyIconResFor
 import com.example.ui.components.defaultFixedHeaderHeightDp
 import com.example.ui.components.glassTopHighlight
 import com.example.ui.components.rememberMorphingPillShape
 import com.example.ui.components.rememberMorphingToggleShape
+import com.example.ui.theme.CondensedHeroBadgeFontFamily
 import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.theme.LocalTrendColors
+import com.example.ui.theme.LocalUseGranateIcon
 import com.example.ui.theme.TabularNumericStyle
+import com.example.ui.theme.heroRateFontFamily
 import com.example.ui.viewmodel.HomeUiState
 import com.example.ui.viewmodel.MarketTab
 import com.example.ui.viewmodel.SyncStatus
 import com.example.util.Formatters
-import dev.chrisbanes.haze.HazeState
+import com.example.util.SummaryImagePalette
+import com.example.util.SummaryImageSharer
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private data class HeroScrollProgress(
     val headerAlpha: Float,
@@ -172,29 +199,28 @@ private data class HeroScrollProgress(
 fun HomeScreen(
     uiState: HomeUiState,
     widthSizeClass: WindowWidthSizeClass,
-    hazeState: HazeState,
+    sharedTransitionScope: SharedTransitionScope,
     onSelectTab: (MarketTab) -> Unit,
     onRefresh: () -> Unit,
     onOpenDetail: (String?) -> Unit,
-    onSetPrimaryCurrency: (String) -> Unit,
     onNavigateToConverter: (String) -> Unit,
-    onNavigateToHistory: (String) -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val shareScope = rememberCoroutineScope()
     val shareChooserTitle = stringResource(R.string.home_share_rates)
+    val shareImageError = stringResource(R.string.home_share_image_error)
     val haptic = LocalHapticFeedback.current
     val pullState = rememberPullToRefreshState()
     var fabExpanded by rememberSaveable { mutableStateOf(false) }
+    val trendColors = LocalTrendColors.current
+    val colorScheme = MaterialTheme.colorScheme
+    val useGranateIcon = LocalUseGranateIcon.current
 
-    BackHandler(enabled = fabExpanded || uiState.selectedDetailCode != null) {
-        if (uiState.selectedDetailCode != null) {
-            onOpenDetail(null)
-        } else {
-            fabExpanded = false
-        }
+    BackHandler(enabled = fabExpanded && uiState.selectedDetailCode == null) {
+        fabExpanded = false
     }
 
     val columns = when (widthSizeClass) {
@@ -206,7 +232,28 @@ fun HomeScreen(
     var headerHeightDp by remember { mutableStateOf(defaultHeaderHeight) }
     val topHeaderHazeState = rememberHazeState()
     val gridState = rememberLazyGridState()
+    val reduceCardMotion = LocalReduceMotion.current
     var hasInitialStaggerPlayed by rememberSaveable { mutableStateOf(false) }
+    var lastSelectedTab by rememberSaveable { mutableStateOf(uiState.selectedTab) }
+    val marketTabAnim = remember { Animatable(1f) }
+    var marketSlideDir by remember { mutableStateOf(1f) }
+
+    LaunchedEffect(uiState.selectedTab) {
+        if (uiState.selectedTab != lastSelectedTab) {
+            marketSlideDir = if (uiState.selectedTab == MarketTab.FORMAL) 1f else -1f
+            lastSelectedTab = uiState.selectedTab
+            gridState.scrollToItem(0)
+            if (reduceCardMotion) {
+                marketTabAnim.snapTo(1f)
+            } else {
+                marketTabAnim.snapTo(0f)
+                marketTabAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
 
     LaunchedEffect(uiState.bundle != null) {
         if (uiState.bundle != null && !hasInitialStaggerPlayed) {
@@ -265,56 +312,14 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .hazeSource(state = topHeaderHazeState)
-                .hazeSource(state = hazeState)
         ) {
-            SharedTransitionLayout {
-                AnimatedContent(
-                    targetState = uiState.selectedDetailCode,
-                    transitionSpec = {
-                        fadeIn(
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) togetherWith fadeOut(
-                            animationSpec = spring(stiffness = Spring.StiffnessMedium)
-                        )
-                    },
-                    label = "homeDetailTransition"
-                ) { detailCode ->
-                    val bundle = uiState.bundle
-                    val detailEntry = detailCode?.let { code ->
-                        bundle?.informal?.firstOrNull { it.code == code }
-                    }
-
-                    if (detailEntry != null) {
-                        CurrencyDetailOverlay(
-                            entry = detailEntry,
-                            isPrimary = detailEntry.code == uiState.primaryCurrency,
-                            sharedTransitionScope = this@SharedTransitionLayout,
-                            animatedVisibilityScope = this@AnimatedContent,
-                            onSetPrimary = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSetPrimaryCurrency(detailEntry.code)
-                            },
-                            onOpenConverter = {
-                                onOpenDetail(null)
-                                onNavigateToConverter(detailEntry.code)
-                            },
-                            onOpenHistory = {
-                                onOpenDetail(null)
-                                onNavigateToHistory(detailEntry.code)
-                            },
-                            onClose = { onOpenDetail(null) }
-                        )
-                    } else {
-                        val density = LocalDensity.current
-                        val primaryEntry = if (uiState.selectedTab == MarketTab.INFORMAL && bundle != null) {
-                            bundle.informal.firstOrNull { it.code == uiState.primaryCurrency }
-                                ?: bundle.informal.firstOrNull()
-                        } else null
-                        val isHeroStickyMode = uiState.selectedTab == MarketTab.INFORMAL && primaryEntry != null
-
-                        LaunchedEffect(uiState.selectedTab) {
-                            gridState.scrollToItem(0)
-                        }
+            val bundle = uiState.bundle
+            val density = LocalDensity.current
+            val primaryEntry = if (uiState.selectedTab == MarketTab.INFORMAL && bundle != null) {
+                bundle.informal.firstOrNull { it.code == uiState.primaryCurrency }
+                    ?: bundle.informal.firstOrNull()
+            } else null
+            val isHeroStickyMode = uiState.selectedTab == MarketTab.INFORMAL && primaryEntry != null
 
                         val defaultHeaderSectionPx = with(density) { 126.dp.roundToPx() }
                         val defaultExpandedHeightPx = with(density) { 218.dp.roundToPx() }
@@ -382,10 +387,22 @@ fun HomeScreen(
                             }
                         }
 
-                        val heroBottomInGridPx = if (isHeroStickyMode) {
+                        val heroBottomInGridState = remember { mutableIntStateOf(0) }
+                        heroBottomInGridState.intValue = if (isHeroStickyMode) {
                             (scrollProgress.heroTopPx - headerHeightPx).coerceAtLeast(0) + heroCurrentHeightPx
                         } else {
                             0
+                        }
+
+                        val formalGroups = remember(bundle?.formal) {
+                            bundle?.formal?.let(::orderFormalEntityGroups).orEmpty()
+                        }
+                        var formalExpandedByEntity by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+                        val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val gridBottomPadding = navBarBottomPadding + if (widthSizeClass == WindowWidthSizeClass.Compact) {
+                            168.dp
+                        } else {
+                            100.dp
                         }
 
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -396,7 +413,7 @@ fun HomeScreen(
                                     start = 16.dp,
                                     end = 16.dp,
                                     top = headerHeightDp,
-                                    bottom = if (widthSizeClass == WindowWidthSizeClass.Compact) 118.dp else 96.dp
+                                    bottom = gridBottomPadding
                                 ),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -404,9 +421,9 @@ fun HomeScreen(
                                     .fillMaxSize()
                                     .widthIn(max = 960.dp)
                                     .align(Alignment.TopCenter)
+                                    .testTag("home_rates_grid")
                             ) {
                                 item(key = "home_header_section", span = { GridItemSpan(columns) }) {
-                                    val headerBlurDp = ((1f - scrollProgress.headerAlpha) * 8f).dp
                                     Box(
                                         modifier = Modifier
                                             .onSizeChanged { size ->
@@ -417,9 +434,6 @@ fun HomeScreen(
                                             .graphicsLayer {
                                                 alpha = scrollProgress.headerAlpha
                                             }
-                                            .then(
-                                                if (headerBlurDp > 0.25.dp) Modifier.blur(headerBlurDp) else Modifier
-                                            )
                                     ) {
                                         HomeHeaderSection(
                                             uiState = uiState,
@@ -433,19 +447,13 @@ fun HomeScreen(
                                     }
                                 }
 
-                                if (uiState.isInitialLoading && bundle == null) {
-                                    item(span = { GridItemSpan(columns) }) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 64.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            ContainedLoadingIndicator(modifier = Modifier.size(56.dp))
-                                        }
+                                val hasAnyRates = bundle != null && (bundle.informal.isNotEmpty() || bundle.formal.isNotEmpty())
+                                if (!hasAnyRates && (uiState.isInitialLoading || uiState.isRefreshing)) {
+                                    item(key = "home_skeleton", span = { GridItemSpan(columns) }) {
+                                        HomeRatesSkeleton(columns = columns)
                                     }
-                                } else if (bundle == null || (bundle.informal.isEmpty() && bundle.formal.isEmpty())) {
-                                    item(span = { GridItemSpan(columns) }) {
+                                } else if (!hasAnyRates) {
+                                    item(key = "home_empty", span = { GridItemSpan(columns) }) {
                                         EmptyRatesCard(onRetry = onRefresh)
                                     }
                                 } else if (uiState.selectedTab == MarketTab.INFORMAL) {
@@ -462,20 +470,26 @@ fun HomeScreen(
                                     val secondary = bundle.informal.filter { it.code != primaryEntry?.code }
                                     if (secondary.isNotEmpty()) {
                                         item(key = "otras_divisas_header", span = { GridItemSpan(columns) }) {
-                                            val headerCardAlpha by remember(heroBottomInGridPx) {
+                                            val headerPassProgress by remember(isHeroStickyMode) {
                                                 derivedStateOf {
-                                                    if (!isHeroStickyMode) 1f
+                                                    if (!isHeroStickyMode) 0f
                                                     else {
                                                         val info = gridState.layoutInfo.visibleItemsInfo
                                                             .firstOrNull { it.key == "otras_divisas_header" }
-                                                        if (info == null) 1f
+                                                        if (info == null) 0f
                                                         else {
-                                                            val overlap = (heroBottomInGridPx - info.offset.y).coerceAtLeast(0)
-                                                            val spanPx = info.size.height.coerceAtLeast(1).toFloat()
-                                                            (1f - overlap / spanPx).coerceIn(0f, 1f)
+                                                            val featherLeadPx = with(density) { 18.dp.toPx() }
+                                                            val overlap = (heroBottomInGridState.intValue + featherLeadPx - info.offset.y).coerceAtLeast(0f)
+                                                            val spanPx = (info.size.height.coerceAtLeast(1) + featherLeadPx)
+                                                            smoothStep01(overlap / spanPx)
                                                         }
                                                     }
                                                 }
+                                            }
+                                            val headerBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && headerPassProgress > 0.03f) {
+                                                Modifier.blur((headerPassProgress * 7f).dp)
+                                            } else {
+                                                Modifier
                                             }
                                             Text(
                                                 text = stringResource(R.string.home_all_currencies),
@@ -483,7 +497,18 @@ fun HomeScreen(
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier
                                                     .padding(top = 4.dp)
-                                                    .graphicsLayer { alpha = headerCardAlpha }
+                                                    .then(headerBlurModifier)
+                                                    .graphicsLayer {
+                                                        val tabProg = marketTabAnim.value
+                                                        val shiftPx = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
+                                                        translationX = shiftPx
+                                                        alpha = ((1f - headerPassProgress) * tabProg).coerceIn(0f, 1f)
+                                                        if (!reduceCardMotion) {
+                                                            val s = 1f - headerPassProgress * 0.03f
+                                                            scaleX = s
+                                                            scaleY = s
+                                                        }
+                                                    }
                                             )
                                         }
                                     }
@@ -492,33 +517,81 @@ fun HomeScreen(
                                         items = secondary,
                                         key = { _, item -> item.code }
                                     ) { index, entry ->
-                                        val cardAlpha by remember(heroBottomInGridPx, entry.code) {
+                                        val cardPassProgress by remember(isHeroStickyMode, entry.code) {
                                             derivedStateOf {
-                                                if (!isHeroStickyMode) 1f
+                                                if (!isHeroStickyMode) 0f
                                                 else {
                                                     val info = gridState.layoutInfo.visibleItemsInfo
                                                         .firstOrNull { it.key == entry.code }
-                                                    if (info == null) 1f
+                                                    if (info == null) 0f
                                                     else {
-                                                        val overlap = (heroBottomInGridPx - info.offset.y).coerceAtLeast(0)
-                                                        val spanPx = info.size.height.coerceAtLeast(1).toFloat()
-                                                        (1f - overlap / spanPx).coerceIn(0f, 1f)
+                                                        val featherLeadPx = with(density) { 14.dp.toPx() }
+                                                        val overlap = (heroBottomInGridState.intValue + featherLeadPx - info.offset.y).coerceAtLeast(0f)
+                                                        val spanPx = (info.size.height.coerceAtLeast(1) + featherLeadPx * 0.5f)
+                                                        smoothStep01(overlap / spanPx)
                                                     }
                                                 }
                                             }
                                         }
-                                        StaggeredAppearItem(
-                                            index = index,
-                                            skipAnimation = hasInitialStaggerPlayed,
-                                            modifier = Modifier.graphicsLayer { alpha = cardAlpha }
+                                        val cardBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cardPassProgress > 0.02f) {
+                                            Modifier.blur((cardPassProgress * 9f).dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                        val isCardSelected = uiState.selectedDetailCode == entry.code
+                                        var preservedHeightDp by remember(entry.code) { mutableStateOf(0.dp) }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (preservedHeightDp > 0.dp) {
+                                                        Modifier.heightIn(min = preservedHeightDp)
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .onSizeChanged { measured ->
+                                                    if (measured.height > 0 && !isCardSelected) {
+                                                        preservedHeightDp = with(density) { measured.height.toDp() }
+                                                    }
+                                                }
                                         ) {
-                                            InformalCurrencyCard(
-                                                entry = entry,
-                                                isPrimary = false,
-                                                sharedTransitionScope = this@SharedTransitionLayout,
-                                                animatedVisibilityScope = this@AnimatedContent,
-                                                onClick = { onOpenDetail(entry.code) }
-                                            )
+                                            AnimatedVisibility(
+                                                visible = !isCardSelected,
+                                                enter = if (reduceCardMotion) EnterTransition.None else fadeIn(
+                                                    tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                                                ),
+                                                exit = if (reduceCardMotion) ExitTransition.None else fadeOut(
+                                                    tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                                                )
+                                            ) {
+                                                StaggeredAppearItem(
+                                                    index = index,
+                                                    skipAnimation = hasInitialStaggerPlayed,
+                                                    modifier = cardBlurModifier.graphicsLayer {
+                                                        val tabProg = marketTabAnim.value
+                                                        val shiftPx = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
+                                                        translationX = shiftPx
+                                                        alpha = ((1f - cardPassProgress) * tabProg).coerceIn(0f, 1f)
+                                                        if (!reduceCardMotion) {
+                                                            val s = 1f - cardPassProgress * 0.035f
+                                                            scaleX = s
+                                                            scaleY = s
+                                                        }
+                                                    }
+                                                ) {
+                                                    InformalCurrencyCard(
+                                                        entry = entry,
+                                                        isPrimary = false,
+                                                        sharedTransitionScope = sharedTransitionScope,
+                                                        animatedVisibilityScope = this@AnimatedVisibility,
+                                                        onClick = {
+                                                            fabExpanded = false
+                                                            onOpenDetail(entry.code)
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -529,6 +602,11 @@ fun HomeScreen(
                                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .graphicsLayer {
+                                                        val tabProg = marketTabAnim.value
+                                                        translationX = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
+                                                        alpha = tabProg
+                                                    }
                                                     .glassTopHighlight(shape = MaterialTheme.shapes.large)
                                             ) {
                                                 Text(
@@ -540,23 +618,36 @@ fun HomeScreen(
                                             }
                                         }
                                     } else {
-                                        val groupedByEntity = bundle.formal.groupBy { it.entity }.entries.toList()
                                         itemsIndexed(
-                                            items = groupedByEntity,
+                                            items = formalGroups,
                                             key = { _, (entity, _) -> entity }
                                         ) { index, (entity, rates) ->
+                                            val isExpanded = formalExpandedByEntity[entity] ?: (index == 0)
                                             StaggeredAppearItem(
                                                 index = index,
-                                                skipAnimation = hasInitialStaggerPlayed
+                                                skipAnimation = hasInitialStaggerPlayed,
+                                                modifier = Modifier.graphicsLayer {
+                                                    val tabProg = marketTabAnim.value
+                                                    translationX = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
+                                                    alpha = tabProg
+                                                }
                                             ) {
-                                                FormalBankCard(entity = entity, rates = rates)
+                                                FormalBankCard(
+                                                    entity = entity,
+                                                    rates = rates,
+                                                    expanded = isExpanded,
+                                                    onToggleExpanded = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        formalExpandedByEntity = formalExpandedByEntity + (entity to !isExpanded)
+                                                    }
+                                                )
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            if (isHeroStickyMode && primaryEntry != null && bundle != null) {
+                            if (isHeroStickyMode && bundle != null) {
                                 val dockBackdropAlpha = (scrollProgress.collapseFraction / 0.35f).coerceIn(0f, 1f)
                                 if (dockBackdropAlpha > 0.01f) {
                                     val solidHeightPx = (scrollProgress.heroTopPx - headerHeightPx)
@@ -580,11 +671,17 @@ fun HomeScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(10.dp)
+                                                .height(26.dp)
                                                 .background(
                                                     Brush.verticalGradient(
                                                         0.0f to MaterialTheme.colorScheme.background.copy(
                                                             alpha = dockBackdropAlpha
+                                                        ),
+                                                        0.42f to MaterialTheme.colorScheme.background.copy(
+                                                            alpha = dockBackdropAlpha * 0.68f
+                                                        ),
+                                                        0.78f to MaterialTheme.colorScheme.background.copy(
+                                                            alpha = dockBackdropAlpha * 0.22f
                                                         ),
                                                         1.0f to Color.Transparent
                                                     )
@@ -593,64 +690,92 @@ fun HomeScreen(
                                     }
                                 }
 
+                                val isHeroSelected = uiState.selectedDetailCode == primaryEntry.code
+                                var heroPreservedHeightDp by remember(primaryEntry.code) { mutableStateOf(0.dp) }
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .widthIn(max = 960.dp)
                                         .fillMaxWidth()
                                         .offset { IntOffset(0, scrollProgress.heroTopPx) }
+                                        .graphicsLayer {
+                                            val tabProg = marketTabAnim.value
+                                            translationX = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
+                                            alpha = tabProg
+                                        }
                                         .padding(horizontal = 16.dp)
+                                        .then(
+                                            if (heroPreservedHeightDp > 0.dp) {
+                                                Modifier.heightIn(min = heroPreservedHeightDp)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .scrollable(
                                             state = gridState,
                                             orientation = Orientation.Vertical,
                                             reverseDirection = true
                                         )
                                 ) {
-                                    HeroRateCard(
-                                        entry = primaryEntry,
-                                        bundle = bundle,
-                                        syncStatus = uiState.syncStatus,
-                                        collapseFraction = scrollProgress.collapseFraction,
-                                        sharedTransitionScope = this@SharedTransitionLayout,
-                                        animatedVisibilityScope = this@AnimatedContent,
-                                        onHeightChanged = { h ->
-                                            if (h > 0) {
-                                                heroCurrentHeightPx = h
-                                                if (scrollProgress.collapseFraction <= 0.01f) {
-                                                    heroExpandedHeightPx = h
+                                    AnimatedVisibility(
+                                        visible = !isHeroSelected,
+                                        enter = if (reduceCardMotion) EnterTransition.None else fadeIn(
+                                            tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                                        ),
+                                        exit = if (reduceCardMotion) ExitTransition.None else fadeOut(
+                                            tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                                        )
+                                    ) {
+                                        HeroRateCard(
+                                            entry = primaryEntry,
+                                            bundle = bundle,
+                                            syncStatus = uiState.syncStatus,
+                                            collapseFraction = scrollProgress.collapseFraction,
+                                            sharedTransitionScope = sharedTransitionScope,
+                                            animatedVisibilityScope = this@AnimatedVisibility,
+                                            onHeightChanged = { h ->
+                                                if (h > 0 && !isHeroSelected) {
+                                                    heroPreservedHeightDp = with(density) { h.toDp() }
+                                                    heroCurrentHeightPx = h
+                                                    if (scrollProgress.collapseFraction <= 0.01f) {
+                                                        heroExpandedHeightPx = h
+                                                    }
                                                 }
+                                            },
+                                            onClick = {
+                                                fabExpanded = false
+                                                onOpenDetail(primaryEntry.code)
                                             }
-                                        },
-                                        onClick = { onOpenDetail(primaryEntry.code) }
-                                    )
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-            }
         }
 
-        if (uiState.selectedDetailCode == null) {
+        Box(modifier = Modifier.align(Alignment.TopCenter)) {
             TopFixedBlurredHeader(
                 hazeState = topHeaderHazeState,
                 title = stringResource(R.string.app_name),
-                subtitle = stringResource(R.string.home_subtitle),
+                subtitle = "",
                 onMeasuredHeight = { headerHeightDp = it },
                 maxContentWidth = 960.dp,
                 testTag = "home_fixed_header",
                 leadingContent = {
+                    val useGranateIcon = LocalUseGranateIcon.current
                     val brandShape = RoundedCornerShape(14.dp)
                     Box(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(brandShape)
-                            .background(Color(0xFFEBF3FD))
+                            .background(if (useGranateIcon) Color(0xFFFDF2F4) else Color(0xFFEBF3FD))
                             .glassTopHighlight(shape = brandShape, fadeDistance = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.ic_brand_badge),
+                            painter = painterResource(
+                                id = if (useGranateIcon) R.drawable.ic_brand_badge_granate else R.drawable.ic_brand_badge
+                            ),
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -658,92 +783,159 @@ fun HomeScreen(
                                 .padding(2.dp)
                         )
                     }
-                },
-                modifier = Modifier.align(Alignment.TopCenter)
+                }
             )
+        }
 
-            val fabBottomPadding = if (widthSizeClass == WindowWidthSizeClass.Compact) 80.dp else 16.dp
-            val primaryColor = MaterialTheme.colorScheme.primary
-            val tertiaryColor = MaterialTheme.colorScheme.tertiary
-            FloatingActionButtonMenu(
-                expanded = fabExpanded,
+        val isDetailOpen = uiState.selectedDetailCode != null
+        var showFab by remember { mutableStateOf(!isDetailOpen) }
+        LaunchedEffect(isDetailOpen, reduceCardMotion) {
+            if (isDetailOpen) {
+                fabExpanded = false
+                showFab = false
+            } else if (!showFab) {
+                // Esperar a que termine la animación de cierre de la tarjeta antes de mostrar el FAB
+                delay(if (reduceCardMotion) 0L else 280L)
+                showFab = true
+            }
+        }
+        val fabVisibilityAlpha by animateFloatAsState(
+            targetValue = if (showFab) 1f else 0f,
+            animationSpec = if (reduceCardMotion) {
+                snap()
+            } else {
+                tween(
+                    durationMillis = if (showFab) 260 else 180,
+                    easing = FastOutSlowInEasing
+                )
+            },
+            label = "homeFabAlpha"
+        )
+        val fabBlurDp by animateDpAsState(
+            targetValue = if (showFab || reduceCardMotion) 0.dp else 14.dp,
+            animationSpec = if (reduceCardMotion) {
+                snap()
+            } else {
+                tween(
+                    durationMillis = if (showFab) 260 else 180,
+                    easing = FastOutSlowInEasing
+                )
+            },
+            label = "homeFabBlur"
+        )
+        val fabBlurPx = with(LocalDensity.current) { fabBlurDp.toPx() }
+        val fabBottomPadding = if (widthSizeClass == WindowWidthSizeClass.Compact) 80.dp else 16.dp
+        val primaryColor = MaterialTheme.colorScheme.primary
+        val tertiaryColor = MaterialTheme.colorScheme.tertiary
+        if (showFab || fabVisibilityAlpha > 0.01f) {
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = fabBottomPadding),
-                button = {
-                    ToggleFloatingActionButton(
-                        checked = fabExpanded,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            fabExpanded = it
-                        },
-                        containerColor = ToggleFloatingActionButtonDefaults.containerColor(
-                            initialColor = primaryColor,
-                            finalColor = tertiaryColor
-                        ),
-                        modifier = Modifier.testTag("home_fab_menu_toggle")
-                    ) {
-                        val icon = if (fabExpanded) Icons.Rounded.Close else Icons.Rounded.Add
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = stringResource(R.string.cd_toolbar_actions),
-                            tint = if (fabExpanded) {
-                                MaterialTheme.colorScheme.onTertiary
+                    .padding(end = 16.dp, bottom = fabBottomPadding)
+                    .graphicsLayer {
+                        alpha = fabVisibilityAlpha
+                        val s = 0.90f + 0.10f * fabVisibilityAlpha
+                        scaleX = s
+                        scaleY = s
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            renderEffect = if (fabBlurPx > 0.5f) {
+                                BlurEffect(
+                                    radiusX = fabBlurPx,
+                                    radiusY = fabBlurPx,
+                                    edgeTreatment = TileMode.Decal
+                                )
                             } else {
-                                MaterialTheme.colorScheme.onPrimary
+                                null
                             }
-                        )
-                    }
-                }
-            ) {
-                FloatingActionButtonMenuItem(
-                    onClick = {
-                        fabExpanded = false
-                        onRefresh()
-                    },
-                    icon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-                    text = { Text(stringResource(R.string.home_sync_now)) },
-                    modifier = Modifier.testTag("fab_sync_now")
-                )
-                FloatingActionButtonMenuItem(
-                    onClick = {
-                        fabExpanded = false
-                        onNavigateToConverter(uiState.primaryCurrency)
-                    },
-                    icon = { Icon(Icons.Rounded.Calculate, contentDescription = null) },
-                    text = { Text(stringResource(R.string.home_open_converter)) },
-                    modifier = Modifier.testTag("fab_open_converter")
-                )
-                FloatingActionButtonMenuItem(
-                    onClick = {
-                        fabExpanded = false
-                        val bundle = uiState.bundle
-                        if (bundle != null && bundle.informal.isNotEmpty()) {
-                            val sourceStr = Formatters.sourceLabel(context, bundle.informalSource)
-                            val tsStr = bundle.informalTimestamp?.let {
-                                Formatters.formatDateTime(it)
-                            } ?: "--"
-                            val lines = bundle.informal.joinToString("\n") {
-                                "1 ${it.code} = ${Formatters.formatCup(it.cup)} CUP (${Formatters.formatDelta(it.delta24h)})"
-                            }
-                            val shareText = resources.getString(
-                                R.string.share_summary_template,
-                                sourceStr,
-                                tsStr,
-                                lines
-                            )
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            }
-                            context.startActivity(Intent.createChooser(intent, shareChooserTitle))
                         }
-                    },
-                    icon = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                    text = { Text(stringResource(R.string.home_share_rates)) },
-                    modifier = Modifier.testTag("fab_share_rates")
-                )
+                    }
+            ) {
+                FloatingActionButtonMenu(
+                    expanded = fabExpanded,
+                    button = {
+                        ToggleFloatingActionButton(
+                            checked = fabExpanded,
+                            onCheckedChange = {
+                                if (showFab) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    fabExpanded = it
+                                }
+                            },
+                            containerColor = ToggleFloatingActionButtonDefaults.containerColor(
+                                initialColor = primaryColor,
+                                finalColor = tertiaryColor
+                            ),
+                            modifier = Modifier.testTag("home_fab_menu_toggle")
+                        ) {
+                            val icon = if (fabExpanded) Icons.Rounded.Close else Icons.Rounded.Add
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = stringResource(R.string.cd_toolbar_actions),
+                                tint = if (fabExpanded) {
+                                    MaterialTheme.colorScheme.onTertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimary
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    FloatingActionButtonMenuItem(
+                        onClick = {
+                            fabExpanded = false
+                            onRefresh()
+                        },
+                        icon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                        text = { Text(stringResource(R.string.home_sync_now)) },
+                        modifier = Modifier.testTag("fab_sync_now")
+                    )
+                    FloatingActionButtonMenuItem(
+                        onClick = {
+                            fabExpanded = false
+                            onNavigateToConverter(uiState.primaryCurrency)
+                        },
+                        icon = { Icon(Icons.Rounded.Calculate, contentDescription = null) },
+                        text = { Text(stringResource(R.string.home_open_converter)) },
+                        modifier = Modifier.testTag("fab_open_converter")
+                    )
+                    FloatingActionButtonMenuItem(
+                        onClick = {
+                            fabExpanded = false
+                            val bundle = uiState.bundle
+                            if (bundle != null && bundle.informal.isNotEmpty()) {
+                                val palette = SummaryImagePalette(
+                                    canvasBackground = colorScheme.background.toArgb(),
+                                    cardGradientStart = colorScheme.primaryContainer.toArgb(),
+                                    cardGradientEnd = colorScheme.tertiaryContainer.toArgb(),
+                                    onCard = colorScheme.onPrimaryContainer.toArgb(),
+                                    onCardMuted = colorScheme.onPrimaryContainer.copy(alpha = 0.72f).toArgb(),
+                                    accent = colorScheme.primary.toArgb(),
+                                    onAccent = colorScheme.onPrimary.toArgb(),
+                                    pillSurface = colorScheme.surface.copy(alpha = 0.72f).toArgb(),
+                                    divider = colorScheme.onPrimaryContainer.copy(alpha = 0.14f).toArgb(),
+                                    trendUp = trendColors.upAccent.toArgb(),
+                                    trendDown = trendColors.downAccent.toArgb(),
+                                    trendNeutral = trendColors.onFlatContainer.toArgb(),
+                                    useGranateIcon = useGranateIcon
+                                )
+                                shareScope.launch {
+                                    SummaryImageSharer.shareSummaryImage(
+                                        context = context,
+                                        bundle = bundle,
+                                        primaryCode = uiState.primaryCurrency,
+                                        palette = palette,
+                                        chooserTitle = shareChooserTitle,
+                                        errorMessage = shareImageError
+                                    )
+                                }
+                            }
+                        },
+                        icon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                        text = { Text(stringResource(R.string.home_share_rates)) },
+                        modifier = Modifier.testTag("fab_share_rates")
+                    )
+                }
             }
         }
     }
@@ -768,6 +960,7 @@ private fun HomeHeaderSection(
                 ButtonGroupDefaults.OverflowIndicator(menuState = menuState)
             },
             expandedRatio = 1f,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             options.forEachIndexed { index, tab ->
@@ -793,6 +986,7 @@ private fun HomeHeaderSection(
                             ),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .glassTopHighlight(shape = toggleShape, fadeDistance = 18.dp)
                                 .testTag(
                                     if (tab == MarketTab.INFORMAL) "tab_informal" else "tab_formal"
@@ -827,20 +1021,30 @@ private fun HomeHeaderSection(
             }
         }
 
-        // Subtítulo contextual diferenciando mercado informal y bancario formal
-        Text(
-            text = stringResource(
-                if (uiState.selectedTab == MarketTab.INFORMAL) {
-                    R.string.market_informal_desc
-                } else {
-                    R.string.market_formal_desc
-                }
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        // Subtítulo contextual animado diferenciando mercado informal y bancario formal
+        val reduceMotion = LocalReduceMotion.current
+        AnimatedContent(
+            targetState = uiState.selectedTab,
+            transitionSpec = {
+                if (reduceMotion) fadeIn(snap()) togetherWith fadeOut(snap())
+                else fadeIn(tween(220)) togetherWith fadeOut(tween(150))
+            },
+            label = "marketDescriptionTransition"
+        ) { tab ->
+            Text(
+                text = stringResource(
+                    if (tab == MarketTab.INFORMAL) {
+                        R.string.market_informal_desc
+                    } else {
+                        R.string.market_formal_desc
+                    }
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
-        // Chips de fechas Informal / Formal
+        // Chips de fechas Mercado Informal / Formal con desplazamiento ping-pong y difuminado alpha dinámico
         if (bundle != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -850,19 +1054,29 @@ private fun HomeHeaderSection(
                     val approx = if (bundle.isInformalApproximate) {
                         " (${stringResource(R.string.home_approximate_tag)})"
                     } else ""
-                    val label = stringResource(
-                        R.string.home_informal_chip,
-                        "${Formatters.formatDateTime(ts)}$approx · ${Formatters.formatRelativeTime(context, ts)}"
-                    )
+                    val dateOnly = "${Formatters.formatDateTime(ts)}$approx · ${Formatters.formatRelativeTime(context, ts)}"
                     AssistChip(
                         onClick = { onSelectTab(MarketTab.INFORMAL) },
                         label = {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_informal_chip_prefix),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                AutoPingPongMarqueeText(
+                                    text = dateOnly,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
                         },
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -872,19 +1086,29 @@ private fun HomeHeaderSection(
                     val approx = if (bundle.isFormalApproximate) {
                         " (${stringResource(R.string.home_approximate_tag)})"
                     } else ""
-                    val label = stringResource(
-                        R.string.home_formal_chip,
-                        "${Formatters.formatDateTime(ts)}$approx · ${Formatters.formatRelativeTime(context, ts)}"
-                    )
+                    val dateOnly = "${Formatters.formatDateTime(ts)}$approx · ${Formatters.formatRelativeTime(context, ts)}"
                     AssistChip(
                         onClick = { onSelectTab(MarketTab.FORMAL) },
                         label = {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_formal_chip_prefix),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                AutoPingPongMarqueeText(
+                                    text = dateOnly,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
                         },
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -958,6 +1182,108 @@ private fun HomeHeaderSection(
                 }
             }
         }
+
+        AnimatedVisibility(
+            visible = uiState.usedFallbackNotice && uiState.errorMessage == null
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_fallback_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.home_fallback_banner),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismissError,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.home_detail_close),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isStale && uiState.errorMessage == null && !uiState.usedFallbackNotice
+        ) {
+            val staleDateText = bundle?.informalTimestamp?.let { Formatters.formatDateTime(it) } ?: "—"
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_stale_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.home_stale_banner, staleDateText),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isDegraded && !uiState.isStale && uiState.errorMessage == null && !uiState.usedFallbackNotice
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_degraded_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.home_degraded_banner),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -987,14 +1313,19 @@ private fun HeroRateCard(
     val rowGap = lerp(10.dp, 2.dp, collapseFraction)
     val avatarSize = lerp(52.dp, 32.dp, collapseFraction)
     val badgeVisibility = (1f - collapseFraction * 1.75f).coerceIn(0f, 1f)
+    val reduceSourceMotion = LocalReduceMotion.current
     val sourceVisibility = (1f - collapseFraction * 1.45f).coerceIn(0f, 1f)
 
-    val sharedBoundsTransform = remember {
+    val sharedBoundsTransform = remember(reduceSourceMotion) {
         BoundsTransform { _, _ ->
-            spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
+            if (reduceSourceMotion) {
+                snap()
+            } else {
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            }
         }
     }
 
@@ -1047,21 +1378,14 @@ private fun HeroRateCard(
                                 )
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(lerp(2.dp, 0.dp, collapseFraction))) {
-                                if (badgeVisibility > 0.01f) {
-                                    val badgeBlurDp = ((1f - badgeVisibility) * 8f).dp
+                                if (badgeVisibility > 0.005f) {
+                                    val badgeFadeAlpha = smoothStep01((badgeVisibility - 0.18f) / 0.82f)
                                     Box(
                                         modifier = Modifier
-                                            .clipToBounds()
-                                            .layout { measurable, constraints ->
-                                                val placeable = measurable.measure(constraints)
-                                                val h = (placeable.height * badgeVisibility).roundToInt()
-                                                layout(placeable.width, h) {
-                                                    placeable.placeRelative(0, 0)
-                                                }
-                                            }
-                                            .graphicsLayer { alpha = badgeVisibility }
-                                            .then(
-                                                if (badgeBlurDp > 0.25.dp) Modifier.blur(badgeBlurDp) else Modifier
+                                            .progressiveCollapseFade(
+                                                heightFraction = badgeVisibility,
+                                                contentAlpha = badgeFadeAlpha,
+                                                fadeFromBottom = true
                                             )
                                     ) {
                                         Surface(
@@ -1070,9 +1394,17 @@ private fun HeroRateCard(
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.home_hero_currency_label),
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = CondensedHeroBadgeFontFamily,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 12.sp,
+                                                    letterSpacing = 0.sp
+                                                ),
                                                 color = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -1098,90 +1430,174 @@ private fun HeroRateCard(
                             delta = entry.delta24h,
                             referenceCup = entry.cup,
                             collapseFraction = collapseFraction,
-                            modifier = Modifier.sharedElement(
-                                sharedContentState = rememberSharedContentState(key = "delta_${entry.code}"),
-                                animatedVisibilityScope = animatedVisibilityScope,
-                                boundsTransform = sharedBoundsTransform
-                            )
+                            modifier = Modifier
+                                .align(BiasAlignment.Vertical(lerp(-0.92f, 0f, collapseFraction)))
+                                .sharedElement(
+                                    sharedContentState = rememberSharedContentState(key = "delta_${entry.code}"),
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    boundsTransform = sharedBoundsTransform
+                                )
                         )
                     }
 
                     Spacer(Modifier.height(rowGap))
 
-                    // Número principal: disminuye al 75% de su tamaño original (58sp -> 43.5sp)
-                    // y se engrosa a negritas manteniendo legibilidad al contraerse la tarjeta.
+                    // Número principal: transición estrictamente lineal de tamaño y ejes variables
+                    // (wdth 140→110, wght 400→700, ROND 50, slnt 0, opsz Auto) sin saltos durante el scroll.
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val textMeasurer = rememberTextMeasurer()
                         val density = LocalDensity.current
                         val numberText = Formatters.formatCup(entry.cup)
                         val unitText = stringResource(R.string.home_cup_unit)
 
-                        val targetFontSizeSp = lerp(58f, 43.5f, collapseFraction)
-                        val targetLineHeightSp = lerp(62f, 46.5f, collapseFraction)
-                        val targetWeight = FontWeight(lerp(650, 950, collapseFraction).coerceIn(100, 1000))
-                        val targetScaleX = lerp(1.12f, 0.90f, collapseFraction)
-                        val targetLetterSpacing = lerp(-0.2f, -0.5f, collapseFraction).sp
-                        val unitFontSizeSp = lerp(21f, 15.75f, collapseFraction)
+                        val linearFrac = collapseFraction.coerceIn(0f, 1f)
+                        val targetWeight = FontWeight(lerp(400, 700, linearFrac).coerceIn(100, 1000))
+                        val targetLetterSpacing = lerp(-0.5f, -0.35f, linearFrac).sp
+                        val unitFontSizeSp = lerp(20f, 15f, linearFrac)
 
-                        val unitReserveDp = lerp(54.dp, 42.dp, collapseFraction)
-                        val availableWidthPx = with(density) {
-                            (maxWidth - unitReserveDp - 8.dp).toPx().coerceAtLeast(40f)
-                        }
+                        val maxWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(80f) }
+                        val unitGapPx = with(density) { 8.dp.toPx() }
+                        val safetyMarginPx = with(density) { 6.dp.toPx() }
 
-                        val baseCandidateStyle = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = targetFontSizeSp.sp,
-                            lineHeight = targetLineHeightSp.sp,
-                            fontWeight = targetWeight,
-                            letterSpacing = targetLetterSpacing,
-                            textGeometricTransform = TextGeometricTransform(scaleX = targetScaleX)
+                        val expandedUnitStyle = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 20.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight(400)
                         )
-                        val measuredWidthPx = remember(numberText, baseCandidateStyle, maxWidth) {
-                            textMeasurer.measure(
-                                text = numberText,
-                                style = baseCandidateStyle,
+                        val collapsedUnitStyle = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight(700)
+                        )
+
+                        val expandedRefStyle = MaterialTheme.typography.displayLarge.copy(
+                            fontFamily = heroRateFontFamily(collapseFraction = 0f, opticalSizeSp = 72f),
+                            fontSize = 72.sp,
+                            lineHeight = 74.sp,
+                            fontWeight = FontWeight(400),
+                            letterSpacing = (-0.5).sp,
+                            textGeometricTransform = TextGeometricTransform(scaleX = 1f)
+                        )
+                        val collapsedRefStyle = MaterialTheme.typography.displayLarge.copy(
+                            fontFamily = heroRateFontFamily(collapseFraction = 1f, opticalSizeSp = 44f),
+                            fontSize = 44.sp,
+                            lineHeight = 46.sp,
+                            fontWeight = FontWeight(700),
+                            letterSpacing = (-0.35).sp,
+                            textGeometricTransform = TextGeometricTransform(scaleX = 1f)
+                        )
+                        val endpointFontSizes = remember(numberText, unitText, maxWidth, expandedRefStyle, collapsedRefStyle) {
+                            val expUnitW = textMeasurer.measure(
+                                text = unitText,
+                                style = expandedUnitStyle,
                                 maxLines = 1,
                                 softWrap = false
                             ).size.width.toFloat()
+                            val colUnitW = textMeasurer.measure(
+                                text = unitText,
+                                style = collapsedUnitStyle,
+                                maxLines = 1,
+                                softWrap = false
+                            ).size.width.toFloat()
+
+                            val expandedAvailableWidthPx = (maxWidthPx - expUnitW - unitGapPx - safetyMarginPx).coerceAtLeast(40f)
+                            val collapsedAvailableWidthPx = (maxWidthPx - colUnitW - unitGapPx - safetyMarginPx).coerceAtLeast(40f)
+
+                            val expWidth = textMeasurer.measure(
+                                text = numberText,
+                                style = expandedRefStyle,
+                                maxLines = 1,
+                                softWrap = false
+                            ).size.width.toFloat()
+                            val expSp = if (expWidth > 0f) {
+                                (72f * (expandedAvailableWidthPx / expWidth) * 0.94f)
+                                    .coerceIn(30f, 88f)
+                            } else {
+                                68f
+                            }
+                            val colWidth = textMeasurer.measure(
+                                text = numberText,
+                                style = collapsedRefStyle,
+                                maxLines = 1,
+                                softWrap = false
+                            ).size.width.toFloat()
+                            val desiredColSp = (expSp * 0.64f).coerceIn(32f, 46f)
+                            val maxFitColSp = if (colWidth > 0f) {
+                                (44f * (collapsedAvailableWidthPx / colWidth) * 0.94f)
+                            } else {
+                                desiredColSp
+                            }
+                            expSp to minOf(desiredColSp, maxFitColSp).coerceAtLeast(26f)
                         }
-                        val fitFactor = if (measuredWidthPx > availableWidthPx && measuredWidthPx > 0f) {
-                            (availableWidthPx / measuredWidthPx) * 0.95f
-                        } else {
-                            1f
-                        }
-                        val fittedStyle = baseCandidateStyle.copy(
-                            fontSize = (targetFontSizeSp * fitFactor).coerceAtLeast(32f).sp,
-                            lineHeight = (targetLineHeightSp * fitFactor).coerceAtLeast(35f).sp
+
+                        val finalFontSizeSp = lerp(endpointFontSizes.first, endpointFontSizes.second, linearFrac)
+                        val fittedStyle = MaterialTheme.typography.displayLarge.copy(
+                            fontFamily = heroRateFontFamily(
+                                collapseFraction = linearFrac,
+                                opticalSizeSp = finalFontSizeSp
+                            ),
+                            fontSize = finalFontSizeSp.sp,
+                            lineHeight = (finalFontSizeSp * 1.03f).sp,
+                            fontWeight = targetWeight,
+                            letterSpacing = targetLetterSpacing,
+                            textGeometricTransform = TextGeometricTransform(scaleX = 1f)
                         )
 
                         Row(
                             verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.sharedBounds(
-                                sharedContentState = rememberSharedContentState(key = "rate_${entry.code}"),
-                                animatedVisibilityScope = animatedVisibilityScope,
-                                boundsTransform = sharedBoundsTransform
-                            )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            RollingNumberText(
+                            Text(
                                 text = numberText,
-                                style = fittedStyle,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                style = fittedStyle.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .wrapContentSize()
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "rate_number_${entry.code}"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        enter = EnterTransition.None,
+                                        exit = fadeOut(animationSpec = snap()),
+                                        boundsTransform = sharedBoundsTransform,
+                                        resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
+                                            ContentScale.Fit,
+                                            Alignment.CenterStart
+                                        )
+                                    )
                             )
                             Text(
                                 text = unitText,
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontSize = unitFontSizeSp.sp,
+                                    lineHeight = (unitFontSizeSp * 1.1f).sp,
                                     fontWeight = targetWeight
                                 ),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
-                                modifier = Modifier.padding(bottom = lerp(8.dp, 4.dp, collapseFraction))
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .padding(bottom = lerp(8.dp, 3.dp, linearFrac))
+                                    .wrapContentSize()
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "rate_unit_${entry.code}"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        enter = EnterTransition.None,
+                                        exit = fadeOut(animationSpec = snap()),
+                                        boundsTransform = sharedBoundsTransform,
+                                        resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
+                                            ContentScale.Fit,
+                                            Alignment.CenterStart
+                                        )
+                                    )
                             )
                         }
                     }
 
-                    // Etiqueta de fuente compacta (máx. 2 líneas, fondo suave de bajo contraste)
-                    // que se oculta progresivamente al contraerse la tarjeta con el scroll.
-                    if (sourceVisibility > 0.01f) {
+                    // Etiqueta de fuente compacta con difuminado dinámico progresivo al contraerse
+                    // para disolverse con suavidad sin cortes duros.
+                    if (sourceVisibility > 0.005f) {
                         val sourceLabel = Formatters.sourceLabel(context, bundle.informalSource)
                         val approxSuffix = if (bundle.isInformalApproximate) {
                             " (${stringResource(R.string.home_approximate_tag)})"
@@ -1202,21 +1618,15 @@ private fun HeroRateCard(
                             }
                         }
 
-                        val sourceBlurDp = ((1f - sourceVisibility) * 10f).dp
+                        val sourceFadeAlpha = smoothStep01((sourceVisibility - 0.16f) / 0.84f)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clipToBounds()
-                                .layout { measurable, constraints ->
-                                    val placeable = measurable.measure(constraints)
-                                    val h = (placeable.height * sourceVisibility).roundToInt()
-                                    layout(placeable.width, h) {
-                                        placeable.placeRelative(0, 0)
-                                    }
-                                }
-                                .graphicsLayer { alpha = sourceVisibility }
-                                .then(
-                                    if (sourceBlurDp > 0.25.dp) Modifier.blur(sourceBlurDp) else Modifier
+                                .progressiveCollapseFade(
+                                    heightFraction = sourceVisibility,
+                                    contentAlpha = sourceFadeAlpha,
+                                    fadeFromBottom = true,
+                                    translationYPx = if (reduceSourceMotion) 0f else (1f - sourceVisibility) * 4f
                                 )
                         ) {
                             Column {
@@ -1275,12 +1685,17 @@ private fun InformalCurrencyCard(
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope,
     onClick: () -> Unit
 ) {
-    val sharedBoundsTransform = remember {
+    val reduceMotion = LocalReduceMotion.current
+    val sharedBoundsTransform = remember(reduceMotion) {
         BoundsTransform { _, _ ->
-            spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
+            if (reduceMotion) {
+                snap()
+            } else {
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            }
         }
     }
     with(sharedTransitionScope) {
@@ -1341,25 +1756,48 @@ private fun InformalCurrencyCard(
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            modifier = Modifier.sharedBounds(
-                                sharedContentState = rememberSharedContentState(key = "rate_${entry.code}"),
-                                animatedVisibilityScope = animatedVisibilityScope,
-                                boundsTransform = sharedBoundsTransform
-                            )
-                        ) {
-                            RollingNumberText(
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
                                 text = Formatters.formatCup(entry.cup),
                                 style = MaterialTheme.typography.titleLarge.merge(TabularNumericStyle),
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .wrapContentSize()
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "rate_number_${entry.code}"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        enter = EnterTransition.None,
+                                        exit = fadeOut(animationSpec = snap()),
+                                        boundsTransform = sharedBoundsTransform,
+                                        resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
+                                            ContentScale.Fit,
+                                            Alignment.CenterStart
+                                        )
+                                    )
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = stringResource(R.string.home_cup_unit),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 2.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .padding(bottom = 2.dp)
+                                    .wrapContentSize()
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "rate_unit_${entry.code}"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        enter = EnterTransition.None,
+                                        exit = fadeOut(animationSpec = snap()),
+                                        boundsTransform = sharedBoundsTransform,
+                                        resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(
+                                            ContentScale.Fit,
+                                            Alignment.CenterStart
+                                        )
+                                    )
                             )
                         }
                         Spacer(Modifier.height(4.dp))
@@ -1409,10 +1847,29 @@ private fun InformalCurrencyCard(
 @Composable
 private fun FormalBankCard(
     entity: String,
-    rates: List<BankRate>
+    rates: List<BankRate>,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit
 ) {
     val isBcc = entity.startsWith(BccRatesParser.BCC_ENTITY_PREFIX)
     val bankCardShape = RoundedCornerShape(24.dp)
+    val reduceMotion = LocalReduceMotion.current
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "formalTableArrow_$entity"
+    )
+    val maxRate = remember(rates) {
+        rates.maxOfOrNull { maxOf(it.buy, it.sell) } ?: 0.0
+    }
+    val toggleCd = stringResource(
+        if (expanded) R.string.home_formal_collapse_cd else R.string.home_formal_expand_cd,
+        entity
+    )
+
     Card(
         shape = bankCardShape,
         colors = CardDefaults.cardColors(
@@ -1428,11 +1885,18 @@ private fun FormalBankCard(
             .testTag("formal_bank_card_$entity")
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onToggleExpanded)
+                    .semantics { contentDescription = toggleCd }
+                    .padding(horizontal = 2.dp, vertical = 4.dp)
+                    .testTag("formal_bank_toggle_$entity"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1462,34 +1926,71 @@ private fun FormalBankCard(
                                 .size(20.dp)
                         )
                     }
-                    Text(
-                        text = entity,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (isBcc) {
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primary
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = stringResource(R.string.home_formal_bcc_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            text = entity,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (!expanded) {
+                            Text(
+                                text = stringResource(
+                                    R.string.home_formal_table_summary,
+                                    rates.size,
+                                    Formatters.formatCup(maxRate)
+                                ),
+                                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isBcc) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = stringResource(R.string.home_formal_bcc_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer { rotationZ = arrowRotation }
+                    )
                 }
             }
 
-            rates.forEachIndexed { idx, bankRate ->
-                if (idx > 0) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            AnimatedVisibility(
+                visible = expanded,
+                enter = if (reduceMotion) EnterTransition.None else {
+                    fadeIn(tween(180)) + expandVertically(tween(220, easing = FastOutSlowInEasing))
+                },
+                exit = if (reduceMotion) ExitTransition.None else {
+                    fadeOut(tween(140)) + shrinkVertically(tween(200, easing = FastOutSlowInEasing))
                 }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    rates.forEachIndexed { idx, bankRate ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        }
                 val isSingleOfficialRate = isBcc &&
                     abs(bankRate.buy - bankRate.sell) < 0.005 &&
                     bankRate.buyDelta == null &&
@@ -1500,16 +2001,36 @@ private fun FormalBankCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val badgeIconRes = currencyIconResFor(bankRate.currency)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
-                        Text(
-                            text = Formatters.currencyBadgeLabel(bankRate.currency),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        if (badgeIconRes != null) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                CurrencySymbolIcon(
+                                    code = bankRate.currency,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    boxSize = 15.dp
+                                )
+                                Text(
+                                    text = Formatters.currencyShortCode(bankRate.currency),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = Formatters.currencyBadgeLabel(bankRate.currency),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
 
                     if (isSingleOfficialRate) {
@@ -1564,238 +2085,32 @@ private fun FormalBankCard(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
-private fun CurrencyDetailOverlay(
-    entry: RateEntry,
-    isPrimary: Boolean,
-    sharedTransitionScope: SharedTransitionLayoutScopeCompat,
-    animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope,
-    onSetPrimary: () -> Unit,
-    onOpenConverter: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-    val sharedBoundsTransform = remember {
-        BoundsTransform { _, _ ->
-            spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
-        }
-    }
-    val detailTopColor = if (isPrimary) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val detailBottomColor = MaterialTheme.colorScheme.surfaceContainerHigh
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        with(sharedTransitionScope) {
-            val detailShape = RoundedCornerShape(32.dp)
-            Card(
-                shape = detailShape,
-                colors = CardDefaults.cardColors(
-                    containerColor = detailBottomColor
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .sharedBounds(
-                        sharedContentState = rememberSharedContentState(key = "card_${entry.code}"),
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        boundsTransform = sharedBoundsTransform,
-                        resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
-                    )
-                    .glassTopHighlight(shape = detailShape)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to detailTopColor.copy(alpha = if (isPrimary) 0.55f else 0.15f),
-                                0.55f to detailBottomColor,
-                                1.0f to detailBottomColor
-                            )
-                        )
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            CurrencyMorphAvatar(
-                                code = entry.code,
-                                selected = true,
-                                size = 56.dp,
-                                modifier = Modifier.sharedElement(
-                                    sharedContentState = rememberSharedContentState(key = "avatar_${entry.code}"),
-                                    animatedVisibilityScope = animatedVisibilityScope,
-                                    boundsTransform = sharedBoundsTransform
-                                )
-                            )
-                            Column(
-                                modifier = Modifier.sharedBounds(
-                                    sharedContentState = rememberSharedContentState(key = "title_${entry.code}"),
-                                    animatedVisibilityScope = animatedVisibilityScope,
-                                    boundsTransform = sharedBoundsTransform
-                                )
-                            ) {
-                                Text(
-                                    text = "1 ${entry.code}",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = entry.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.testTag("detail_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.home_detail_close)
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(key = "rate_${entry.code}"),
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            boundsTransform = sharedBoundsTransform
-                        )
-                    ) {
-                        RollingNumberText(
-                            text = Formatters.formatCup(entry.cup),
-                            style = MaterialTheme.typography.displayMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = stringResource(R.string.home_cup_unit),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                    }
-
-                    AnimatedDeltaBadge(
-                        delta = entry.delta24h,
-                        referenceCup = entry.cup,
-                        modifier = Modifier.sharedElement(
-                            sharedContentState = rememberSharedContentState(key = "delta_${entry.code}"),
-                            animatedVisibilityScope = animatedVisibilityScope,
-                            boundsTransform = sharedBoundsTransform
-                        )
-                    )
-
-                    val sourceLabel = Formatters.sourceLabel(
-                        context,
-                        com.example.domain.model.DataSourceType.fromId(entry.source)
-                    )
-                    val approxSuffix = if (entry.isApproximateTimestamp) {
-                        " (${stringResource(R.string.home_approximate_tag)})"
-                    } else ""
-                    Text(
-                        text = stringResource(
-                            R.string.home_source_and_time,
-                            sourceLabel,
-                            "${Formatters.formatDateTime(entry.timestamp)}$approxSuffix"
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val convInteraction = remember { MutableInteractionSource() }
-                        val convShape = rememberMorphingPillShape(interactionSource = convInteraction)
-                        FilledTonalButton(
-                            onClick = onOpenConverter,
-                            interactionSource = convInteraction,
-                            shape = convShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .glassTopHighlight(shape = convShape, fadeDistance = 18.dp)
-                                .testTag("detail_converter_button")
-                        ) {
-                            Icon(Icons.Rounded.Calculate, contentDescription = null)
-                            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            Text(stringResource(R.string.home_open_converter))
-                        }
-
-                        val histInteraction = remember { MutableInteractionSource() }
-                        val histShape = rememberMorphingPillShape(interactionSource = histInteraction)
-                        OutlinedButton(
-                            onClick = onOpenHistory,
-                            interactionSource = histInteraction,
-                            shape = histShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .glassTopHighlight(shape = histShape, fadeDistance = 18.dp)
-                                .testTag("detail_history_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ShowChart, contentDescription = null)
-                            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            Text(stringResource(R.string.home_detail_history))
-                        }
-                    }
-
-                    if (!isPrimary) {
-                        val primaryInteraction = remember { MutableInteractionSource() }
-                        val primaryBtnShape = rememberMorphingPillShape(interactionSource = primaryInteraction)
-                        Button(
-                            onClick = onSetPrimary,
-                            interactionSource = primaryInteraction,
-                            shape = primaryBtnShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .glassTopHighlight(shape = primaryBtnShape, fadeDistance = 18.dp)
-                                .testTag("detail_set_primary_button")
-                        ) {
-                            Icon(Icons.Rounded.Star, contentDescription = null)
-                            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            Text(stringResource(R.string.home_set_primary))
-                        }
                     }
                 }
             }
         }
     }
+}
+
+internal fun orderFormalEntityGroups(formal: List<BankRate>): List<Pair<String, List<BankRate>>> {
+    return formal
+        .groupBy { it.entity }
+        .entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, List<BankRate>>> { entry ->
+                entry.value.maxOfOrNull { maxOf(it.buy, it.sell) } ?: 0.0
+            }
+                .thenBy { entry ->
+                    when {
+                        entry.key.contains(BccRatesParser.SEGMENT_SPECIAL, ignoreCase = true) -> 0
+                        entry.key.contains(BccRatesParser.SEGMENT_POPULATION, ignoreCase = true) -> 1
+                        entry.key.contains(BccRatesParser.SEGMENT_DEFAULT, ignoreCase = true) -> 2
+                        else -> 3
+                    }
+                }
+                .thenBy { it.key }
+        )
+        .map { it.key to it.value }
 }
 
 @Composable
@@ -1882,6 +2197,60 @@ private fun StaggeredAppearItem(
         }
     }
 }
+
+private fun smoothStep01(value: Float): Float {
+    val t = value.coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * Contrae la altura del contenido combinando opacidad suavizada y una máscara degradada dinámica
+ * (`BlendMode.DstIn`) en el borde que se recoge para evitar cortes bruscos al colapsar la tarjeta.
+ */
+private fun Modifier.progressiveCollapseFade(
+    heightFraction: Float,
+    contentAlpha: Float,
+    fadeFromBottom: Boolean = true,
+    translationYPx: Float = 0f
+): Modifier = this
+    .layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        val clamped = heightFraction.coerceIn(0f, 1f)
+        val targetHeight = (placeable.height * clamped).roundToInt()
+        layout(placeable.width, targetHeight) {
+            placeable.placeRelative(0, 0)
+        }
+    }
+    .graphicsLayer {
+        alpha = contentAlpha.coerceIn(0f, 1f)
+        translationY = translationYPx * density
+        compositingStrategy = if (heightFraction < 0.995f) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
+    .drawWithContent {
+        drawContent()
+        if (heightFraction < 0.995f && size.height > 0f) {
+            val edgeBand = (1f - heightFraction).coerceIn(0.18f, 0.85f)
+            val maskBrush = if (fadeFromBottom) {
+                Brush.verticalGradient(
+                    0.0f to Color.Black,
+                    (1f - edgeBand).coerceIn(0.05f, 0.88f) to Color.Black,
+                    1.0f to Color.Transparent
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    edgeBand.coerceIn(0.12f, 0.95f) to Color.Black,
+                    1.0f to Color.Black
+                )
+            }
+            drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+        }
+    }
+
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 private typealias SharedTransitionLayoutScopeCompat = androidx.compose.animation.SharedTransitionScope

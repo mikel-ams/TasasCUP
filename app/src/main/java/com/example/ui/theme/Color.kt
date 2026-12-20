@@ -94,6 +94,26 @@ val AzulBovedaTertiaryDark = Color(0xFF60DCBE)
 val AzulBovedaOnTertiaryDark = Color(0xFF00382B)
 val AzulBovedaTertiaryContainerDark = Color(0xFF005140)
 
+// 5. Euro Clásico (primario: billete de 10 € rojo coral / secundario: billete de 500 € violeta)
+val EuroClasicoPrimary = Color(0xFFB93E3E)
+val EuroClasicoContainer = Color(0xFFFFDAD6)
+val EuroClasicoOnContainer = Color(0xFF410004)
+val EuroClasicoSecondary = Color(0xFF74478F)
+val EuroClasicoSecondaryContainer = Color(0xFFF0DBFF)
+val EuroClasicoOnSecondaryContainer = Color(0xFF2B0047)
+val EuroClasicoTertiary = Color(0xFF80496E)
+val EuroClasicoTertiaryContainer = Color(0xFFFFD8EE)
+
+val EuroClasicoPrimaryDark = Color(0xFFFFB3AE)
+val EuroClasicoOnPrimaryDark = Color(0xFF68000A)
+val EuroClasicoContainerDark = Color(0xFF8A2226)
+val EuroClasicoSecondaryDark = Color(0xFFDFB8FF)
+val EuroClasicoOnSecondaryDark = Color(0xFF42185D)
+val EuroClasicoSecondaryContainerDark = Color(0xFF5A2F75)
+val EuroClasicoTertiaryDark = Color(0xFFF1B3DA)
+val EuroClasicoOnTertiaryDark = Color(0xFF4C1C3E)
+val EuroClasicoTertiaryContainerDark = Color(0xFF653255)
+
 // Superficies base neutras frías (claro y oscuro)
 val IvoryBackgroundLight = Color(0xFFF5FAFA)
 val IvorySurfaceContainerLowLight = Color(0xFFEEF4F4)
@@ -244,6 +264,38 @@ fun lightColorSchemeFor(palette: AppAccentPalette): ColorScheme = when (palette)
         outline = Color(0xFF6E787F),
         outlineVariant = Color(0xFFBEC8CF)
     )
+
+    AppAccentPalette.EURO_CLASICO -> lightColorScheme(
+        primary = EuroClasicoPrimary,
+        onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = EuroClasicoContainer,
+        onPrimaryContainer = EuroClasicoOnContainer,
+        secondary = EuroClasicoSecondary,
+        onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = EuroClasicoSecondaryContainer,
+        onSecondaryContainer = EuroClasicoOnSecondaryContainer,
+        tertiary = EuroClasicoTertiary,
+        onTertiary = Color(0xFFFFFFFF),
+        tertiaryContainer = EuroClasicoTertiaryContainer,
+        onTertiaryContainer = Color(0xFF340827),
+        error = Color(0xFFBA1A1A),
+        onError = Color(0xFFFFFFFF),
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
+        background = Color(0xFFFCF7F9),
+        onBackground = Color(0xFF1E171A),
+        surface = Color(0xFFFCF7F9),
+        onSurface = Color(0xFF1E171A),
+        surfaceVariant = Color(0xFFEFE6EA),
+        onSurfaceVariant = Color(0xFF4D4146),
+        surfaceContainerLowest = Color(0xFFFFFFFF),
+        surfaceContainerLow = Color(0xFFF5EEF1),
+        surfaceContainer = Color(0xFFEFE6EA),
+        surfaceContainerHigh = Color(0xFFE7DDE2),
+        surfaceContainerHighest = Color(0xFFDFD4DA),
+        outline = Color(0xFF7E7075),
+        outlineVariant = Color(0xFFD0C1C7)
+    )
 }
 
 fun darkColorSchemeFor(palette: AppAccentPalette): ColorScheme = when (palette) {
@@ -374,6 +426,38 @@ fun darkColorSchemeFor(palette: AppAccentPalette): ColorScheme = when (palette) 
         outline = Color(0xFF889299),
         outlineVariant = Color(0xFF3E484E)
     )
+
+    AppAccentPalette.EURO_CLASICO -> darkColorScheme(
+        primary = EuroClasicoPrimaryDark,
+        onPrimary = EuroClasicoOnPrimaryDark,
+        primaryContainer = EuroClasicoContainerDark,
+        onPrimaryContainer = EuroClasicoContainer,
+        secondary = EuroClasicoSecondaryDark,
+        onSecondary = EuroClasicoOnSecondaryDark,
+        secondaryContainer = EuroClasicoSecondaryContainerDark,
+        onSecondaryContainer = EuroClasicoSecondaryContainer,
+        tertiary = EuroClasicoTertiaryDark,
+        onTertiary = EuroClasicoOnTertiaryDark,
+        tertiaryContainer = EuroClasicoTertiaryContainerDark,
+        onTertiaryContainer = EuroClasicoTertiaryContainer,
+        error = Color(0xFFFFB4AB),
+        onError = Color(0xFF690005),
+        errorContainer = Color(0xFF93000A),
+        onErrorContainer = Color(0xFFFFDAD6),
+        background = Color(0xFF171113),
+        onBackground = Color(0xFFECDFE4),
+        surface = Color(0xFF171113),
+        onSurface = Color(0xFFECDFE4),
+        surfaceVariant = Color(0xFF251D20),
+        onSurfaceVariant = Color(0xFFD0C1C7),
+        surfaceContainerLowest = Color(0xFF110C0E),
+        surfaceContainerLow = Color(0xFF20181B),
+        surfaceContainer = Color(0xFF251D20),
+        surfaceContainerHigh = Color(0xFF30262A),
+        surfaceContainerHighest = Color(0xFF3B3035),
+        outline = Color(0xFF998A90),
+        outlineVariant = Color(0xFF4D4146)
+    )
 }
 
 fun palettePreviewSwatches(palette: AppAccentPalette): Pair<Color, Color> = when (palette) {
@@ -381,6 +465,7 @@ fun palettePreviewSwatches(palette: AppAccentPalette): Pair<Color, Color> = when
     AppAccentPalette.VERDE_BILLETE -> VerdeBilletePrimary to CaribeTealPrimary
     AppAccentPalette.JADE_DIVISA -> JadeDivisaPrimary to JadeDivisaTertiary
     AppAccentPalette.AZUL_BOVEDA -> AzulBovedaPrimary to AzulBovedaTertiary
+    AppAccentPalette.EURO_CLASICO -> EuroClasicoPrimary to EuroClasicoSecondary
 }
 
 fun accentPrimaryColorInt(palette: AppAccentPalette): Int = when (palette) {
@@ -388,6 +473,7 @@ fun accentPrimaryColorInt(palette: AppAccentPalette): Int = when (palette) {
     AppAccentPalette.VERDE_BILLETE -> 0xFF0E7254.toInt()
     AppAccentPalette.JADE_DIVISA -> 0xFF007A6E.toInt()
     AppAccentPalette.AZUL_BOVEDA -> 0xFF0D648A.toInt()
+    AppAccentPalette.EURO_CLASICO -> 0xFFB93E3E.toInt()
 }
 
 @Immutable

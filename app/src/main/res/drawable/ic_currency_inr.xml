@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Indian Rupee ₹ -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 272 200 L 728 200 L 728 268 L 272 268 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 272 344 L 728 344 L 728 412 L 272 412 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 418 236 C 534 236, 616 296, 616 392 C 616 492, 534 552, 396 552 L 320 552 L 620 808"
+        android:strokeWidth="84"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

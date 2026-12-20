@@ -5,8 +5,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -51,8 +54,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.db.TasasDatabase
 import com.example.data.local.prefs.UserPreferencesStore
-import com.example.data.remote.parser.ElToqueWebParser
 import com.example.data.repository.RatesRepository
+import com.example.util.HavanaTime
 import com.example.data.repository.WidgetUpdater
 import com.example.domain.model.AppAccentPalette
 import com.example.domain.model.DataSourceType
@@ -86,17 +89,35 @@ interface WidgetEntryPoint {
     fun ratesRepository(): RatesRepository
 }
 
+private suspend fun updateAllTasasWidgets(context: Context) {
+    TasasGlanceWidget().updateAll(context)
+    TasasGlanceWidget2x1().updateAll(context)
+    TasasGlanceWidget2x2().updateAll(context)
+    TasasGlanceWidget2x4().updateAll(context)
+}
+
 @Singleton
 class GlanceWidgetUpdater @Inject constructor(
     @ApplicationContext private val context: Context
 ) : WidgetUpdater {
     override suspend fun updateAllWidgets() {
-        TasasGlanceWidget().updateAll(context)
+        updateAllTasasWidgets(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            runCatching {
-                GlanceAppWidgetManager(context).setWidgetPreviews(TasasWidgetReceiver::class)
-            }
+            val manager = GlanceAppWidgetManager(context)
+            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidgetReceiver::class) }
+            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x1Receiver::class) }
+            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x2Receiver::class) }
+            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x4Receiver::class) }
         }
+    }
+}
+
+private suspend inline fun runCatchingIgnoreCancellation(block: () -> Unit) {
+    try {
+        block()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
     }
 }
 
@@ -144,7 +165,7 @@ class RefreshWidgetAction : ActionCallback {
         val prefs = entryPoint.preferencesStore()
         WidgetRefreshCoordinator.runRefresh(
             setWidgetLoading = { loading -> prefs.setWidgetLoading(loading) },
-            updateWidgets = { TasasGlanceWidget().updateAll(context) },
+            updateWidgets = { updateAllTasasWidgets(context) },
             syncAction = { entryPoint.ratesRepository().syncRates(forceRefresh = true) }
         )
     }
@@ -170,7 +191,7 @@ class CycleCurrencyAction : ActionCallback {
         val idx = codes.indexOf(current)
         val next = codes[(idx + 1) % codes.size]
         prefs.setPrimaryCurrency(next)
-        runCatching { TasasGlanceWidget().updateAll(context) }
+        runCatchingIgnoreCancellation { updateAllTasasWidgets(context) }
     }
 }
 
@@ -178,22 +199,41 @@ class TasasWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = TasasGlanceWidget()
 }
 
+class TasasWidget2x1Receiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = TasasGlanceWidget2x1()
+}
+
+class TasasWidget2x2Receiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = TasasGlanceWidget2x2()
+}
+
+class TasasWidget2x4Receiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = TasasGlanceWidget2x4()
+}
+
 internal enum class WidgetLayoutBucket {
+    SIZE_2X1,
     SIZE_3X1,
     SIZE_4X1,
+    SIZE_2X2,
     SIZE_3X2,
     SIZE_4X2,
+    SIZE_TALL_2X3,
     SIZE_4X3
 }
 
 internal fun selectWidgetLayoutBucket(size: DpSize): WidgetLayoutBucket {
-    val isOneRow = size.height < 110.dp
-    val isThreeRows = size.height >= 195.dp
+    val isOneRow = size.height < 105.dp
+    val isThreePlusRows = size.height >= 195.dp
+    val isTwoCols = size.width < 190.dp
     val isFourCols = size.width >= 275.dp
     return when {
+        isOneRow && isTwoCols -> WidgetLayoutBucket.SIZE_2X1
         isOneRow && !isFourCols -> WidgetLayoutBucket.SIZE_3X1
-        isOneRow && isFourCols -> WidgetLayoutBucket.SIZE_4X1
-        isThreeRows && isFourCols -> WidgetLayoutBucket.SIZE_4X3
+        isOneRow -> WidgetLayoutBucket.SIZE_4X1
+        isThreePlusRows && size.width >= 250.dp -> WidgetLayoutBucket.SIZE_4X3
+        isThreePlusRows -> WidgetLayoutBucket.SIZE_TALL_2X3
+        isTwoCols -> WidgetLayoutBucket.SIZE_2X2
         !isFourCols -> WidgetLayoutBucket.SIZE_3X2
         else -> WidgetLayoutBucket.SIZE_4X2
     }
@@ -214,11 +254,14 @@ internal fun selectWidgetTimestamp(
 }
 
 internal fun selectWidgetVisibleSecondaryRows(size: DpSize): Int = when (selectWidgetLayoutBucket(size)) {
+    WidgetLayoutBucket.SIZE_2X1 -> 0
     WidgetLayoutBucket.SIZE_3X1 -> 1
     WidgetLayoutBucket.SIZE_4X1 -> 2
-    WidgetLayoutBucket.SIZE_3X2 -> if (size.height >= 166.dp) 4 else 2
-    WidgetLayoutBucket.SIZE_4X2 -> if (size.height >= 165.dp) 4 else 3
-    WidgetLayoutBucket.SIZE_4X3 -> if (size.height >= 248.dp) 4 else 3
+    WidgetLayoutBucket.SIZE_2X2 -> 1
+    WidgetLayoutBucket.SIZE_3X2 -> 3
+    WidgetLayoutBucket.SIZE_4X2 -> 3
+    WidgetLayoutBucket.SIZE_TALL_2X3 -> 3
+    WidgetLayoutBucket.SIZE_4X3 -> 3
 }
 
 data class WidgetUiData(
@@ -234,41 +277,35 @@ data class WidgetUiData(
     val historyPoints: List<RateHistoryPoint>
 )
 
-class TasasGlanceWidget : GlanceAppWidget() {
+open class TasasGlanceWidget(
+    private val previewSizes: Set<DpSize> = DEFAULT_PREVIEW_SIZES
+) : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Exact
 
-    override val previewSizeMode: PreviewSizeMode = SizeMode.Responsive(
-        setOf(
-            DpSize(220.dp, 64.dp),
-            DpSize(316.dp, 64.dp),
-            DpSize(220.dp, 144.dp),
-            DpSize(316.dp, 148.dp),
-            DpSize(316.dp, 232.dp)
-        )
-    )
+    override val previewSizeMode: PreviewSizeMode = SizeMode.Responsive(previewSizes)
 
     override suspend fun providePreview(context: Context, widgetCategory: Int) {
-        val now = ZonedDateTime.now(ElToqueWebParser.HAVANA)
+        val now = ZonedDateTime.now(HavanaTime.ZONE_ID)
         val sampleRates = listOf(
-            RateEntry("USD", "Dólar Estadounidense", 970.00, 3.50, now, "web"),
-            RateEntry("EUR", "Euro", 1015.00, -1.20, now, "web"),
-            RateEntry("CLA", "Clásica", 960.00, 2.10, now, "web"),
-            RateEntry("MLC", "Moneda Libremente Convertible", 640.36, -1.80, now, "web")
+            RateEntry("USD", "Dólar Estadounidense", 365.00, 3.50, now, "api"),
+            RateEntry("EUR", "Euro", 380.00, -1.20, now, "api"),
+            RateEntry("CLA", "Clásica", 358.00, 2.10, now, "api"),
+            RateEntry("MLC", "Moneda Libremente Convertible", 265.00, -1.80, now, "api")
         )
-        val sampleHistory = listOf(952.0, 958.0, 961.5, 966.0, 964.0, 970.0).mapIndexed { i, v ->
+        val sampleHistory = listOf(354.0, 358.0, 360.5, 362.0, 361.5, 365.0).mapIndexed { i, v ->
             RateHistoryPoint(
                 code = "USD",
                 cup = v,
                 delta24h = null,
                 timestampEpochMillis = now.minusDays((5 - i).toLong()).toInstant().toEpochMilli(),
-                source = "web"
+                source = "api"
             )
         }
         val previewData = WidgetUiData(
             primaryCode = "USD",
             rates = sampleRates,
-            source = DataSourceType.WEB,
+            source = DataSourceType.API,
             microTimestampText = Formatters.formatMicroDateTime(now),
             shortTimestampText = Formatters.formatShort24hDateTime(now),
             fullTimestampText = Formatters.formatCompactDateTime(now),
@@ -303,14 +340,14 @@ class TasasGlanceWidget : GlanceAppWidget() {
                 cup = entity.cup,
                 delta24h = entity.delta24h,
                 timestamp = Instant.ofEpochMilli(entity.timestampEpochMillis)
-                    .atZone(ElToqueWebParser.HAVANA),
+                    .atZone(HavanaTime.ZONE_ID),
                 source = entity.source,
                 isApproximateTimestamp = entity.isApproximateTimestamp
             )
         }
-        val source = latest?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.WEB
+        val source = latest?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.API
         val zonedTimestamp = latest?.snapshot?.informalTimestampEpochMillis?.let {
-            Instant.ofEpochMilli(it).atZone(ElToqueWebParser.HAVANA)
+            Instant.ofEpochMilli(it).atZone(HavanaTime.ZONE_ID)
         }
         val microTs = zonedTimestamp?.let(Formatters::formatMicroDateTime) ?: "--"
         val shortTs = zonedTimestamp?.let(Formatters::formatShort24hDateTime) ?: "--"
@@ -349,7 +386,23 @@ class TasasGlanceWidget : GlanceAppWidget() {
             }
         }
     }
+
+    companion object {
+        val DEFAULT_PREVIEW_SIZES = setOf(
+            DpSize(142.dp, 62.dp),
+            DpSize(150.dp, 146.dp),
+            DpSize(236.dp, 146.dp),
+            DpSize(316.dp, 150.dp),
+            DpSize(316.dp, 248.dp)
+        )
+    }
 }
+
+class TasasGlanceWidget2x1 : TasasGlanceWidget(setOf(DpSize(142.dp, 62.dp)))
+class TasasGlanceWidget2x2 : TasasGlanceWidget(setOf(DpSize(150.dp, 146.dp)))
+class TasasGlanceWidget2x4 : TasasGlanceWidget(setOf(DpSize(316.dp, 150.dp)))
+
+private val LocalWidgetUseGranateIcon = staticCompositionLocalOf { false }
 
 @Composable
 private fun WidgetThemeWrapper(
@@ -357,14 +410,17 @@ private fun WidgetThemeWrapper(
     accentPalette: AppAccentPalette,
     content: @Composable () -> Unit
 ) {
+    val useGranateIcon = !useDynamicColor && accentPalette == AppAccentPalette.EURO_CLASICO
     val nativeProviders = ColorProviders(
         light = lightColorSchemeFor(accentPalette),
         dark = darkColorSchemeFor(accentPalette)
     )
-    if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        GlanceTheme(content = content)
-    } else {
-        GlanceTheme(colors = nativeProviders, content = content)
+    CompositionLocalProvider(LocalWidgetUseGranateIcon provides useGranateIcon) {
+        if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            GlanceTheme(content = content)
+        } else {
+            GlanceTheme(colors = nativeProviders, content = content)
+        }
     }
 }
 
@@ -373,22 +429,27 @@ private fun TasasWidgetContent(data: WidgetUiData) {
     val size = LocalSize.current
     val context = LocalContext.current
     val bucket = selectWidgetLayoutBucket(size)
+    val typeScale = computeWidgetTypeScale(context, size, bucket)
 
     if (data.rates.isEmpty()) {
         EmptyWidgetLayout(
-            isShort = size.height < 110.dp,
+            isShort = size.height < 105.dp,
             isLoading = data.isLoading,
+            typeScale = typeScale,
             context = context
         )
         return
     }
 
     when (bucket) {
-        WidgetLayoutBucket.SIZE_3X1 -> Strip3x1Widget(data, context, size)
-        WidgetLayoutBucket.SIZE_4X1 -> Strip4x1Widget(data, context, size)
-        WidgetLayoutBucket.SIZE_3X2 -> Medium3x2Widget(data, context, size)
-        WidgetLayoutBucket.SIZE_4X2 -> Wide4x2Widget(data, context, size)
-        WidgetLayoutBucket.SIZE_4X3 -> Dashboard4x3Widget(data, context, size)
+        WidgetLayoutBucket.SIZE_2X1 -> Compact2x1Widget(data, context, size, typeScale)
+        WidgetLayoutBucket.SIZE_3X1 -> Strip3x1Widget(data, context, size, typeScale)
+        WidgetLayoutBucket.SIZE_4X1 -> Strip4x1Widget(data, context, size, typeScale)
+        WidgetLayoutBucket.SIZE_2X2 -> Compact2x2Widget(data, context, size, typeScale)
+        WidgetLayoutBucket.SIZE_3X2,
+        WidgetLayoutBucket.SIZE_4X2 -> FourCardsSplitWidget(data, context, size, typeScale)
+        WidgetLayoutBucket.SIZE_TALL_2X3 -> Tall2x3Widget(data, context, size, typeScale)
+        WidgetLayoutBucket.SIZE_4X3 -> Dashboard4x3PlusWidget(data, context, size, typeScale)
     }
 }
 
@@ -396,38 +457,142 @@ private fun TasasWidgetContent(data: WidgetUiData) {
 private fun EmptyWidgetLayout(
     isShort: Boolean,
     isLoading: Boolean,
+    typeScale: WidgetTypeScale,
     context: Context
 ) {
     Row(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
-            .cornerRadius(24.dp)
-            .padding(horizontal = 14.dp, vertical = if (isShort) 8.dp else 14.dp)
+            .cornerRadius(22.dp)
+            .padding(horizontal = 12.dp, vertical = if (isShort) 6.dp else 12.dp)
             .clickable(actionStartActivity<MainActivity>()),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        BrandBadgeIcon(size = if (isShort) 22.dp else 28.dp)
-        Spacer(modifier = GlanceModifier.width(10.dp))
+        BrandBadgeIcon(size = if (isShort) 20.dp else 26.dp)
+        Spacer(modifier = GlanceModifier.width(8.dp))
         Text(
             text = if (isLoading) context.getString(R.string.widget_loading)
             else context.getString(R.string.widget_no_data),
             style = TextStyle(
                 color = GlanceTheme.colors.onSurfaceVariant,
-                fontSize = 12.sp,
+                fontSize = typeScale.cardCodeSp,
                 fontWeight = FontWeight.Medium
             ),
             modifier = GlanceModifier.defaultWeight(),
             maxLines = 2
         )
-        Spacer(modifier = GlanceModifier.width(8.dp))
-        RefreshButton(isLoading = isLoading, context = context, buttonSize = 28.dp)
+        Spacer(modifier = GlanceModifier.width(6.dp))
+        RefreshButton(isLoading = isLoading, context = context, buttonSize = 26.dp)
     }
 }
 
-/** 3x1: banda compacta de 2 tarjetas encabezadas por la moneda principal (sin tendencia) */
+/** 2x1: tarjeta compacta enfocada en la divisa principal con número grande y claro */
 @Composable
-private fun Strip3x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
+private fun Compact2x1Widget(
+    data: WidgetUiData,
+    context: Context,
+    size: DpSize,
+    typeScale: WidgetTypeScale
+) {
+    val primary = buildOrderedRates(data).first()
+    val compactValue = typeScale.useShortDecimals || (primary.cup >= 1000.0 && size.width < 168.dp)
+    val valueText = formatWidgetCupValue(primary.cup, compactValue)
+    val showDelta = size.width >= 170.dp && primary.delta24h != null
+    val isShort = size.height < 60.dp
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(GlanceTheme.colors.surface)
+            .cornerRadius(18.dp)
+            .padding(horizontal = typeScale.outerPad, vertical = if (isShort) 4.dp else 6.dp)
+            .clickable(actionStartActivity<MainActivity>()),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (size.width >= 138.dp) {
+                BrandBadgeIcon(size = 14.dp)
+                Spacer(modifier = GlanceModifier.width(4.dp))
+            }
+            CycleCurrencyPill(
+                code = primary.code,
+                fontSize = typeScale.metaSp,
+                compact = true
+            )
+            Spacer(modifier = GlanceModifier.defaultWeight())
+            RefreshButton(
+                isLoading = data.isLoading,
+                context = context,
+                buttonSize = if (isShort) 20.dp else 22.dp
+            )
+        }
+
+        Spacer(modifier = GlanceModifier.height(if (isShort) 2.dp else 4.dp))
+
+        Row(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .defaultWeight()
+                .background(GlanceTheme.colors.primaryContainer)
+                .cornerRadius(12.dp)
+                .padding(horizontal = typeScale.cardPadH, vertical = if (isShort) 2.dp else 3.dp)
+                .clickable(actionRunCallback<CycleCurrencyAction>()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = valueText,
+                style = TextStyle(
+                    color = GlanceTheme.colors.onPrimaryContainer,
+                    fontSize = typeScale.heroValueSp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.width(3.dp))
+            Text(
+                text = context.getString(R.string.home_cup_unit),
+                style = TextStyle(
+                    color = GlanceTheme.colors.onPrimaryContainer,
+                    fontSize = typeScale.heroUnitSp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+            if (showDelta) {
+                Spacer(modifier = GlanceModifier.defaultWeight())
+                primary.delta24h?.let { delta ->
+                    Text(
+                        text = formatDeltaCompact(delta),
+                        style = TextStyle(
+                            color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.onPrimaryContainer,
+                            fontSize = typeScale.deltaSp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun widgetHeaderLabel(context: Context, shortSource: String): String {
+    val appName = context.getString(R.string.app_name)
+    return if (shortSource.equals(appName, ignoreCase = true)) appName else "$appName · $shortSource"
+}
+
+/** 3x1: banda compacta de 2 tarjetas encabezadas por la moneda principal */
+@Composable
+private fun Strip3x1Widget(
+    data: WidgetUiData,
+    context: Context,
+    size: DpSize,
+    typeScale: WidgetTypeScale
+) {
     val ordered = buildOrderedRates(data)
     val primary = ordered.first()
     val secondary = ordered.getOrNull(1)
@@ -443,7 +608,7 @@ private fun Strip3x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
             .cornerRadius(22.dp)
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .padding(horizontal = typeScale.outerPad, vertical = 6.dp)
             .clickable(actionStartActivity<MainActivity>()),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -457,7 +622,7 @@ private fun Strip3x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
                 text = headerStatus,
                 style = TextStyle(
                     color = GlanceTheme.colors.onSurfaceVariant,
-                    fontSize = 9.5.sp,
+                    fontSize = typeScale.metaSp,
                     fontWeight = FontWeight.Medium
                 ),
                 modifier = GlanceModifier.defaultWeight(),
@@ -477,6 +642,7 @@ private fun Strip3x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
                 rate = primary,
                 isPrimary = true,
                 showDelta = size.width >= 238.dp && secondary == null,
+                typeScale = typeScale,
                 modifier = GlanceModifier.defaultWeight().fillMaxHeight()
                     .clickable(actionRunCallback<CycleCurrencyAction>())
             )
@@ -486,6 +652,7 @@ private fun Strip3x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
                     rate = secondary,
                     isPrimary = false,
                     showDelta = false,
+                    typeScale = typeScale,
                     modifier = GlanceModifier.defaultWeight().fillMaxHeight()
                 )
             }
@@ -493,9 +660,14 @@ private fun Strip3x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
     }
 }
 
-/** 4x1: fila horizontal de hasta 3 tarjetas encabezadas por la moneda principal (sin tendencia) */
+/** 4x1: fila horizontal de hasta 3 tarjetas encabezadas por la moneda principal */
 @Composable
-private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
+private fun Strip4x1Widget(
+    data: WidgetUiData,
+    context: Context,
+    size: DpSize,
+    typeScale: WidgetTypeScale
+) {
     val ordered = buildOrderedRates(data)
     val primary = ordered.first()
     val secondary1 = ordered.getOrNull(1)
@@ -513,7 +685,7 @@ private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
             .cornerRadius(22.dp)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = typeScale.outerPad, vertical = 6.dp)
             .clickable(actionStartActivity<MainActivity>()),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -522,21 +694,22 @@ private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             SourceBadgeWithIcon(
-                label = "TasasCUP · $shortSource",
+                label = widgetHeaderLabel(context, shortSource),
+                fontSize = typeScale.headerSp,
                 modifier = GlanceModifier.defaultWeight()
             )
-            Spacer(modifier = GlanceModifier.width(6.dp))
+            Spacer(modifier = GlanceModifier.width(5.dp))
             Text(
                 text = if (data.isLoading) context.getString(R.string.widget_loading) else tsText,
                 style = TextStyle(
                     color = GlanceTheme.colors.onSurfaceVariant,
-                    fontSize = 9.5.sp
+                    fontSize = typeScale.metaSp
                 ),
                 maxLines = 1
             )
-            Spacer(modifier = GlanceModifier.width(6.dp))
-            ConverterShortcutPill(context = context, compact = true)
             Spacer(modifier = GlanceModifier.width(5.dp))
+            ConverterShortcutPill(context = context, compact = true, fontSize = typeScale.headerSp)
+            Spacer(modifier = GlanceModifier.width(4.dp))
             RefreshButton(isLoading = data.isLoading, context = context, buttonSize = 24.dp)
         }
 
@@ -549,7 +722,8 @@ private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
             WidgetCompactMiniCard(
                 rate = primary,
                 isPrimary = true,
-                showDelta = size.width >= 305.dp,
+                showDelta = size.width >= 315.dp,
+                typeScale = typeScale,
                 modifier = GlanceModifier.defaultWeight().fillMaxHeight()
                     .clickable(actionRunCallback<CycleCurrencyAction>())
             )
@@ -559,6 +733,7 @@ private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
                     rate = secondary1,
                     isPrimary = false,
                     showDelta = false,
+                    typeScale = typeScale,
                     modifier = GlanceModifier.defaultWeight().fillMaxHeight()
                 )
             }
@@ -568,6 +743,7 @@ private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
                     rate = secondary2,
                     isPrimary = false,
                     showDelta = false,
+                    typeScale = typeScale,
                     modifier = GlanceModifier.defaultWeight().fillMaxHeight()
                 )
             }
@@ -575,16 +751,186 @@ private fun Strip4x1Widget(data: WidgetUiData, context: Context, size: DpSize) {
     }
 }
 
-/** 3x2: tarjeta destacada de moneda principal + grilla de tarjetas secundarias (sin tendencia) */
+/** 2x2: únicamente 2 tarjetas — tarjeta principal destacada + 1 divisa secundaria + hora compacta */
 @Composable
-private fun Medium3x2Widget(data: WidgetUiData, context: Context, size: DpSize) {
+private fun Compact2x2Widget(
+    data: WidgetUiData,
+    context: Context,
+    size: DpSize,
+    typeScale: WidgetTypeScale
+) {
     val ordered = buildOrderedRates(data)
     val primary = ordered.first()
-    val secondaryCount = selectWidgetVisibleSecondaryRows(size)
-    val secondaries = ordered.drop(1).take(secondaryCount)
+    val secondary = ordered.getOrNull(1)
     val shortSource = Formatters.sourceShortLabel(context, data.source)
+    val footerText = if (data.isLoading) {
+        context.getString(R.string.widget_loading)
+    } else {
+        "$shortSource · ${data.microTimestampText}"
+    }
+    val isShortHeight = size.height < 132.dp
+    val isVeryShortHeight = size.height < 122.dp
+    val showDelta = size.width >= 142.dp && primary.delta24h != null
+    val compactPrimary = typeScale.useShortDecimals || (primary.cup >= 1000.0 && size.width < 164.dp)
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(GlanceTheme.colors.surface)
+            .cornerRadius(22.dp)
+            .padding(typeScale.outerPad)
+            .clickable(actionStartActivity<MainActivity>()),
+        verticalAlignment = Alignment.Top
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BrandBadgeIcon(size = if (isVeryShortHeight) 14.dp else 15.dp)
+            Spacer(modifier = GlanceModifier.width(5.dp))
+            Text(
+                text = "elCAMBIO",
+                style = TextStyle(
+                    color = GlanceTheme.colors.onSurface,
+                    fontSize = typeScale.headerSp,
+                    fontWeight = FontWeight.Bold
+                ),
+                modifier = GlanceModifier.defaultWeight(),
+                maxLines = 1
+            )
+            RefreshButton(
+                isLoading = data.isLoading,
+                context = context,
+                buttonSize = when {
+                    isVeryShortHeight -> 20.dp
+                    isShortHeight -> 21.dp
+                    else -> 24.dp
+                }
+            )
+        }
+
+        Spacer(modifier = GlanceModifier.height(if (isVeryShortHeight) 3.dp else if (isShortHeight) 4.dp else 6.dp))
+
+        // Tarjeta 1: Moneda principal (única con defaultWeight para asegurar altura para sus 2 filas)
+        Column(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .defaultWeight()
+                .background(GlanceTheme.colors.primaryContainer)
+                .cornerRadius(15.dp)
+                .padding(
+                    horizontal = typeScale.cardPadH,
+                    vertical = when {
+                        isVeryShortHeight -> 2.dp
+                        isShortHeight -> 3.dp
+                        else -> 5.dp
+                    }
+                )
+                .clickable(actionRunCallback<CycleCurrencyAction>()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${Formatters.currencyShortCode(primary.code)} ↻",
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onPrimaryContainer,
+                        fontSize = typeScale.cardCodeSp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1
+                )
+                if (showDelta) {
+                    Spacer(modifier = GlanceModifier.defaultWeight())
+                    primary.delta24h?.let { delta ->
+                        Text(
+                            text = formatDeltaCompact(delta),
+                            style = TextStyle(
+                                color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.onPrimaryContainer,
+                                fontSize = typeScale.deltaSp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = GlanceModifier.height(if (isShortHeight) 1.dp else 2.dp))
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = formatWidgetCupValue(primary.cup, compactPrimary),
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onPrimaryContainer,
+                        fontSize = typeScale.heroValueSp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1
+                )
+                Spacer(modifier = GlanceModifier.width(3.dp))
+                Text(
+                    text = context.getString(R.string.home_cup_unit),
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onPrimaryContainer,
+                        fontSize = typeScale.heroUnitSp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    maxLines = 1
+                )
+            }
+        }
+
+        if (secondary != null) {
+            Spacer(modifier = GlanceModifier.height(if (isVeryShortHeight) 3.dp else if (isShortHeight) 4.dp else 5.dp))
+            // Tarjeta 2: 1 divisa secundaria sin weight para no competir en altura con la tarjeta principal
+            WidgetRateRow(
+                rate = secondary,
+                isPrimary = false,
+                showDelta = false,
+                showCupSuffix = false,
+                typeScale = typeScale,
+                compactCode = size.width < 168.dp,
+                modifier = GlanceModifier.fillMaxWidth()
+            )
+        }
+
+        Spacer(modifier = GlanceModifier.height(if (isVeryShortHeight) 2.dp else if (isShortHeight) 3.dp else 4.dp))
+        Text(
+            text = footerText,
+            style = TextStyle(
+                color = GlanceTheme.colors.onSurfaceVariant,
+                fontSize = typeScale.metaSp
+            ),
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * 2x3 (3x2) y 2x4 (4x2): 4 tarjetas — 1 tarjeta principal GRANDE siempre a la IZQUIERDA
+ * y 3 secundarias apiladas a la DERECHA con fuentes adaptadas sin cortes.
+ */
+@Composable
+private fun FourCardsSplitWidget(
+    data: WidgetUiData,
+    context: Context,
+    size: DpSize,
+    typeScale: WidgetTypeScale
+) {
+    val ordered = buildOrderedRates(data)
+    val primary = ordered.first()
+    val secondaryThree = ordered.drop(1).take(3)
+    val shortSource = Formatters.sourceShortLabel(context, data.source)
+    val isShortHeight = size.height < 132.dp
+    val compactConverter = size.width < 320.dp
+    val showConverter = size.width >= 245.dp
     val footerText = when {
         data.isLoading -> context.getString(R.string.widget_loading)
+        size.width >= 300.dp -> context.getString(R.string.widget_last_record, data.fullTimestampText)
         else -> "$shortSource · ${selectWidgetTimestamp(size, data.microTimestampText, data.shortTimestampText, data.fullTimestampText)}"
     }
 
@@ -593,7 +939,202 @@ private fun Medium3x2Widget(data: WidgetUiData, context: Context, size: DpSize) 
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
             .cornerRadius(24.dp)
-            .padding(11.dp)
+            .padding(typeScale.outerPad)
+            .clickable(actionStartActivity<MainActivity>())
+    ) {
+        // Header (max 7 children)
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SourceBadgeWithIcon(
+                label = if (size.width >= 240.dp) widgetHeaderLabel(context, shortSource) else context.getString(R.string.app_name),
+                fontSize = typeScale.headerSp,
+                compactVertical = isShortHeight,
+                modifier = GlanceModifier.defaultWeight()
+            )
+            if (showConverter) {
+                Spacer(modifier = GlanceModifier.width(5.dp))
+                ConverterShortcutPill(
+                    context = context,
+                    compact = compactConverter,
+                    fontSize = typeScale.headerSp,
+                    compactVertical = isShortHeight
+                )
+            }
+            Spacer(modifier = GlanceModifier.width(5.dp))
+            RefreshButton(
+                isLoading = data.isLoading,
+                context = context,
+                buttonSize = if (isShortHeight) 22.dp else if (size.width >= 275.dp) 26.dp else 24.dp
+            )
+        }
+
+        Spacer(modifier = GlanceModifier.height(if (isShortHeight) 4.dp else 6.dp))
+
+        // 4 tarjetas: 1 tarjeta principal GRANDE a la IZQUIERDA + 3 secundarias a la DERECHA
+        FourCardsSplitBody(
+            primary = primary,
+            secondaryThree = secondaryThree,
+            size = size,
+            typeScale = typeScale,
+            context = context,
+            modifier = GlanceModifier.fillMaxWidth().defaultWeight()
+        )
+
+        Spacer(modifier = GlanceModifier.height(if (isShortHeight) 3.dp else 5.dp))
+        Text(
+            text = footerText,
+            style = TextStyle(
+                color = GlanceTheme.colors.onSurfaceVariant,
+                fontSize = typeScale.metaSp
+            ),
+            maxLines = 1
+        )
+    }
+}
+
+/** Cuerpo reutilizable de 4 tarjetas: 1 principal grande a la IZQUIERDA + 3 apiladas a la DERECHA */
+@Composable
+private fun FourCardsSplitBody(
+    primary: RateEntry,
+    secondaryThree: List<RateEntry>,
+    size: DpSize,
+    typeScale: WidgetTypeScale,
+    context: Context,
+    modifier: ModifierAlias = GlanceModifier
+) {
+    val isShortHeight = size.height < 132.dp
+    val compactRightCode = size.width < 320.dp
+    val showRightCupSuffix = size.width >= 355.dp
+    val showPrimaryDelta = size.width >= 265.dp && size.height >= 122.dp
+    val compactPrimary = typeScale.useShortDecimals || (primary.cup >= 1000.0 && size.width < 270.dp)
+    val rowGap = if (isShortHeight) 3.dp else 5.dp
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Izquierda: 1 tarjeta grande de la divisa principal (siempre a la izquierda)
+        Column(
+            modifier = GlanceModifier
+                .defaultWeight()
+                .fillMaxHeight()
+                .background(GlanceTheme.colors.primaryContainer)
+                .cornerRadius(18.dp)
+                .padding(
+                    horizontal = typeScale.cardPadH + 1.dp,
+                    vertical = if (isShortHeight) 4.dp else typeScale.cardPadV + 2.dp
+                )
+                .clickable(actionRunCallback<CycleCurrencyAction>()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CycleCurrencyPill(
+                    code = primary.code,
+                    fontSize = typeScale.metaSp,
+                    compact = size.width < 305.dp
+                )
+                if (showPrimaryDelta) {
+                    Spacer(modifier = GlanceModifier.defaultWeight())
+                    primary.delta24h?.let { delta ->
+                        Text(
+                            text = formatDeltaCompact(delta),
+                            style = TextStyle(
+                                color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.onPrimaryContainer,
+                                fontSize = typeScale.deltaSp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = GlanceModifier.height(if (isShortHeight) 3.dp else 5.dp))
+            Text(
+                text = formatWidgetCupValue(primary.cup, compactPrimary),
+                style = TextStyle(
+                    color = GlanceTheme.colors.onPrimaryContainer,
+                    fontSize = typeScale.heroValueSp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.height(1.dp))
+            Text(
+                text = if (size.width >= 260.dp) {
+                    "${context.getString(R.string.home_cup_unit)} · ${Formatters.currencyShortCode(primary.code)}"
+                } else {
+                    context.getString(R.string.home_cup_unit)
+                },
+                style = TextStyle(
+                    color = GlanceTheme.colors.onPrimaryContainer,
+                    fontSize = typeScale.heroUnitSp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+        }
+
+        Spacer(modifier = GlanceModifier.width(6.dp))
+
+        // Derecha: 3 tarjetas secundarias apiladas equitativamente
+        Column(
+            modifier = GlanceModifier.defaultWeight().fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            secondaryThree.forEachIndexed { idx, rate ->
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .defaultWeight()
+                        .padding(bottom = if (idx < secondaryThree.lastIndex) rowGap else 0.dp)
+                ) {
+                    WidgetRateRow(
+                        rate = rate,
+                        isPrimary = false,
+                        showDelta = false,
+                        showCupSuffix = showRightCupSuffix,
+                        typeScale = typeScale,
+                        compactCode = compactRightCode,
+                        modifier = GlanceModifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+private typealias ModifierAlias = GlanceModifier
+
+/** Vertical angosto 2x3 / 2x4: tarjeta principal + 3 secundarias (+ tendencia si hay altura) */
+@Composable
+private fun Tall2x3Widget(
+    data: WidgetUiData,
+    context: Context,
+    size: DpSize,
+    typeScale: WidgetTypeScale
+) {
+    val ordered = buildOrderedRates(data)
+    val primary = ordered.first()
+    val secondaries = ordered.drop(1).take(3)
+    val shortSource = Formatters.sourceShortLabel(context, data.source)
+    val showSparkline = size.height >= 270.dp && data.historyPoints.size >= 2
+    val footerText = if (data.isLoading) {
+        context.getString(R.string.widget_loading)
+    } else {
+        "$shortSource · ${data.microTimestampText}"
+    }
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(GlanceTheme.colors.surface)
+            .cornerRadius(24.dp)
+            .padding(typeScale.outerPad)
             .clickable(actionStartActivity<MainActivity>()),
         verticalAlignment = Alignment.Top
     ) {
@@ -601,58 +1142,67 @@ private fun Medium3x2Widget(data: WidgetUiData, context: Context, size: DpSize) 
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SourceBadgeWithIcon(
-                label = "TasasCUP · $shortSource",
-                modifier = GlanceModifier.defaultWeight()
-            )
-            Spacer(modifier = GlanceModifier.width(6.dp))
-            ConverterShortcutPill(context = context, compact = true)
+            BrandBadgeIcon(size = 16.dp)
             Spacer(modifier = GlanceModifier.width(5.dp))
-            RefreshButton(isLoading = data.isLoading, context = context, buttonSize = 26.dp)
+            Text(
+                text = "elCAMBIO",
+                style = TextStyle(
+                    color = GlanceTheme.colors.onSurface,
+                    fontSize = typeScale.headerSp,
+                    fontWeight = FontWeight.Bold
+                ),
+                modifier = GlanceModifier.defaultWeight(),
+                maxLines = 1
+            )
+            RefreshButton(isLoading = data.isLoading, context = context, buttonSize = 24.dp)
         }
 
         Spacer(modifier = GlanceModifier.height(6.dp))
 
-        // Tarjeta destacada de la moneda predeterminada
-        Row(
+        // Principal grande
+        Column(
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .background(GlanceTheme.colors.primaryContainer)
                 .cornerRadius(16.dp)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .clickable(actionRunCallback<CycleCurrencyAction>()),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = typeScale.cardPadH + 1.dp, vertical = 7.dp)
+                .clickable(actionRunCallback<CycleCurrencyAction>())
         ) {
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                CycleCurrencyPill(code = primary.code, compact = true)
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CycleCurrencyPill(code = primary.code, fontSize = typeScale.metaSp, compact = true)
+                Spacer(modifier = GlanceModifier.defaultWeight())
                 primary.delta24h?.let { delta ->
                     Text(
-                        text = formatDeltaArrow(delta),
+                        text = formatDeltaCompact(delta),
                         style = TextStyle(
                             color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.onPrimaryContainer,
-                            fontSize = 9.5.sp,
+                            fontSize = typeScale.deltaSp,
                             fontWeight = FontWeight.Bold
                         ),
-                        maxLines = 1,
-                        modifier = GlanceModifier.padding(top = 3.dp)
+                        maxLines = 1
                     )
                 }
             }
-            Column(horizontalAlignment = Alignment.End) {
+            Spacer(modifier = GlanceModifier.height(3.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    text = Formatters.formatCup(primary.cup),
+                    text = formatWidgetCupValue(primary.cup, typeScale.useShortDecimals),
                     style = TextStyle(
                         color = GlanceTheme.colors.onPrimaryContainer,
-                        fontSize = 18.sp,
+                        fontSize = typeScale.heroValueSp,
                         fontWeight = FontWeight.Bold
                     ),
                     maxLines = 1
                 )
+                Spacer(modifier = GlanceModifier.width(4.dp))
                 Text(
-                    text = "$ ${context.getString(R.string.home_cup_unit)}",
+                    text = context.getString(R.string.home_cup_unit),
                     style = TextStyle(
                         color = GlanceTheme.colors.onPrimaryContainer,
-                        fontSize = 9.5.sp,
+                        fontSize = typeScale.heroUnitSp,
                         fontWeight = FontWeight.Medium
                     ),
                     maxLines = 1
@@ -660,58 +1210,41 @@ private fun Medium3x2Widget(data: WidgetUiData, context: Context, size: DpSize) 
             }
         }
 
-        if (secondaries.isNotEmpty()) {
-            Spacer(modifier = GlanceModifier.height(6.dp))
-            val firstRow = secondaries.take(2)
-            val secondRow = secondaries.drop(2).take(2)
-            Column(
-                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                    verticalAlignment = Alignment.CenterVertically
+        Spacer(modifier = GlanceModifier.height(6.dp))
+
+        // 3 tarjetas secundarias
+        Column(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            secondaries.forEachIndexed { idx, rate ->
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (idx < secondaries.lastIndex) 4.dp else 0.dp)
                 ) {
-                    WidgetCompactMiniCard(
-                        rate = firstRow[0],
+                    WidgetRateRow(
+                        rate = rate,
                         isPrimary = false,
-                        showDelta = size.width >= 245.dp,
-                        modifier = GlanceModifier.defaultWeight().fillMaxHeight()
+                        showDelta = false,
+                        showCupSuffix = false,
+                        typeScale = typeScale,
+                        compactCode = size.width < 175.dp
                     )
-                    if (firstRow.size > 1) {
-                        Spacer(modifier = GlanceModifier.width(5.dp))
-                        WidgetCompactMiniCard(
-                            rate = firstRow[1],
-                            isPrimary = false,
-                            showDelta = size.width >= 245.dp,
-                            modifier = GlanceModifier.defaultWeight().fillMaxHeight()
-                        )
-                    }
-                }
-                if (secondRow.isNotEmpty()) {
-                    Spacer(modifier = GlanceModifier.height(5.dp))
-                    Row(
-                        modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        WidgetCompactMiniCard(
-                            rate = secondRow[0],
-                            isPrimary = false,
-                            showDelta = false,
-                            modifier = GlanceModifier.defaultWeight().fillMaxHeight()
-                        )
-                        if (secondRow.size > 1) {
-                            Spacer(modifier = GlanceModifier.width(5.dp))
-                            WidgetCompactMiniCard(
-                                rate = secondRow[1],
-                                isPrimary = false,
-                                showDelta = false,
-                                modifier = GlanceModifier.defaultWeight().fillMaxHeight()
-                            )
-                        }
-                    }
                 }
             }
+        }
+
+        if (showSparkline) {
+            Spacer(modifier = GlanceModifier.height(6.dp))
+            WidgetTrendCard(
+                data = data,
+                typeScale = typeScale,
+                context = context,
+                modifier = GlanceModifier.fillMaxWidth().defaultWeight()
+            )
+        } else {
+            Spacer(modifier = GlanceModifier.defaultWeight())
         }
 
         Spacer(modifier = GlanceModifier.height(5.dp))
@@ -719,27 +1252,26 @@ private fun Medium3x2Widget(data: WidgetUiData, context: Context, size: DpSize) 
             text = footerText,
             style = TextStyle(
                 color = GlanceTheme.colors.onSurfaceVariant,
-                fontSize = 9.5.sp
+                fontSize = typeScale.metaSp
             ),
             maxLines = 1
         )
     }
 }
 
-/** 4x2: rejilla ancha de 2 columnas encabezada por la moneda principal y tarjetas secundarias (sin tendencia) */
+/** 3x3, 4x3, 3x4 y 4x4: bloque superior de 4 tarjetas (3 izquierda + 1 principal grande) + tarjeta de tendencia */
 @Composable
-private fun Wide4x2Widget(
+private fun Dashboard4x3PlusWidget(
     data: WidgetUiData,
     context: Context,
-    size: DpSize
+    size: DpSize,
+    typeScale: WidgetTypeScale
 ) {
     val ordered = buildOrderedRates(data)
     val primary = ordered.first()
-    val visibleRightRows = selectWidgetVisibleSecondaryRows(size)
-    val others = ordered.drop(1).take(visibleRightRows)
+    val leftThree = ordered.drop(1).take(3)
     val shortSource = Formatters.sourceShortLabel(context, data.source)
-    val compactConverter = size.width < 320.dp
-    val showRightCupSuffix = size.width >= 305.dp
+    val compactConverter = size.width < 328.dp
     val footerText = when {
         data.isLoading -> context.getString(R.string.widget_loading)
         size.width >= 295.dp -> context.getString(R.string.widget_last_record, data.fullTimestampText)
@@ -751,258 +1283,108 @@ private fun Wide4x2Widget(
             .fillMaxSize()
             .background(GlanceTheme.colors.surface)
             .cornerRadius(26.dp)
-            .padding(12.dp)
-            .clickable(actionStartActivity<MainActivity>())
+            .padding(typeScale.outerPad)
+            .clickable(actionStartActivity<MainActivity>()),
+        verticalAlignment = Alignment.Top
     ) {
-        // Header (7 children)
+        // Header (5 children)
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SourceBadgeWithIcon(
-                label = "TasasCUP · $shortSource",
+                label = widgetHeaderLabel(context, shortSource),
+                fontSize = typeScale.headerSp,
                 modifier = GlanceModifier.defaultWeight()
             )
             Spacer(modifier = GlanceModifier.width(6.dp))
-            CycleCurrencyPill(code = primary.code, compact = true)
-            Spacer(modifier = GlanceModifier.width(6.dp))
-            ConverterShortcutPill(context = context, compact = compactConverter)
+            ConverterShortcutPill(
+                context = context,
+                compact = compactConverter,
+                fontSize = typeScale.headerSp
+            )
             Spacer(modifier = GlanceModifier.width(6.dp))
             RefreshButton(isLoading = data.isLoading, context = context, buttonSize = 28.dp)
         }
 
         Spacer(modifier = GlanceModifier.height(8.dp))
 
-        // Split 2 columns: Left Primary hero card, Right secondary rate cards (sin tendencia)
-        Row(
-            modifier = GlanceModifier.defaultWeight().fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = GlanceModifier
-                    .defaultWeight()
-                    .fillMaxHeight()
-                    .background(GlanceTheme.colors.primaryContainer)
-                    .cornerRadius(18.dp)
-                    .padding(horizontal = 11.dp, vertical = 9.dp)
-                    .clickable(actionRunCallback<CycleCurrencyAction>()),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = Formatters.currencyBadgeLabel(primary.code),
-                        style = TextStyle(
-                            color = GlanceTheme.colors.onPrimaryContainer,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
-                    Spacer(modifier = GlanceModifier.defaultWeight())
-                    primary.delta24h?.let { delta ->
-                        Text(
-                            text = formatDeltaArrow(delta),
-                            style = TextStyle(
-                                color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.onPrimaryContainer,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            maxLines = 1
-                        )
-                    }
-                }
-                Spacer(modifier = GlanceModifier.height(6.dp))
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Text(
-                        text = Formatters.formatCup(primary.cup),
-                        style = TextStyle(
-                            color = GlanceTheme.colors.onPrimaryContainer,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
-                    Spacer(modifier = GlanceModifier.width(3.dp))
-                    Text(
-                        text = "$ ${context.getString(R.string.home_cup_unit)}",
-                        style = TextStyle(
-                            color = GlanceTheme.colors.onPrimaryContainer,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        maxLines = 1
-                    )
-                }
-                Spacer(modifier = GlanceModifier.height(3.dp))
-                Text(
-                    text = context.getString(R.string.home_hero_currency_label),
-                    style = TextStyle(
-                        color = GlanceTheme.colors.onPrimaryContainer,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1
-                )
-            }
+        // Bloque superior de 4 tarjetas: 1 principal grande a la izquierda + 3 secundarias a la derecha
+        FourCardsSplitBody(
+            primary = primary,
+            secondaryThree = leftThree,
+            size = size,
+            typeScale = typeScale,
+            context = context,
+            modifier = GlanceModifier.fillMaxWidth().height(if (size.height >= 300.dp) 146.dp else 118.dp)
+        )
 
-            Spacer(modifier = GlanceModifier.width(8.dp))
+        Spacer(modifier = GlanceModifier.height(8.dp))
 
-            Column(
-                modifier = GlanceModifier.defaultWeight().fillMaxHeight(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                others.forEachIndexed { idx, rate ->
-                    Box(
-                        modifier = GlanceModifier
-                            .fillMaxWidth()
-                            .padding(bottom = if (idx < others.lastIndex) 5.dp else 0.dp)
-                    ) {
-                        WidgetRateRow(
-                            rate = rate,
-                            isPrimary = false,
-                            showDelta = false,
-                            showCupSuffix = showRightCupSuffix,
-                            compact = true
-                        )
-                    }
-                }
-            }
-        }
+        // Tarjeta de tendencia (ocupa el resto del espacio hasta 3x4 / 4x4)
+        WidgetTrendCard(
+            data = data,
+            typeScale = typeScale,
+            context = context,
+            modifier = GlanceModifier.fillMaxWidth().defaultWeight()
+        )
 
         Spacer(modifier = GlanceModifier.height(6.dp))
-
         Text(
             text = footerText,
             style = TextStyle(
                 color = GlanceTheme.colors.onSurfaceVariant,
-                fontSize = 10.sp
+                fontSize = typeScale.metaSp
             ),
             maxLines = 1
         )
     }
 }
 
-/** 4x3 MÁXIMO: dashboard completo con tarjetas encabezadas por la principal + tarjeta de tendencia */
 @Composable
-private fun Dashboard4x3Widget(data: WidgetUiData, context: Context, size: DpSize) {
-    val visibleRows = selectWidgetVisibleSecondaryRows(size)
-    val ordered = buildOrderedRates(data).take(visibleRows)
-    val shortSource = Formatters.sourceShortLabel(context, data.source)
-    val compactConverter = size.width < 328.dp
-    val showDeltaInRow = size.width >= 268.dp
-    val showCupInRow = size.width >= 242.dp
-    val footerText = when {
-        data.isLoading -> context.getString(R.string.widget_loading)
-        size.width >= 295.dp -> context.getString(R.string.widget_last_record, data.fullTimestampText)
-        else -> "$shortSource · ${data.shortTimestampText}"
-    }
-
+private fun WidgetTrendCard(
+    data: WidgetUiData,
+    typeScale: WidgetTypeScale,
+    context: Context,
+    modifier: GlanceModifier = GlanceModifier
+) {
     Column(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .background(GlanceTheme.colors.surface)
-            .cornerRadius(26.dp)
-            .padding(12.dp)
-            .clickable(actionStartActivity<MainActivity>()),
-        verticalAlignment = Alignment.Top
+        modifier = modifier
+            .background(GlanceTheme.colors.surfaceVariant)
+            .cornerRadius(16.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
-        // Header (7 children)
-        Row(
-            modifier = GlanceModifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SourceBadgeWithIcon(
-                label = "TasasCUP · $shortSource",
-                modifier = GlanceModifier.defaultWeight()
-            )
-            Spacer(modifier = GlanceModifier.width(6.dp))
-            CycleCurrencyPill(code = data.primaryCode, compact = true)
-            Spacer(modifier = GlanceModifier.width(6.dp))
-            ConverterShortcutPill(context = context, compact = compactConverter)
-            Spacer(modifier = GlanceModifier.width(6.dp))
-            RefreshButton(isLoading = data.isLoading, context = context, buttonSize = 28.dp)
-        }
-
-        Spacer(modifier = GlanceModifier.height(8.dp))
-
-        // Rates cards list encabezada por la moneda predeterminada (max 4 children)
-        Column(modifier = GlanceModifier.fillMaxWidth()) {
-            ordered.forEachIndexed { idx, rate ->
-                Box(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .padding(bottom = if (idx < ordered.lastIndex) 5.dp else 0.dp)
-                ) {
-                    WidgetRateRow(
-                        rate = rate,
-                        isPrimary = rate.code == data.primaryCode,
-                        showDelta = showDeltaInRow,
-                        showCupSuffix = showCupInRow,
-                        compact = false
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = GlanceModifier.height(8.dp))
-
-        // Tarjeta de tendencia (exclusiva de la vista máxima 4x3)
-        Column(
-            modifier = GlanceModifier
-                .fillMaxWidth()
-                .defaultWeight()
-                .background(GlanceTheme.colors.surfaceVariant)
-                .cornerRadius(16.dp)
-                .padding(horizontal = 10.dp, vertical = 7.dp)
-        ) {
-            Text(
-                text = context.getString(R.string.widget_trend_title, Formatters.currencyBadgeLabel(data.primaryCode)),
-                style = TextStyle(
-                    color = GlanceTheme.colors.onSurfaceVariant,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                ),
-                maxLines = 1
-            )
-            Spacer(modifier = GlanceModifier.height(4.dp))
-            val strokeColor = accentPrimaryColorInt(data.accentPalette)
-            val r = Color.red(strokeColor)
-            val g = Color.green(strokeColor)
-            val b = Color.blue(strokeColor)
-            val chartBitmap = WidgetChartBitmapRenderer.renderTrendSparkline(
-                points = data.historyPoints,
-                lineColor = strokeColor,
-                fillTopColor = Color.argb(85, r, g, b),
-                fillBottomColor = Color.argb(0, r, g, b)
-            )
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .defaultWeight()
-            ) {
-                Image(
-                    provider = ImageProvider(chartBitmap),
-                    contentDescription = context.getString(R.string.widget_trend_title, data.primaryCode),
-                    modifier = GlanceModifier.fillMaxSize()
-                )
-            }
-        }
-
-        Spacer(modifier = GlanceModifier.height(6.dp))
         Text(
-            text = footerText,
+            text = context.getString(R.string.widget_trend_title, Formatters.currencyBadgeLabel(data.primaryCode)),
             style = TextStyle(
                 color = GlanceTheme.colors.onSurfaceVariant,
-                fontSize = 10.sp
+                fontSize = typeScale.metaSp,
+                fontWeight = FontWeight.Bold
             ),
             maxLines = 1
         )
+        Spacer(modifier = GlanceModifier.height(4.dp))
+        val strokeColor = accentPrimaryColorInt(data.accentPalette)
+        val r = Color.red(strokeColor)
+        val g = Color.green(strokeColor)
+        val b = Color.blue(strokeColor)
+        val chartBitmap = WidgetChartBitmapRenderer.renderTrendSparkline(
+            points = data.historyPoints,
+            lineColor = strokeColor,
+            fillTopColor = Color.argb(85, r, g, b),
+            fillBottomColor = Color.argb(0, r, g, b)
+        )
+        Box(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .defaultWeight()
+        ) {
+            Image(
+                provider = ImageProvider(chartBitmap),
+                contentDescription = context.getString(R.string.widget_trend_title, data.primaryCode),
+                modifier = GlanceModifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -1011,6 +1393,7 @@ private fun WidgetCompactMiniCard(
     rate: RateEntry,
     isPrimary: Boolean,
     showDelta: Boolean,
+    typeScale: WidgetTypeScale,
     modifier: GlanceModifier = GlanceModifier
 ) {
     Column(
@@ -1020,7 +1403,7 @@ private fun WidgetCompactMiniCard(
                 else GlanceTheme.colors.surfaceVariant
             )
             .cornerRadius(14.dp)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = typeScale.cardPadH, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -1029,13 +1412,13 @@ private fun WidgetCompactMiniCard(
         ) {
             Text(
                 text = if (isPrimary) {
-                    "${Formatters.currencySymbol(rate.code)} ${Formatters.currencyShortCode(rate.code)} ↻"
+                    "${Formatters.currencyShortCode(rate.code)} ↻"
                 } else {
-                    Formatters.currencyBadgeLabel(rate.code)
+                    Formatters.currencyShortCode(rate.code)
                 },
                 style = TextStyle(
                     color = if (isPrimary) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurfaceVariant,
-                    fontSize = 9.5.sp,
+                    fontSize = typeScale.cardCodeSp,
                     fontWeight = FontWeight.Bold
                 ),
                 maxLines = 1
@@ -1044,10 +1427,10 @@ private fun WidgetCompactMiniCard(
                 rate.delta24h?.let { delta ->
                     Spacer(modifier = GlanceModifier.defaultWeight())
                     Text(
-                        text = formatDeltaArrow(delta),
+                        text = formatDeltaCompact(delta),
                         style = TextStyle(
                             color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.tertiary,
-                            fontSize = 9.sp,
+                            fontSize = typeScale.deltaSp,
                             fontWeight = FontWeight.Bold
                         ),
                         maxLines = 1
@@ -1056,10 +1439,10 @@ private fun WidgetCompactMiniCard(
             }
         }
         Text(
-            text = "${Formatters.formatCup(rate.cup)} $",
+            text = formatWidgetCupValue(rate.cup, typeScale.useShortDecimals),
             style = TextStyle(
                 color = if (isPrimary) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
-                fontSize = if (isPrimary) 12.5.sp else 11.5.sp,
+                fontSize = if (isPrimary) typeScale.heroValueSp else typeScale.cardValueSp,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1
@@ -1069,8 +1452,11 @@ private fun WidgetCompactMiniCard(
 
 @Composable
 private fun BrandBadgeIcon(size: Dp) {
+    val useGranate = LocalWidgetUseGranateIcon.current
     Image(
-        provider = ImageProvider(R.drawable.ic_brand_badge),
+        provider = ImageProvider(
+            if (useGranate) R.drawable.ic_brand_badge_granate else R.drawable.ic_brand_badge
+        ),
         contentDescription = null,
         modifier = GlanceModifier.size(size)
     )
@@ -1079,22 +1465,24 @@ private fun BrandBadgeIcon(size: Dp) {
 @Composable
 private fun SourceBadgeWithIcon(
     label: String,
+    fontSize: TextUnit,
+    compactVertical: Boolean = false,
     modifier: GlanceModifier = GlanceModifier
 ) {
     Row(
         modifier = modifier
             .background(GlanceTheme.colors.primaryContainer)
             .cornerRadius(12.dp)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = if (compactVertical) 2.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        BrandBadgeIcon(size = 16.dp)
-        Spacer(modifier = GlanceModifier.width(6.dp))
+        BrandBadgeIcon(size = if (compactVertical) 14.dp else 16.dp)
+        Spacer(modifier = GlanceModifier.width(5.dp))
         Text(
             text = label,
             style = TextStyle(
                 color = GlanceTheme.colors.onPrimaryContainer,
-                fontSize = 11.sp,
+                fontSize = fontSize,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1
@@ -1105,11 +1493,11 @@ private fun SourceBadgeWithIcon(
 @Composable
 private fun CycleCurrencyPill(
     code: String,
-    compact: Boolean,
-    symbolOnly: Boolean = false
+    fontSize: TextUnit,
+    compact: Boolean
 ) {
-    val label = if (symbolOnly) {
-        "${Formatters.currencySymbol(code)} ↻"
+    val label = if (compact) {
+        "${Formatters.currencyShortCode(code)} ↻"
     } else {
         "${Formatters.currencySymbol(code)} ${Formatters.currencyShortCode(code)} ↻"
     }
@@ -1118,8 +1506,8 @@ private fun CycleCurrencyPill(
             .background(GlanceTheme.colors.primary)
             .cornerRadius(12.dp)
             .padding(
-                horizontal = if (compact) 7.dp else 9.dp,
-                vertical = if (compact) 4.dp else 5.dp
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 2.dp else 4.dp
             )
             .clickable(actionRunCallback<CycleCurrencyAction>())
     ) {
@@ -1127,7 +1515,7 @@ private fun CycleCurrencyPill(
             text = label,
             style = TextStyle(
                 color = GlanceTheme.colors.onPrimary,
-                fontSize = if (compact) 10.sp else 11.sp,
+                fontSize = fontSize,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1
@@ -1136,7 +1524,12 @@ private fun CycleCurrencyPill(
 }
 
 @Composable
-private fun ConverterShortcutPill(context: Context, compact: Boolean) {
+private fun ConverterShortcutPill(
+    context: Context,
+    compact: Boolean,
+    fontSize: TextUnit,
+    compactVertical: Boolean = false
+) {
     val converterIntent = Intent(context, MainActivity::class.java).apply {
         putExtra(MainActivity.EXTRA_START_TAB, MainActivity.TAB_CONVERTER)
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -1145,14 +1538,14 @@ private fun ConverterShortcutPill(context: Context, compact: Boolean) {
         modifier = GlanceModifier
             .background(GlanceTheme.colors.tertiaryContainer)
             .cornerRadius(12.dp)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 7.dp, vertical = if (compactVertical) 2.dp else 4.dp)
             .clickable(appWidgetActionStartActivity(converterIntent))
     ) {
         Text(
             text = if (compact) "⇄" else "⇄ ${context.getString(R.string.widget_action_converter)}",
             style = TextStyle(
                 color = GlanceTheme.colors.onTertiaryContainer,
-                fontSize = 11.sp,
+                fontSize = fontSize,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1
@@ -1199,24 +1592,26 @@ private fun WidgetRateRow(
     isPrimary: Boolean,
     showDelta: Boolean,
     showCupSuffix: Boolean,
-    compact: Boolean
+    typeScale: WidgetTypeScale,
+    compactCode: Boolean = false,
+    modifier: GlanceModifier = GlanceModifier
 ) {
     Row(
-        modifier = GlanceModifier
+        modifier = modifier
             .fillMaxWidth()
             .background(
                 if (isPrimary) GlanceTheme.colors.primaryContainer
                 else GlanceTheme.colors.surfaceVariant
             )
             .cornerRadius(13.dp)
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 5.dp else 6.dp),
+            .padding(horizontal = typeScale.cardPadH, vertical = typeScale.cardPadV),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = Formatters.currencyBadgeLabel(rate.code),
+            text = if (compactCode) Formatters.currencyShortCode(rate.code) else Formatters.currencyBadgeLabel(rate.code),
             style = TextStyle(
                 color = if (isPrimary) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
-                fontSize = if (compact) 10.5.sp else 12.sp,
+                fontSize = typeScale.cardCodeSp,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1
@@ -1224,26 +1619,27 @@ private fun WidgetRateRow(
         Spacer(modifier = GlanceModifier.defaultWeight())
         if (showDelta) {
             rate.delta24h?.let { delta ->
-                val arrow = formatDeltaArrow(delta)
+                val arrow = formatDeltaCompact(delta)
                 if (arrow.isNotEmpty()) {
                     Text(
                         text = arrow,
                         style = TextStyle(
                             color = if (delta < 0) GlanceTheme.colors.error else GlanceTheme.colors.tertiary,
-                            fontSize = 10.5.sp,
+                            fontSize = typeScale.deltaSp,
                             fontWeight = FontWeight.Bold
                         ),
                         maxLines = 1
                     )
-                    Spacer(modifier = GlanceModifier.width(7.dp))
+                    Spacer(modifier = GlanceModifier.width(5.dp))
                 }
             }
         }
+        val formattedVal = formatWidgetCupValue(rate.cup, typeScale.useShortDecimals)
         Text(
-            text = if (showCupSuffix) "${Formatters.formatCup(rate.cup)} $" else Formatters.formatCup(rate.cup),
+            text = if (showCupSuffix) "$formattedVal $" else formattedVal,
             style = TextStyle(
                 color = if (isPrimary) GlanceTheme.colors.onPrimaryContainer else GlanceTheme.colors.onSurface,
-                fontSize = if (compact) 10.5.sp else 12.sp,
+                fontSize = typeScale.cardValueSp,
                 fontWeight = FontWeight.Bold
             ),
             maxLines = 1
@@ -1251,21 +1647,19 @@ private fun WidgetRateRow(
     }
 }
 
-private fun primaryRate(data: WidgetUiData): RateEntry =
-    data.rates.firstOrNull { it.code == data.primaryCode } ?: data.rates.first()
-
-private fun formatDeltaArrow(delta: Double): String = when {
-    delta > 0.005 -> "▲ ${Formatters.formatDelta(delta)}"
-    delta < -0.005 -> "▼ ${Formatters.formatDelta(delta)}"
+private fun formatDeltaCompact(delta: Double): String = when {
+    delta > 0.005 -> "▲${Formatters.formatDelta(delta)}"
+    delta < -0.005 -> "▼${Formatters.formatDelta(delta)}"
     else -> "•"
 }
 
 internal fun buildOrderedRates(data: WidgetUiData): List<RateEntry> {
-    val priority = listOf(data.primaryCode, "USD", "EUR", "CLA", "MLC", "CAD", "ZELLE").distinct()
+    val normalizedPrimary = com.example.domain.model.AlertCurrencies.normalizeCode(data.primaryCode)
+    val priority = listOf(normalizedPrimary, "USD", "EUR", "CLA", "MLC", "CAD", "ZELLE").distinct()
     return data.rates
-        .distinctBy { it.code }
+        .distinctBy { com.example.domain.model.AlertCurrencies.normalizeCode(it.code) }
         .sortedBy { entry ->
-            val idx = priority.indexOf(entry.code)
+            val idx = priority.indexOf(com.example.domain.model.AlertCurrencies.normalizeCode(entry.code))
             if (idx >= 0) idx else priority.size
         }
 }

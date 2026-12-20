@@ -6,22 +6,25 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.db.BankRateEntity
 import com.example.data.local.db.RateEntryEntity
 import com.example.data.local.db.RateSnapshotEntity
-import com.example.data.local.db.SnapshotWithRates
 import com.example.data.local.db.TasasDao
 import com.example.data.local.db.TasasDatabase
-import com.example.data.remote.parser.ElToqueWebParser
-import com.example.data.remote.source.WebScraperDataSource
+import com.example.data.remote.source.TasasCupApiDataSource
+import com.example.data.remote.source.WorkerFormalPayload
+import com.example.data.remote.source.WorkerRatesResult
 import com.example.data.repository.RatesRepository
 import com.example.data.repository.SyncResult
 import com.example.data.repository.WidgetUpdater
+import com.example.domain.model.ApiDataStatus
 import com.example.domain.model.BankRate
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.FetchOutcome
+import com.example.util.HavanaTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -53,11 +56,6 @@ class RatesRepositoryRegressionTest {
         override suspend fun updateAllWidgets() = Unit
     }
 
-    private fun readResource(name: String): String =
-        requireNotNull(javaClass.classLoader?.getResourceAsStream(name)) {
-            "Missing test resource: $name"
-        }.bufferedReader().use { it.readText() }
-
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
@@ -74,24 +72,27 @@ class RatesRepositoryRegressionTest {
     @Test
     fun `identical fetch and reordered rows create no duplicate history points`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "dedup_same")
+        harness.preferencesStore.setIncludeBccOfficial(false)
         var callIdx = 0
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            callIdx++
-            FetchOutcome.Success(
-                snapshot = sampleSnapshot(
-                    informalOrderReversed = (callIdx == 2),
-                    timestamp = ZonedDateTime.of(2026, 4, 10, 12, callIdx, 0, 0, ElToqueWebParser.HAVANA)
-                ),
-                etag = "\"v$callIdx\""
-            )
-        }
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("should not be called") }
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                callIdx++
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(
+                        informalOrderReversed = (callIdx == 2),
+                        timestamp = ZonedDateTime.of(2026, 4, 10, 12, callIdx, 0, 0, HavanaTime.ZONE_ID),
+                        formalRates = emptyList()
+                    )
+                )
+            }
+        )
+        val unusedFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { error("should not be called") }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = unused,
-            apiDataSource = unused,
+            apiDataSource = api,
+            cubaDivisasFallback = unusedFallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
@@ -99,7 +100,7 @@ class RatesRepositoryRegressionTest {
         val second = repo.syncRates(forceRefresh = true)
 
         assertTrue(first is SyncResult.Updated)
-        assertTrue(second is SyncResult.Updated)
+        assertEquals(SyncResult.UpToDate, second)
         val usdHistory = repo.observeHistoryForCurrency("USD").first()
         assertEquals("Reordered identical rates must not duplicate history", 1, usdHistory.size)
         val eurHistory = repo.observeHistoryForCurrency("EUR").first()
@@ -109,24 +110,28 @@ class RatesRepositoryRegressionTest {
     @Test
     fun `change only in informal delta24h is persisted as new observation`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "dedup_delta")
+        harness.preferencesStore.setIncludeBccOfficial(false)
         var step = 0
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            step++
-            FetchOutcome.Success(
-                snapshot = sampleSnapshot(
-                    usdCup = 360.0,
-                    usdDelta = if (step == 1) 1.0 else 3.5,
-                    timestamp = ZonedDateTime.of(2026, 4, 10, 12, step * 10, 0, 0, ElToqueWebParser.HAVANA)
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                step++
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(
+                        usdCup = 360.0,
+                        usdDelta = if (step == 1) 1.0 else 3.5,
+                        timestamp = ZonedDateTime.of(2026, 4, 10, 12, step * 10, 0, 0, HavanaTime.ZONE_ID),
+                        formalRates = emptyList()
+                    )
                 )
-            )
-        }
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
+            }
+        )
+        val unusedFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { error("unused") }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = unused,
-            apiDataSource = unused,
+            apiDataSource = api,
+            cubaDivisasFallback = unusedFallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
@@ -141,44 +146,51 @@ class RatesRepositoryRegressionTest {
     @Test
     fun `change only in formal buy sell or deltas persists formal without duplicating informal history`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "dedup_formal")
+        harness.preferencesStore.setIncludeBccOfficial(false)
         var step = 0
-        val t1 = ZonedDateTime.of(2026, 4, 10, 10, 0, 0, 0, ElToqueWebParser.HAVANA)
-        val t2 = ZonedDateTime.of(2026, 4, 10, 14, 0, 0, 0, ElToqueWebParser.HAVANA)
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            step++
-            val formal = if (step == 1) {
-                listOf(BankRate("BPA", "USD", 110.40, 0.0, 123.60, 0.0, t1))
-            } else {
-                listOf(BankRate("BPA", "USD", 110.40, 0.5, 124.10, 0.5, t2))
-            }
-            FetchOutcome.Success(
-                snapshot = sampleSnapshot(
-                    usdCup = 360.0,
-                    usdDelta = 2.0,
-                    timestamp = if (step == 1) t1 else t2,
-                    formalRates = formal,
-                    formalTimestamp = if (step == 1) t1 else t2
+        val t1 = ZonedDateTime.of(2026, 4, 10, 10, 0, 0, 0, HavanaTime.ZONE_ID)
+        val t2 = ZonedDateTime.of(2026, 4, 10, 14, 0, 0, 0, HavanaTime.ZONE_ID)
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(
+                        usdCup = 360.0,
+                        usdDelta = 2.0,
+                        timestamp = if (step == 1) t1 else t2,
+                        formalRates = emptyList()
+                    )
                 )
-            )
-        }
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
+            },
+            formalHandler = {
+                step++
+                val formal = if (step == 1) {
+                    listOf(BankRate("BPA", "USD", 110.40, 0.0, 123.60, 0.0, t1))
+                } else {
+                    listOf(BankRate("BPA", "USD", 110.40, 0.5, 124.10, 0.5, t2))
+                }
+                WorkerFormalPayload(
+                    rates = formal,
+                    timestamp = if (step == 1) t1 else t2,
+                    isApproximate = false
+                )
+            }
+        )
+        val unusedFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { error("unused") }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = unused,
-            apiDataSource = unused,
+            apiDataSource = api,
+            cubaDivisasFallback = unusedFallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
         repo.syncRates(forceRefresh = true)
         repo.syncRates(forceRefresh = true)
 
-        // El historial informal no se duplica si solo cambió el mercado formal
         val usdHistory = repo.observeHistoryForCurrency("USD").first()
         assertEquals(1, usdHistory.size)
 
-        // El mercado formal sí refleja la actualización nueva
         val latest = repo.observeLatestRates().first()
         assertNotNull(latest)
         assertEquals(124.10, latest!!.formal.first { it.entity == "BPA" }.sell, 0.001)
@@ -186,27 +198,33 @@ class RatesRepositoryRegressionTest {
     }
 
     @Test
-    fun `informal only source never erases last valid formal bank rates`() = runTest {
+    fun `informal only fallback never erases last valid formal bank rates`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "preserve_formal")
-        val t1 = ZonedDateTime.of(2026, 4, 10, 10, 0, 0, 0, ElToqueWebParser.HAVANA)
-        val t2 = ZonedDateTime.of(2026, 4, 10, 16, 0, 0, 0, ElToqueWebParser.HAVANA)
-        var failWeb = false
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val t1 = ZonedDateTime.of(2026, 4, 10, 10, 0, 0, 0, HavanaTime.ZONE_ID)
+        val t2 = ZonedDateTime.of(2026, 4, 10, 16, 0, 0, 0, HavanaTime.ZONE_ID)
+        var failApi = false
 
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            if (failWeb) throw IOException("Web down")
-            FetchOutcome.Success(
-                snapshot = sampleSnapshot(
-                    usdCup = 360.0,
-                    timestamp = t1,
-                    formalRates = listOf(BankRate("CADECA", "USD", 110.40, null, 123.60, null, t1)),
-                    formalTimestamp = t1
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                if (failApi) throw IOException("API down")
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(usdCup = 360.0, timestamp = t1, formalRates = emptyList())
                 )
-            )
-        }
-        val telegram = FakeRatesDataSource(DataSourceType.TELEGRAM) {
+            },
+            formalHandler = {
+                if (failApi) throw IOException("Formal API down")
+                WorkerFormalPayload(
+                    rates = listOf(BankRate("CADECA", "USD", 110.40, null, 123.60, null, t1)),
+                    timestamp = t1,
+                    isApproximate = false
+                )
+            }
+        )
+        val fallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
             FetchOutcome.Success(
                 snapshot = sampleSnapshot(
-                    source = DataSourceType.TELEGRAM,
+                    source = DataSourceType.CUBADIVISAS,
                     usdCup = 365.0,
                     timestamp = t2,
                     formalRates = emptyList(),
@@ -217,19 +235,19 @@ class RatesRepositoryRegressionTest {
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = telegram,
-            apiDataSource = telegram,
+            apiDataSource = api,
+            cubaDivisasFallback = fallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
         repo.syncRates(forceRefresh = true)
-        failWeb = true
+        failApi = true
         val second = repo.syncRates(forceRefresh = true)
 
         assertTrue(second is SyncResult.Updated)
         val latest = repo.observeLatestRates().first()!!
-        assertEquals(DataSourceType.TELEGRAM, latest.informalSource)
+        assertEquals(DataSourceType.CUBADIVISAS, latest.informalSource)
         assertEquals(365.0, latest.informal.first { it.code == "USD" }.cup, 0.001)
         assertEquals("Formal bank rates must be preserved", 1, latest.formal.size)
         assertEquals("CADECA", latest.formal.first().entity)
@@ -238,26 +256,27 @@ class RatesRepositoryRegressionTest {
     @Test
     fun `historical 30 day min max excludes points older than 30 days`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "range_30d")
-        val tOld = ZonedDateTime.of(2026, 2, 1, 10, 0, 0, 0, ElToqueWebParser.HAVANA)
-        val tRecent1 = ZonedDateTime.of(2026, 4, 5, 10, 0, 0, 0, ElToqueWebParser.HAVANA)
-        val tRecent2 = ZonedDateTime.of(2026, 4, 15, 10, 0, 0, 0, ElToqueWebParser.HAVANA)
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val tOld = ZonedDateTime.of(2026, 2, 1, 10, 0, 0, 0, HavanaTime.ZONE_ID)
+        val tRecent1 = ZonedDateTime.of(2026, 4, 5, 10, 0, 0, 0, HavanaTime.ZONE_ID)
+        val tRecent2 = ZonedDateTime.of(2026, 4, 15, 10, 0, 0, 0, HavanaTime.ZONE_ID)
 
         val snapshots = listOf(
-            sampleSnapshot(usdCup = 200.0, timestamp = tOld),
-            sampleSnapshot(usdCup = 350.0, timestamp = tRecent1),
-            sampleSnapshot(usdCup = 380.0, timestamp = tRecent2)
+            sampleSnapshot(usdCup = 200.0, timestamp = tOld, formalRates = emptyList()),
+            sampleSnapshot(usdCup = 350.0, timestamp = tRecent1, formalRates = emptyList()),
+            sampleSnapshot(usdCup = 380.0, timestamp = tRecent2, formalRates = emptyList())
         )
         var idx = 0
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            FetchOutcome.Success(snapshots[idx++])
-        }
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ -> sampleWorkerResult(snapshots[idx++]) }
+        )
+        val unusedFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { error("unused") }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = unused,
-            apiDataSource = unused,
+            apiDataSource = api,
+            cubaDivisasFallback = unusedFallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
@@ -271,185 +290,133 @@ class RatesRepositoryRegressionTest {
     }
 
     @Test
-    fun `http 304 with compatible web cache returns UpToDate in single request`() = runTest {
-        val harness = createTestPrefsHarness(context, backgroundScope, "http_304_ok")
-        val webHtml = readResource("eltoque_sample.html")
-        var requestCount = 0
-
-        val client = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
-                requestCount++
-                if (requestCount == 1) {
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK")
-                        .header("ETag", "\"etag-1\"")
-                        .body(webHtml.toResponseBody("text/html".toMediaType()))
-                        .build()
-                } else {
-                    assertEquals("\"etag-1\"", chain.request().header("If-None-Match"))
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(304)
-                        .message("Not Modified")
-                        .body("".toResponseBody("text/plain".toMediaType()))
-                        .build()
-                }
-            })
-            .build()
-
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
+    fun `automatic sync respects server refreshInterval cooldown and forceRefresh bypasses it`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "worker_cooldown")
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        var nowMillis = ZonedDateTime.of(2026, 12, 18, 12, 0, 0, 0, HavanaTime.ZONE_ID).toInstant().toEpochMilli()
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(usdCup = 970.0, formalRates = emptyList()),
+                    refreshIntervalSeconds = 1200,
+                    lastSuccessfulFetchMillis = nowMillis
+                )
+            }
+        )
+        val unusedFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { error("unused") }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = WebScraperDataSource(client, harness.preferencesStore),
-            telegramDataSource = unused,
-            apiDataSource = unused,
-            widgetUpdater = noOpWidgetUpdater
+            apiDataSource = api,
+            cubaDivisasFallback = unusedFallback,
+            bccDataSource = null,
+            widgetUpdater = noOpWidgetUpdater,
+            clockMillis = { nowMillis }
         )
 
         val first = repo.syncRates(forceRefresh = false)
         assertTrue(first is SyncResult.Updated)
-        assertEquals("\"etag-1\"", harness.preferencesStore.getPreferencesOnce().webEtag)
+        assertEquals(1, api.ratesCalls)
 
-        val second = repo.syncRates(forceRefresh = false)
-        assertEquals(SyncResult.UpToDate, second)
-        assertEquals(2, requestCount)
+        // Dentro de los 1200s (20 min) no debe consultar de nuevo
+        nowMillis += 600_000L
+        val skipped = repo.syncRates(forceRefresh = false)
+        assertEquals(SyncResult.UpToDate, skipped)
+        assertEquals(1, api.ratesCalls)
+
+        // forceRefresh=true siempre ignora el cooldown
+        val forced = repo.syncRates(forceRefresh = true)
+        assertEquals(SyncResult.UpToDate, forced)
+        assertEquals(2, api.ratesCalls)
+
+        // Pasados 1200s, sincronización automática sí consulta
+        nowMillis += 1_201_000L
+        repo.syncRates(forceRefresh = false)
+        assertEquals(3, api.ratesCalls)
     }
 
     @Test
-    fun `http 304 with empty db retries once unconditionally without validators`() = runTest {
-        val harness = createTestPrefsHarness(context, backgroundScope, "http_304_empty")
-        harness.preferencesStore.updateWebCacheHeaders(
-            etag = "\"stale-etag\"",
-            lastModified = "Wed, 01 Apr 2026 00:00:00 GMT",
-            attemptMillis = 1_000L
-        )
-        val webHtml = readResource("eltoque_sample.html")
-        val seenIfNoneMatch = mutableListOf<String?>()
-
+    fun `stale or degraded metadata is stored and previous valid rates survive 503 and malformed json`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "stale_preserve")
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        var mode = "stale"
+        val json = Json { ignoreUnknownKeys = true }
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
-                val etagHeader = chain.request().header("If-None-Match")
-                seenIfNoneMatch += etagHeader
-                if (seenIfNoneMatch.size == 1) {
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(304)
-                        .message("Not Modified")
-                        .body("".toResponseBody("text/plain".toMediaType()))
-                        .build()
-                } else {
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK")
-                        .header("ETag", "\"fresh-etag\"")
-                        .body(webHtml.toResponseBody("text/html".toMediaType()))
-                        .build()
+                val url = chain.request().url.toString()
+                val (code, body) = when {
+                    url.contains("/api/v1/formal") -> 500 to """{"error":"down"}"""
+                    url.contains("/api/v1/history") -> 500 to """{"error":"down"}"""
+                    mode == "stale" -> 200 to """
+                        {
+                          "success": true,
+                          "source": "elTOQUE",
+                          "status": "stale",
+                          "stale": true,
+                          "lastSuccessfulFetch": "2026-12-18T10:00:00.000Z",
+                          "lastError": "upstream_timeout",
+                          "refreshInterval": 1200,
+                          "rates": {"USD": 970.0, "EUR": 1020.0},
+                          "details": [
+                            {"moneda": "USD", "nombre": "Dólar estadounidense", "valor": 970.0},
+                            {"moneda": "EUR", "nombre": "Euro", "valor": 1020.0}
+                          ],
+                          "provider": {"fecha": "2026-12-18", "hora": "10:00:00"}
+                        }
+                    """.trimIndent()
+                    mode == "503" -> 503 to """{"success":false,"status":"unavailable"}"""
+                    else -> 200 to "{malformed-json"
                 }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("Mock")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
             })
             .build()
 
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
+        val failingFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+            throw IOException("Fallback down")
+        }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = WebScraperDataSource(client, harness.preferencesStore),
-            telegramDataSource = unused,
-            apiDataSource = unused,
+            apiDataSource = TasasCupApiDataSource(client, json),
+            cubaDivisasFallback = failingFallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
-        val result = repo.syncRates(forceRefresh = false)
-        assertTrue(result is SyncResult.Updated)
-        assertEquals(listOf("\"stale-etag\"", null), seenIfNoneMatch)
-        assertEquals("\"fresh-etag\"", harness.preferencesStore.getPreferencesOnce().webEtag)
-        assertNotNull(database.tasasDao().getLatestInformalSnapshotOnce())
+        val first = repo.syncRates(forceRefresh = true)
+        assertTrue(first is SyncResult.Updated)
+        assertTrue((first as SyncResult.Updated).isStale)
+        assertEquals(ApiDataStatus.STALE, first.apiStatus)
+
+        val afterStale = repo.observeLatestRates().first()!!
+        assertTrue(afterStale.isStale)
+        assertEquals(970.0, afterStale.informal.first { it.code == "USD" }.cup, 0.001)
+
+        // HTTP 503 + fallback caído conserva tasas previas y reporta hasCachedData=true
+        mode = "503"
+        val on503 = repo.syncRates(forceRefresh = true)
+        assertTrue(on503 is SyncResult.Failure)
+        assertTrue((on503 as SyncResult.Failure).hasCachedData)
+        assertEquals(970.0, repo.observeLatestRates().first()!!.informal.first { it.code == "USD" }.cup, 0.001)
+
+        // JSON malformado + fallback caído conserva tasas previas
+        mode = "malformed"
+        val onMalformed = repo.syncRates(forceRefresh = true)
+        assertTrue(onMalformed is SyncResult.Failure)
+        assertTrue((onMalformed as SyncResult.Failure).hasCachedData)
+        assertEquals(970.0, repo.observeLatestRates().first()!!.informal.first { it.code == "USD" }.cup, 0.001)
     }
 
     @Test
-    fun `http 304 when local cache came from telegram retries unconditionally without validators`() = runTest {
-        val harness = createTestPrefsHarness(context, backgroundScope, "http_304_tg_cache")
-        val webHtml = readResource("eltoque_sample.html")
-
-        // Sembramos caché previa proveniente de Telegram y un ETag obsoleto
-        val tgSnap = sampleSnapshot(source = DataSourceType.TELEGRAM, usdCup = 355.0)
-        database.tasasDao().insertFullSnapshot(
-            snapshot = RateSnapshotEntity(
-                source = DataSourceType.TELEGRAM.id,
-                fetchedAtEpochMillis = tgSnap.fetchedAt.toInstant().toEpochMilli(),
-                informalTimestampEpochMillis = tgSnap.informalTimestamp.toInstant().toEpochMilli(),
-                formalTimestampEpochMillis = null,
-                isInformalApproximate = false,
-                isFormalApproximate = false
-            ),
-            entries = tgSnap.informal.map {
-                RateEntryEntity(
-                    snapshotId = 0,
-                    code = it.code,
-                    name = it.name,
-                    cup = it.cup,
-                    delta24h = it.delta24h,
-                    timestampEpochMillis = it.timestamp.toInstant().toEpochMilli(),
-                    source = it.source,
-                    isApproximateTimestamp = false
-                )
-            },
-            bankRates = emptyList()
-        )
-        harness.preferencesStore.updateWebCacheHeaders("\"old-web-etag\"", null, attemptMillis = 1_000L)
-
-        val seenHeaders = mutableListOf<String?>()
-        val client = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
-                seenHeaders += chain.request().header("If-None-Match")
-                if (seenHeaders.size == 1) {
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(304)
-                        .message("Not Modified")
-                        .body("".toResponseBody("text/plain".toMediaType()))
-                        .build()
-                } else {
-                    Response.Builder()
-                        .request(chain.request())
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK")
-                        .header("ETag", "\"new-web-etag\"")
-                        .body(webHtml.toResponseBody("text/html".toMediaType()))
-                        .build()
-                }
-            })
-            .build()
-
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
-        val repo = RatesRepository(
-            dao = database.tasasDao(),
-            preferencesStore = harness.preferencesStore,
-            webDataSource = WebScraperDataSource(client, harness.preferencesStore),
-            telegramDataSource = unused,
-            apiDataSource = unused,
-            widgetUpdater = noOpWidgetUpdater
-        )
-
-        val result = repo.syncRates(forceRefresh = false)
-        assertTrue(result is SyncResult.Updated)
-        assertEquals(DataSourceType.WEB, (result as SyncResult.Updated).source)
-        assertEquals(listOf("\"old-web-etag\"", null), seenHeaders)
-        assertEquals("\"new-web-etag\"", harness.preferencesStore.getPreferencesOnce().webEtag)
-    }
-
-    @Test
-    fun `http validators are NOT saved when local Room persistence fails`() = runTest {
-        val harness = createTestPrefsHarness(context, backgroundScope, "db_fail_etag")
+    fun `worker metadata is NOT saved when local Room persistence fails`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "db_fail_meta")
+        harness.preferencesStore.setIncludeBccOfficial(false)
         val failingDao = object : TasasDao by database.tasasDao() {
             override suspend fun insertFullSnapshot(
                 snapshot: RateSnapshotEntity,
@@ -459,54 +426,56 @@ class RatesRepositoryRegressionTest {
                 throw IllegalStateException("Disk full simulated")
             }
         }
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            FetchOutcome.Success(
-                snapshot = sampleSnapshot(),
-                etag = "\"should-not-be-saved\"",
-                lastModified = "Mon, 10 Apr 2026 12:00:00 GMT"
-            )
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                sampleWorkerResult(snapshot = sampleSnapshot(formalRates = emptyList()))
+            }
+        )
+        val fallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+            error("Must not fallback on DB write error")
         }
-        val telegram = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("Must not fallback on DB write error") }
         val repo = RatesRepository(
             dao = failingDao,
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = telegram,
-            apiDataSource = telegram,
+            apiDataSource = api,
+            cubaDivisasFallback = fallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
         val result = repo.syncRates(forceRefresh = true)
         assertTrue(result is SyncResult.Failure)
-        assertEquals(0, telegram.calls)
-        assertNull(harness.preferencesStore.getPreferencesOnce().webEtag)
-        assertNull(harness.preferencesStore.getPreferencesOnce().webLastModified)
+        assertEquals(0, fallback.calls)
+        assertNull(harness.preferencesStore.getPreferencesOnce().workerLastSuccessfulFetchMillis)
     }
 
     @Test
-    fun `cancellation during web fetch rethrows without falling back to telegram`() = runTest {
+    fun `cancellation during api fetch rethrows without falling back to cubadivisas`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "cancel_no_fallback")
-        val webStarted = CompletableDeferred<Unit>()
-        val neverCompletes = CompletableDeferred<FetchOutcome>()
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val apiStarted = CompletableDeferred<Unit>()
+        val neverCompletes = CompletableDeferred<WorkerRatesResult>()
 
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            webStarted.complete(Unit)
-            neverCompletes.await()
-        }
-        val telegram = FakeRatesDataSource(DataSourceType.TELEGRAM) {
-            FetchOutcome.Success(sampleSnapshot(source = DataSourceType.TELEGRAM))
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                apiStarted.complete(Unit)
+                neverCompletes.await()
+            }
+        )
+        val fallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+            FetchOutcome.Success(sampleSnapshot(source = DataSourceType.CUBADIVISAS))
         }
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = telegram,
-            apiDataSource = telegram,
+            apiDataSource = api,
+            cubaDivisasFallback = fallback,
+            bccDataSource = null,
             widgetUpdater = noOpWidgetUpdater
         )
 
         val job = async { repo.syncRates(forceRefresh = true) }
-        webStarted.await()
+        apiStarted.await()
         job.cancel()
 
         try {
@@ -515,19 +484,22 @@ class RatesRepositoryRegressionTest {
         } catch (_: CancellationException) {
             // esperado
         }
-        assertEquals("Telegram fallback must never run after cancellation", 0, telegram.calls)
+        assertEquals("Fallback must never run after cancellation", 0, fallback.calls)
     }
 
     @Test
     fun `widget update error does not fail already persisted sync`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "widget_error_isolated")
-        val web = FakeRatesDataSource(DataSourceType.WEB) {
-            FetchOutcome.Success(
-                snapshot = sampleSnapshot(usdCup = 368.0),
-                etag = "\"persisted-etag\""
-            )
-        }
-        val unused = FakeRatesDataSource(DataSourceType.TELEGRAM) { error("unused") }
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(usdCup = 368.0, formalRates = emptyList()),
+                    lastSuccessfulFetchMillis = 123_456L
+                )
+            }
+        )
+        val unusedFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { error("unused") }
         val brokenWidget = object : WidgetUpdater {
             override suspend fun updateAllWidgets() {
                 throw RuntimeException("Glance RemoteViews failure")
@@ -536,9 +508,9 @@ class RatesRepositoryRegressionTest {
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = web,
-            telegramDataSource = unused,
-            apiDataSource = unused,
+            apiDataSource = api,
+            cubaDivisasFallback = unusedFallback,
+            bccDataSource = null,
             widgetUpdater = brokenWidget
         )
 
@@ -547,6 +519,6 @@ class RatesRepositoryRegressionTest {
         val latest = repo.observeLatestRates().first()
         assertNotNull(latest)
         assertEquals(368.0, latest!!.informal.first { it.code == "USD" }.cup, 0.001)
-        assertEquals("\"persisted-etag\"", harness.preferencesStore.getPreferencesOnce().webEtag)
+        assertEquals(123_456L, harness.preferencesStore.getPreferencesOnce().workerLastSuccessfulFetchMillis)
     }
 }

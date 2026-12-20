@@ -8,7 +8,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.db.TasasDatabase
 import com.example.data.remote.parser.BccRatesParser
-import com.example.data.remote.parser.ElToqueWebParser
+import com.example.data.remote.source.WorkerFormalPayload
 import com.example.data.repository.RatesRepository
 import com.example.data.repository.SyncResult
 import com.example.data.repository.WidgetUpdater
@@ -17,13 +17,12 @@ import com.example.domain.model.DataSourceType
 import com.example.domain.model.FetchOutcome
 import com.example.domain.model.OfficialHistoryPoint
 import com.example.domain.model.RateEntry
-import com.example.domain.model.SyncSourcePreference
 import com.example.domain.model.WebSnapshot
+import com.example.util.HavanaTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -44,7 +43,7 @@ class MultiSourceAndHistoryRepositoryTest {
     private lateinit var database: TasasDatabase
 
     private val refNow: ZonedDateTime =
-        ZonedDateTime.of(2026, 4, 15, 12, 0, 0, 0, ElToqueWebParser.HAVANA)
+        ZonedDateTime.of(2026, 4, 15, 12, 0, 0, 0, HavanaTime.ZONE_ID)
 
     @Before
     fun setup() {
@@ -60,8 +59,8 @@ class MultiSourceAndHistoryRepositoryTest {
     }
 
     @Test
-    fun `auto chain falls back from eltoque to cubadivisas before telegram and imports 30d history`() = runTest {
-        val harness = createTestPrefsHarness(context, backgroundScope, "chain")
+    fun `api failure falls back silently to cubadivisas and imports 30d history`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "chain_api_cd")
         val prefsStore = harness.preferencesStore
         prefsStore.setIncludeBccOfficial(false)
 
@@ -76,26 +75,18 @@ class MultiSourceAndHistoryRepositoryTest {
             formalRates = emptyList()
         ).copy(historicalInformal = cubaHistory)
 
-        val webSource = FakeRatesDataSource(DataSourceType.WEB) {
-            throw IOException("elTOQUE timeout")
-        }
+        val apiSource = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ -> throw IOException("primary timeout") }
+        )
         val cubaSource = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
             FetchOutcome.Success(cubaSnapshot, etag = "\"cd-1\"")
-        }
-        val telegramSource = FakeRatesDataSource(DataSourceType.TELEGRAM) {
-            FetchOutcome.Success(sampleSnapshot(source = DataSourceType.TELEGRAM, timestamp = refNow))
-        }
-        val apiSource = FakeRatesDataSource(DataSourceType.API) {
-            throw AssertionError("API should not be called")
         }
 
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = prefsStore,
-            webDataSource = webSource,
-            cubaDivisasDataSource = cubaSource,
-            telegramDataSource = telegramSource,
             apiDataSource = apiSource,
+            cubaDivisasFallback = cubaSource,
             bccDataSource = null,
             widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
             clockMillis = { refNow.toInstant().toEpochMilli() }
@@ -106,11 +97,9 @@ class MultiSourceAndHistoryRepositoryTest {
         val updated = result as SyncResult.Updated
         assertEquals(DataSourceType.CUBADIVISAS, updated.source)
         assertTrue(updated.usedFallback)
-        assertEquals(1, webSource.calls)
+        assertEquals(1, apiSource.ratesCalls)
         assertEquals(1, cubaSource.calls)
-        assertEquals(0, telegramSource.calls)
 
-        // Verificar que la última lectura sigue siendo el snapshot vivo (362.0) y el historial incluye los 2 días previos + hoy
         val latest = repo.observeLatestRates().first()
         assertEquals(362.0, latest?.informal?.first { it.code == "USD" }?.cup ?: 0.0, 0.001)
 
@@ -122,60 +111,32 @@ class MultiSourceAndHistoryRepositoryTest {
     }
 
     @Test
-    fun `explicit cubadivisas preference skips eltoque and telegram`() = runTest {
-        val harness = createTestPrefsHarness(context, backgroundScope, "explicit_cd")
-        val prefsStore = harness.preferencesStore
-        prefsStore.setSyncSourcePreference(SyncSourcePreference.CUBADIVISAS)
-        prefsStore.setIncludeBccOfficial(false)
-
-        val webSource = FakeRatesDataSource(DataSourceType.WEB) {
-            throw AssertionError("Web should not be called when CUBADIVISAS is selected")
-        }
-        val cubaSource = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
-            FetchOutcome.Success(
-                sampleSnapshot(source = DataSourceType.CUBADIVISAS, timestamp = refNow, usdCup = 370.0)
-            )
-        }
-        val telegramSource = FakeRatesDataSource(DataSourceType.TELEGRAM) {
-            throw AssertionError("Telegram should not be called when CUBADIVISAS is selected")
-        }
-        val apiSource = FakeRatesDataSource(DataSourceType.API) {
-            throw AssertionError("API should not be called")
-        }
-
-        val repo = RatesRepository(
-            dao = database.tasasDao(),
-            preferencesStore = prefsStore,
-            webDataSource = webSource,
-            cubaDivisasDataSource = cubaSource,
-            telegramDataSource = telegramSource,
-            apiDataSource = apiSource,
-            bccDataSource = null,
-            widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
-            clockMillis = { refNow.toInstant().toEpochMilli() }
-        )
-
-        val result = repo.syncRates(forceRefresh = true)
-        assertTrue(result is SyncResult.Updated)
-        val updated = result as SyncResult.Updated
-        assertEquals(DataSourceType.CUBADIVISAS, updated.source)
-        assertFalse(updated.usedFallback)
-    }
-
-    @Test
-    fun `combines bcc official with commercial banks and imports official 30d history`() = runTest {
+    fun `combines bcc official with api formal commercial banks and imports official 30d history`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "bcc_merge")
         val prefsStore = harness.preferencesStore
         prefsStore.setIncludeBccOfficial(true)
 
-        val webSnapshot = sampleSnapshot(
-            source = DataSourceType.WEB,
-            timestamp = refNow,
-            usdCup = 366.0,
-            formalRates = listOf(
-                BankRate("BPA", "USD", 110.40, null, 123.60, null, refNow),
-                BankRate("BANDEC", "EUR", 120.10, null, 133.90, null, refNow)
-            )
+        val apiSource = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(
+                        source = DataSourceType.API,
+                        timestamp = refNow,
+                        usdCup = 366.0,
+                        formalRates = emptyList()
+                    )
+                )
+            },
+            formalHandler = {
+                WorkerFormalPayload(
+                    rates = listOf(
+                        BankRate("BPA", "USD", 110.40, null, 123.60, null, refNow),
+                        BankRate("BANDEC", "EUR", 120.10, null, 133.90, null, refNow)
+                    ),
+                    timestamp = refNow,
+                    isApproximate = false
+                )
+            }
         )
         val bccSnapshot = WebSnapshot(
             informal = emptyList(),
@@ -221,10 +182,8 @@ class MultiSourceAndHistoryRepositoryTest {
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = prefsStore,
-            webDataSource = FakeRatesDataSource(DataSourceType.WEB) { FetchOutcome.Success(webSnapshot) },
-            cubaDivisasDataSource = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { throw IOException("unused") },
-            telegramDataSource = FakeRatesDataSource(DataSourceType.TELEGRAM) { throw IOException("unused") },
-            apiDataSource = FakeRatesDataSource(DataSourceType.API) { throw IOException("unused") },
+            apiDataSource = apiSource,
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { throw IOException("unused") },
             bccDataSource = FakeRatesDataSource(DataSourceType.BCC) { FetchOutcome.Success(bccSnapshot) },
             widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
             clockMillis = { refNow.toInstant().toEpochMilli() }
@@ -235,7 +194,6 @@ class MultiSourceAndHistoryRepositoryTest {
 
         val bundle = repo.observeLatestRates().first()
         assertNotNull(bundle)
-        // BCC aparece primero y convive con bancos comerciales BPA y BANDEC
         assertTrue(bundle!!.formal.first().entity.startsWith(BccRatesParser.BCC_ENTITY_PREFIX))
         assertTrue(bundle.formal.any { it.entity == "BPA" })
         assertTrue(bundle.formal.any { it.entity == "BANDEC" })
@@ -252,25 +210,36 @@ class MultiSourceAndHistoryRepositoryTest {
     }
 
     @Test
-    fun `bcc 304 NotModified preserves previously stored bcc currencies when web updates commercial banks`() = runTest {
+    fun `bcc 304 NotModified preserves previously stored bcc currencies when api updates commercial banks`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "bcc_304_preserve")
         val prefsStore = harness.preferencesStore
         prefsStore.setIncludeBccOfficial(true)
 
-        var webCall = 0
+        var apiCall = 0
         var bccCall = 0
-        val webSource = FakeRatesDataSource(DataSourceType.WEB) {
-            webCall++
-            sampleSnapshot(
-                source = DataSourceType.WEB,
-                timestamp = if (webCall == 1) refNow else refNow.plusHours(1),
-                usdCup = if (webCall == 1) 365.0 else 368.0,
-                formalRates = listOf(
-                    BankRate("CADECA", "MLC", 110.0, null, 124.0, null, refNow),
-                    BankRate("BPA", "USD", 110.4, null, 123.6, null, refNow)
+        val apiSource = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ ->
+                apiCall++
+                sampleWorkerResult(
+                    snapshot = sampleSnapshot(
+                        source = DataSourceType.API,
+                        timestamp = if (apiCall == 1) refNow else refNow.plusHours(1),
+                        usdCup = if (apiCall == 1) 365.0 else 368.0,
+                        formalRates = emptyList()
+                    )
                 )
-            ).let { FetchOutcome.Success(it, etag = "\"web-$webCall\"") }
-        }
+            },
+            formalHandler = {
+                WorkerFormalPayload(
+                    rates = listOf(
+                        BankRate("CADECA", "MLC", 110.0, null, 124.0, null, refNow),
+                        BankRate("BPA", "USD", 110.4, null, 123.6, null, refNow)
+                    ),
+                    timestamp = refNow,
+                    isApproximate = false
+                )
+            }
+        )
         val bccSource = FakeRatesDataSource(DataSourceType.BCC) {
             bccCall++
             if (bccCall == 1) {
@@ -296,18 +265,14 @@ class MultiSourceAndHistoryRepositoryTest {
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = prefsStore,
-            webDataSource = webSource,
-            cubaDivisasDataSource = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { throw IOException("unused") },
-            telegramDataSource = FakeRatesDataSource(DataSourceType.TELEGRAM) { throw IOException("unused") },
-            apiDataSource = FakeRatesDataSource(DataSourceType.API) { throw IOException("unused") },
+            apiDataSource = apiSource,
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { throw IOException("unused") },
             bccDataSource = bccSource,
             widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
             clockMillis = { refNow.toInstant().toEpochMilli() }
         )
 
-        // Primera sincronización guarda BCC (USD, EUR, CAD) + comerciales (CADECA, BPA)
         assertTrue(repo.syncRates(forceRefresh = true) is SyncResult.Updated)
-        // Segunda sincronización: web actualiza informal + comerciales, BCC devuelve 304 NotModified
         assertTrue(repo.syncRates(forceRefresh = true) is SyncResult.Updated)
 
         val latest = repo.observeLatestRates().first()
@@ -379,7 +344,6 @@ class MultiSourceAndHistoryRepositoryTest {
                         )
                         db.execSQL("CREATE INDEX IF NOT EXISTS `index_bank_rates_snapshotId` ON `bank_rates` (`snapshotId`)")
 
-                        // Insertar fila v1 de usuario
                         db.execSQL(
                             "INSERT INTO `rate_snapshots` VALUES (1, 'web', 1713100000000, 1713100000000, NULL, 0, 0)"
                         )
@@ -405,7 +369,6 @@ class MultiSourceAndHistoryRepositoryTest {
             assertNotNull(latest)
             assertEquals(358.0, latest!!.informalRates.single().cup, 0.001)
 
-            // Confirmar que la nueva tabla v2 funciona tras migrar
             kotlinx.coroutines.runBlocking {
                 dao.insertOfficialHistoryPoints(
                     listOf(

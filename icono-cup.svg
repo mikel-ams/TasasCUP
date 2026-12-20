@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000" fill="none">
+  <g fill="#000000" fill-rule="evenodd">
+    <!-- Letra P -->
+    <path d="M 310 810 L 310 190 L 516 190 C 626 190, 708 268, 708 376 C 708 484, 626 562, 516 562 L 398 562 L 398 810 Z M 398 268 L 510 268 C 578 268, 630 314, 630 376 C 630 438, 578 484, 510 484 L 398 484 Z"/>
+    <!-- Dos líneas transversales -->
+    <path d="M 235 306 L 765 306 L 765 362 L 235 362 Z"/>
+    <path d="M 235 408 L 765 408 L 765 464 L 235 464 Z"/>
+  </g>
+</svg>

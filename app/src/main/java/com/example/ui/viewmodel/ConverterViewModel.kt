@@ -14,19 +14,32 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+enum class ConverterLimitAlert {
+    INPUT_MAX,
+    RESULT_MAX
+}
 
 data class ConverterUiState(
     val inputText: String = "100",
     val selectedCurrency: String = "USD",
     val foreignToCup: Boolean = true,
     val availableRates: List<RateEntry> = emptyList(),
+    val baseRateCup: Double? = null,
+    val rateOffsetText: String = "",
+    val rateOffsetCup: Double = 0.0,
     val currentRateCup: Double? = null,
+    val isOffsetValid: Boolean = true,
     val convertedResult: Double? = null,
     val isInputEmpty: Boolean = false,
-    val isInputValid: Boolean = true
+    val isInputValid: Boolean = true,
+    val limitAlert: ConverterLimitAlert? = null
 ) {
     val isRateAvailable: Boolean
-        get() = currentRateCup != null && currentRateCup.isFinite() && currentRateCup > 0.0
+        get() = baseRateCup != null && baseRateCup.isFinite() && baseRateCup > 0.0 &&
+            isOffsetValid && currentRateCup != null && currentRateCup.isFinite() && currentRateCup > 0.0
 }
 
 @HiltViewModel
@@ -38,6 +51,8 @@ class ConverterViewModel @Inject constructor(
     private val inputText = MutableStateFlow("100")
     private val selectedCurrency = MutableStateFlow("USD")
     private val foreignToCup = MutableStateFlow(true)
+    private val rateOffsetText = MutableStateFlow("")
+    private val inputLimitHit = MutableStateFlow(false)
     private var userSelectedExplicitly = false
 
     init {
@@ -49,43 +64,73 @@ class ConverterViewModel @Inject constructor(
         }
     }
 
+    private data class InputParams(
+        val rawInput: String,
+        val currency: String,
+        val isForeignToCup: Boolean,
+        val rawOffset: String,
+        val hitInputLimit: Boolean
+    )
+
     val uiState: StateFlow<ConverterUiState> = combine(
-        inputText,
-        selectedCurrency,
-        foreignToCup,
+        combine(inputText, selectedCurrency, foreignToCup, rateOffsetText, inputLimitHit, ::InputParams),
         repository.observeLatestRates()
-    ) { rawInput, currency, isForeignToCup, bundle ->
+    ) { params, bundle ->
         val rates = bundle?.informal.orEmpty()
-        val normalizedCurrency = currency.trim().uppercase()
+        val normalizedCurrency = params.currency.trim().uppercase()
         // Nunca cambiar silenciosamente de moneda cuando falta cotización para la moneda elegida.
         val chosen = rates.firstOrNull { it.code.equals(normalizedCurrency, ignoreCase = true) }
-        val rateValue = chosen?.cup?.takeIf { it.isFinite() && it > 0.0 }
+        val baseRate = chosen?.cup?.takeIf { it.isFinite() && it > 0.0 }
 
-        val trimmed = rawInput.trim()
+        val parsedOffset = parseSignedOffset(params.rawOffset.trim())
+        val offsetSyntaxValid = parsedOffset != null
+        val appliedOffset = parsedOffset ?: 0.0
+        val effectiveRate = if (baseRate != null && offsetSyntaxValid) {
+            (baseRate + appliedOffset).takeIf { it.isFinite() && it > 0.0 }
+        } else {
+            null
+        }
+        val offsetValid = offsetSyntaxValid && (baseRate == null || effectiveRate != null)
+
+        val trimmed = params.rawInput.trim()
         val isEmpty = trimmed.isEmpty()
         val parsedAmount = parseValidAmount(trimmed)
+        val exceedsInputMax = parsedAmount != null && parsedAmount > MAX_INPUT_AMOUNT
         val isValid = isEmpty || parsedAmount != null
 
-        val result = if (rateValue != null && parsedAmount != null) {
-            val computed = if (isForeignToCup) {
-                parsedAmount * rateValue
+        val rawResult = if (effectiveRate != null && offsetValid && parsedAmount != null && !exceedsInputMax) {
+            val computed = if (params.isForeignToCup) {
+                parsedAmount * effectiveRate
             } else {
-                parsedAmount / rateValue
+                parsedAmount / effectiveRate
             }
             computed.takeIf { it.isFinite() }
         } else {
             null
         }
+        val exceedsResultMax = rawResult != null && rawResult > MAX_RESULT_AMOUNT
+        val finalResult = if (exceedsResultMax) null else rawResult
+
+        val alert = when {
+            exceedsInputMax || params.hitInputLimit -> ConverterLimitAlert.INPUT_MAX
+            exceedsResultMax -> ConverterLimitAlert.RESULT_MAX
+            else -> null
+        }
 
         ConverterUiState(
-            inputText = rawInput,
+            inputText = params.rawInput,
             selectedCurrency = normalizedCurrency,
-            foreignToCup = isForeignToCup,
+            foreignToCup = params.isForeignToCup,
             availableRates = rates,
-            currentRateCup = rateValue,
-            convertedResult = result,
+            baseRateCup = baseRate,
+            rateOffsetText = params.rawOffset,
+            rateOffsetCup = appliedOffset,
+            currentRateCup = effectiveRate,
+            isOffsetValid = offsetValid,
+            convertedResult = finalResult,
             isInputEmpty = isEmpty,
-            isInputValid = isValid
+            isInputValid = isValid,
+            limitAlert = alert
         )
     }.stateIn(
         scope = viewModelScope,
@@ -106,11 +151,38 @@ class ConverterViewModel @Inject constructor(
         foreignToCup.value = !foreignToCup.value
     }
 
+    fun adjustRateOffset(delta: Double) {
+        if (!delta.isFinite()) return
+        val current = parseSignedOffset(rateOffsetText.value.trim()) ?: 0.0
+        val next = current + delta
+        rateOffsetText.value = formatOffsetText(next)
+    }
+
+    fun setRateOffsetText(raw: String) {
+        val normalized = raw.trim().replace(',', '.')
+        if (normalized.length <= MAX_OFFSET_LENGTH) {
+            rateOffsetText.value = normalized
+        }
+    }
+
+    fun resetRateOffset() {
+        rateOffsetText.value = ""
+    }
+
     fun setInputText(raw: String) {
         val normalized = raw.trim().replace(',', '.')
-        if (normalized.length <= MAX_INPUT_LENGTH) {
-            inputText.value = normalized
+        if (normalized.length > MAX_INPUT_LENGTH) {
+            inputLimitHit.value = true
+            return
         }
+        val parsed = parseValidAmount(normalized)
+        if (parsed != null && parsed > MAX_INPUT_AMOUNT) {
+            inputLimitHit.value = true
+            inputText.value = normalized
+            return
+        }
+        inputLimitHit.value = false
+        inputText.value = normalized
     }
 
     fun appendDigit(digit: String) {
@@ -122,6 +194,7 @@ class ConverterViewModel @Inject constructor(
         val current = inputText.value
         if (parseValidAmount(current) == null && current.isNotEmpty() && !current.endsWith('.')) {
             // Si había un texto inválido previo, reinicia con el nuevo carácter válido.
+            inputLimitHit.value = false
             inputText.value = if (normalizedDigit == ".") "0." else normalizedDigit
             return
         }
@@ -130,37 +203,53 @@ class ConverterViewModel @Inject constructor(
             if (!current.contains('.')) {
                 val candidate = if (current.isEmpty()) "0." else "$current."
                 if (candidate.length <= MAX_INPUT_LENGTH) {
+                    inputLimitHit.value = false
                     inputText.value = candidate
+                } else {
+                    inputLimitHit.value = true
                 }
             }
             return
         }
 
         if (current == "0") {
+            inputLimitHit.value = false
             inputText.value = normalizedDigit
             return
         }
 
         val dotIdx = current.indexOf('.')
         if (dotIdx >= 0 && current.length - dotIdx > 2) return
-        if (current.length >= MAX_INPUT_LENGTH) return
-        inputText.value = current + normalizedDigit
+        val candidate = current + normalizedDigit
+        val parsedCandidate = parseValidAmount(candidate)
+        if (candidate.length > MAX_INPUT_LENGTH || (parsedCandidate != null && parsedCandidate > MAX_INPUT_AMOUNT)) {
+            inputLimitHit.value = true
+            return
+        }
+        inputLimitHit.value = false
+        inputText.value = candidate
     }
 
     fun backspace() {
+        inputLimitHit.value = false
         val current = inputText.value
         inputText.value = if (current.length <= 1) "" else current.dropLast(1)
     }
 
     fun clear() {
+        inputLimitHit.value = false
         inputText.value = ""
     }
 
     fun setQuickAmount(amount: String) {
         val normalized = amount.trim().replace(',', '.')
-        if (parseValidAmount(normalized) != null) {
-            inputText.value = normalized
+        val parsed = parseValidAmount(normalized) ?: return
+        if (parsed > MAX_INPUT_AMOUNT) {
+            inputLimitHit.value = true
+            return
         }
+        inputLimitHit.value = false
+        inputText.value = normalized
     }
 
     private fun parseValidAmount(raw: String): Double? {
@@ -170,8 +259,31 @@ class ConverterViewModel @Inject constructor(
         return value.takeIf { it.isFinite() && it >= 0.0 }
     }
 
+    private fun parseSignedOffset(raw: String): Double? {
+        if (raw.isEmpty() || raw == "+" || raw == "-") return 0.0
+        if (!VALID_SIGNED_OFFSET_REGEX.matches(raw)) return null
+        val value = raw.toDoubleOrNull() ?: return null
+        return value.takeIf { it.isFinite() }
+    }
+
+    private fun formatOffsetText(value: Double): String {
+        if (!value.isFinite() || abs(value) < 0.005) return ""
+        val sign = if (value > 0) "+" else "-"
+        val absVal = abs(value)
+        return if (abs(absVal - absVal.roundToLong()) < 0.005) {
+            "$sign${absVal.roundToLong()}"
+        } else {
+            val rounded = (absVal * 100.0).roundToLong() / 100.0
+            "$sign$rounded"
+        }
+    }
+
     companion object {
+        const val MAX_INPUT_AMOUNT = 999_999_999.99
+        const val MAX_RESULT_AMOUNT = 999_999_999_999.99
         private const val MAX_INPUT_LENGTH = 12
+        private const val MAX_OFFSET_LENGTH = 10
         private val VALID_DECIMAL_REGEX = Regex("""^\d+(\.\d*)?$""")
+        private val VALID_SIGNED_OFFSET_REGEX = Regex("""^[+-]?\d+(\.\d*)?$""")
     }
 }

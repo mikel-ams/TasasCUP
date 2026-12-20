@@ -8,6 +8,9 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal const val MOBILE_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 /**
  * Ejecuta una llamada de OkHttp respetando cancelación cooperativa de coroutines:
  * si la coroutine se cancela, cancela inmediatamente la llamada de red y propaga

@@ -7,23 +7,32 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
 import com.example.data.local.db.TasasDatabase
-import com.example.data.remote.parser.ElToqueWebParser
 import com.example.data.repository.RatesRepository
 import com.example.data.repository.WidgetUpdater
 import com.example.domain.model.DataSourceType
+import com.example.domain.model.FetchOutcome
+import com.example.ui.viewmodel.HomeViewModel
 import com.example.util.Formatters
+import com.example.util.HavanaTime
 import com.example.widget.WidgetLayoutBucket
 import com.example.widget.WidgetRefreshCoordinator
 import com.example.widget.WidgetUiData
 import com.example.widget.buildOrderedRates
+import com.example.widget.computeWidgetTypeScale
+import com.example.widget.formatWidgetCupValue
 import com.example.widget.selectWidgetLayoutBucket
 import com.example.widget.selectWidgetTimestamp
 import com.example.widget.selectWidgetVisibleSecondaryRows
 import com.example.widget.shouldShowWidgetTrend
 import com.example.worker.SyncRatesWorker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,11 +69,12 @@ class SyncRatesWorkerAndWidgetTest {
     @Test
     fun `worker retries before max attempts and returns failure once exhausted`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "worker_retry")
-        val failingSource = FakeRatesDataSource(DataSourceType.WEB) {
-            throw IOException("Network unreachable")
-        }
-        val failingTg = FakeRatesDataSource(DataSourceType.TELEGRAM) {
-            throw IOException("Telegram unreachable")
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val failingApi = FakeTasasCupApiDataSource(
+            ratesHandler = { _, _, _ -> throw IOException("Network unreachable") }
+        )
+        val failingFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+            throw IOException("Fallback unreachable")
         }
         var widgetUpdates = 0
         val updater = object : WidgetUpdater {
@@ -75,9 +85,9 @@ class SyncRatesWorkerAndWidgetTest {
         val repo = RatesRepository(
             dao = database.tasasDao(),
             preferencesStore = harness.preferencesStore,
-            webDataSource = failingSource,
-            telegramDataSource = failingTg,
-            apiDataSource = failingTg,
+            apiDataSource = failingApi,
+            cubaDivisasFallback = failingFallback,
+            bccDataSource = null,
             widgetUpdater = updater
         )
 
@@ -119,7 +129,6 @@ class SyncRatesWorkerAndWidgetTest {
         val loadingHistory = mutableListOf<Boolean>()
         var updateCalls = 0
 
-        // 1) Éxito
         WidgetRefreshCoordinator.runRefresh(
             setWidgetLoading = { loadingHistory += it },
             updateWidgets = { updateCalls++ },
@@ -128,7 +137,6 @@ class SyncRatesWorkerAndWidgetTest {
         assertEquals(listOf(true, false), loadingHistory)
         assertEquals(2, updateCalls)
 
-        // 2) Error en sincronización + error en updateWidgets
         loadingHistory.clear()
         var threwSyncError = false
         try {
@@ -143,7 +151,6 @@ class SyncRatesWorkerAndWidgetTest {
         assertTrue(threwSyncError)
         assertEquals(listOf(true, false), loadingHistory)
 
-        // 3) Cancelación durante sincronización
         loadingHistory.clear()
         var threwCancel = false
         try {
@@ -160,32 +167,67 @@ class SyncRatesWorkerAndWidgetTest {
     }
 
     @Test
-    fun `widget layout buckets and timestamp tiers adapt across 3x1 to 4x3 max sizes`() {
+    fun `widget layout buckets timestamp tiers and dynamic typography adapt across 2x1 to 4x3 sizes`() {
+        assertEquals(WidgetLayoutBucket.SIZE_2X1, selectWidgetLayoutBucket(DpSize(142.dp, 62.dp)))
         assertEquals(WidgetLayoutBucket.SIZE_3X1, selectWidgetLayoutBucket(DpSize(220.dp, 64.dp)))
         assertEquals(WidgetLayoutBucket.SIZE_4X1, selectWidgetLayoutBucket(DpSize(316.dp, 64.dp)))
-        assertEquals(WidgetLayoutBucket.SIZE_3X2, selectWidgetLayoutBucket(DpSize(220.dp, 144.dp)))
-        // Vista angosta y alta nunca activa 4x3 ni gráfico de tendencia
-        assertEquals(WidgetLayoutBucket.SIZE_3X2, selectWidgetLayoutBucket(DpSize(240.dp, 220.dp)))
+        assertEquals(WidgetLayoutBucket.SIZE_2X2, selectWidgetLayoutBucket(DpSize(150.dp, 146.dp)))
+        assertEquals(WidgetLayoutBucket.SIZE_3X2, selectWidgetLayoutBucket(DpSize(236.dp, 146.dp)))
+        assertEquals(WidgetLayoutBucket.SIZE_TALL_2X3, selectWidgetLayoutBucket(DpSize(164.dp, 228.dp)))
+        assertEquals(WidgetLayoutBucket.SIZE_TALL_2X3, selectWidgetLayoutBucket(DpSize(240.dp, 220.dp)))
         assertEquals(WidgetLayoutBucket.SIZE_4X2, selectWidgetLayoutBucket(DpSize(316.dp, 148.dp)))
         assertEquals(WidgetLayoutBucket.SIZE_4X3, selectWidgetLayoutBucket(DpSize(316.dp, 232.dp)))
 
-        // La tendencia solo se muestra en 4x3
+        assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_2X1))
         assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_3X1))
         assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_4X1))
+        assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_2X2))
         assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_3X2))
+        assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_TALL_2X3))
         assertFalse(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_4X2))
         assertTrue(shouldShowWidgetTrend(WidgetLayoutBucket.SIZE_4X3))
 
+        assertEquals(0, selectWidgetVisibleSecondaryRows(DpSize(142.dp, 62.dp)))
         assertEquals(1, selectWidgetVisibleSecondaryRows(DpSize(220.dp, 64.dp)))
         assertEquals(2, selectWidgetVisibleSecondaryRows(DpSize(316.dp, 64.dp)))
-        assertEquals(2, selectWidgetVisibleSecondaryRows(DpSize(220.dp, 144.dp)))
-        assertEquals(4, selectWidgetVisibleSecondaryRows(DpSize(220.dp, 170.dp)))
+        assertEquals(1, selectWidgetVisibleSecondaryRows(DpSize(150.dp, 146.dp)))
+        assertEquals(3, selectWidgetVisibleSecondaryRows(DpSize(236.dp, 146.dp)))
+        assertEquals(3, selectWidgetVisibleSecondaryRows(DpSize(164.dp, 228.dp)))
         assertEquals(3, selectWidgetVisibleSecondaryRows(DpSize(316.dp, 148.dp)))
-        assertEquals(4, selectWidgetVisibleSecondaryRows(DpSize(316.dp, 170.dp)))
         assertEquals(3, selectWidgetVisibleSecondaryRows(DpSize(316.dp, 232.dp)))
-        assertEquals(4, selectWidgetVisibleSecondaryRows(DpSize(316.dp, 260.dp)))
 
-        val havanaTime = ZonedDateTime.of(2026, 12, 14, 7, 48, 0, 0, ElToqueWebParser.HAVANA)
+        val scaleCompact = computeWidgetTypeScale(
+            size = DpSize(130.dp, 58.dp),
+            bucket = WidgetLayoutBucket.SIZE_2X1,
+            fontScale = 1.0f,
+            smallestScreenWidthDp = 360
+        )
+        val scale2x2 = computeWidgetTypeScale(
+            size = DpSize(150.dp, 146.dp),
+            bucket = WidgetLayoutBucket.SIZE_2X2,
+            fontScale = 1.0f,
+            smallestScreenWidthDp = 360
+        )
+        val scaleLarge = computeWidgetTypeScale(
+            size = DpSize(330.dp, 160.dp),
+            bucket = WidgetLayoutBucket.SIZE_4X2,
+            fontScale = 1.0f,
+            smallestScreenWidthDp = 411
+        )
+        val scaleHighFont = computeWidgetTypeScale(
+            size = DpSize(330.dp, 160.dp),
+            bucket = WidgetLayoutBucket.SIZE_4X2,
+            fontScale = 1.35f,
+            smallestScreenWidthDp = 411
+        )
+        assertTrue(scale2x2.heroValueSp.value >= scaleCompact.heroValueSp.value)
+        assertTrue(scaleLarge.heroValueSp.value > scaleCompact.heroValueSp.value)
+        assertTrue(scaleHighFont.heroValueSp.value < scaleLarge.heroValueSp.value)
+        assertEquals("365", formatWidgetCupValue(365.0, compactDigits = true))
+        assertEquals("365.50", formatWidgetCupValue(365.5, compactDigits = false))
+
+        val refInstant = ZonedDateTime.of(2026, 12, 14, 7, 48, 0, 0, java.time.ZoneOffset.ofHours(-4)).toInstant()
+        val havanaTime = refInstant.atZone(HavanaTime.displayZoneFor(refInstant))
         val utcInstant = havanaTime.withZoneSameInstant(ZoneOffset.UTC)
         val micro = Formatters.formatMicroDateTime(utcInstant)
         val short = Formatters.formatShort24hDateTime(utcInstant)
@@ -203,19 +245,19 @@ class SyncRatesWorkerAndWidgetTest {
 
     @Test
     fun `buildOrderedRates always puts primary currency first without duplicates`() {
-        val now = ZonedDateTime.of(2026, 12, 14, 7, 48, 0, 0, ElToqueWebParser.HAVANA)
+        val now = ZonedDateTime.of(2026, 12, 14, 7, 48, 0, 0, HavanaTime.ZONE_ID)
         val rates = listOf(
-            com.example.domain.model.RateEntry("USD", "Dólar", 970.0, 2.0, now, "web"),
-            com.example.domain.model.RateEntry("USD", "Dólar", 970.0, 2.0, now, "web"),
-            com.example.domain.model.RateEntry("MLC", "MLC", 640.0, -1.0, now, "web"),
-            com.example.domain.model.RateEntry("EUR", "Euro", 1015.0, 3.0, now, "web"),
-            com.example.domain.model.RateEntry("CLA", "Clásica", 960.0, 0.5, now, "web")
+            com.example.domain.model.RateEntry("USD", "Dólar", 970.0, 2.0, now, "api"),
+            com.example.domain.model.RateEntry("USD", "Dólar", 970.0, 2.0, now, "api"),
+            com.example.domain.model.RateEntry("MLC", "MLC", 640.0, -1.0, now, "api"),
+            com.example.domain.model.RateEntry("EUR", "Euro", 1015.0, 3.0, now, "api"),
+            com.example.domain.model.RateEntry("CLA", "Clásica", 960.0, 0.5, now, "api")
         )
         val eurFirst = buildOrderedRates(
             WidgetUiData(
                 primaryCode = "EUR",
                 rates = rates,
-                source = DataSourceType.WEB,
+                source = DataSourceType.API,
                 microTimestampText = "14/12 07:48",
                 shortTimestampText = "14 dic 07:48",
                 fullTimestampText = "14 dic, 07:48",
@@ -231,7 +273,7 @@ class SyncRatesWorkerAndWidgetTest {
             WidgetUiData(
                 primaryCode = "CLA",
                 rates = rates,
-                source = DataSourceType.WEB,
+                source = DataSourceType.API,
                 microTimestampText = "14/12 07:48",
                 shortTimestampText = "14 dic 07:48",
                 fullTimestampText = "14 dic, 07:48",
@@ -241,5 +283,71 @@ class SyncRatesWorkerAndWidgetTest {
         )
         assertEquals("CLA", claFirst.first().code)
         assertEquals("USD", claFirst[1].code)
+    }
+
+    @Test
+    fun `2x2 widget scale adapts compact height so primary card fits without clipping`() {
+        val short2x2 = computeWidgetTypeScale(
+            size = DpSize(150.dp, 114.dp),
+            bucket = WidgetLayoutBucket.SIZE_2X2,
+            fontScale = 1.0f,
+            smallestScreenWidthDp = 360
+        )
+        val regular2x2 = computeWidgetTypeScale(
+            size = DpSize(150.dp, 146.dp),
+            bucket = WidgetLayoutBucket.SIZE_2X2,
+            fontScale = 1.0f,
+            smallestScreenWidthDp = 360
+        )
+        assertTrue(short2x2.cardPadV <= 2.dp)
+        assertTrue(short2x2.outerPad <= 6.dp)
+        assertTrue(short2x2.heroValueSp.value < regular2x2.heroValueSp.value)
+        assertTrue(short2x2.heroValueSp.value >= 13f)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `HomeViewModel setPrimaryCurrency normalizes code keeps secondary distinct and updates widgets`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            val harness = createTestPrefsHarness(context, backgroundScope, "home_currency_sync")
+            harness.preferencesStore.setSecondaryAlertCurrency("EUR")
+            val widgetUpdated = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var widgetUpdateCalls = 0
+            val updater = object : WidgetUpdater {
+                override suspend fun updateAllWidgets() {
+                    widgetUpdateCalls++
+                    widgetUpdated.complete(Unit)
+                }
+            }
+            val repo = RatesRepository(
+                dao = database.tasasDao(),
+                preferencesStore = harness.preferencesStore,
+                apiDataSource = FakeTasasCupApiDataSource(
+                    ratesHandler = { _, _, _ -> throw IOException("unused") }
+                ),
+                cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
+                bccDataSource = null,
+                widgetUpdater = updater
+            )
+            val vm = HomeViewModel(
+                repository = repo,
+                preferencesStore = harness.preferencesStore,
+                widgetUpdater = updater
+            )
+
+            val callsBeforeChange = widgetUpdateCalls
+            vm.setPrimaryCurrency("eur")
+            kotlinx.coroutines.withTimeout(3_000L) {
+                widgetUpdated.await()
+            }
+
+            val updatedPrefs = harness.preferencesStore.getPreferencesOnce()
+            assertEquals("EUR", updatedPrefs.primaryCurrency)
+            assertTrue(updatedPrefs.secondaryAlertCurrency != "EUR")
+            assertTrue(widgetUpdateCalls > callsBeforeChange)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

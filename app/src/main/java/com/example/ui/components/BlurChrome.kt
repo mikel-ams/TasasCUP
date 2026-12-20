@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,8 +40,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
-import dev.chrisbanes.haze.materials.HazeMaterials
+import com.example.ui.theme.TitleBarTextStyle
 
 /**
  * Encabezado superior fijo con desenfoque progresivo Haze (de 100% arriba a 0% abajo)
@@ -57,7 +57,8 @@ fun TopFixedBlurredHeader(
     maxContentWidth: Dp = 960.dp,
     centerTitle: Boolean = false,
     testTag: String = "fixed_screen_header",
-    leadingContent: (@Composable () -> Unit)? = null
+    leadingContent: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -95,7 +96,7 @@ fun TopFixedBlurredHeader(
                 }
                 .background(
                     Brush.verticalGradient(
-                        0.0f to backgroundColor.copy(alpha = 0.82f),
+                        0.0f to backgroundColor.copy(alpha = 0.70f),
                         0.45f to backgroundColor.copy(alpha = 0.60f),
                         0.78f to backgroundColor.copy(alpha = 0.22f),
                         1.0f to backgroundColor.copy(alpha = 0.0f)
@@ -109,7 +110,7 @@ fun TopFixedBlurredHeader(
                 .fillMaxWidth()
                 .widthIn(max = maxContentWidth)
                 .statusBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 18.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
             horizontalArrangement = if (centerTitle) Arrangement.Center else Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -122,7 +123,7 @@ fun TopFixedBlurredHeader(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = TitleBarTextStyle,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = if (centerTitle) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
                     maxLines = 1,
@@ -138,6 +139,9 @@ fun TopFixedBlurredHeader(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            if (trailingContent != null && !centerTitle) {
+                trailingContent()
             }
         }
     }
@@ -177,8 +181,8 @@ fun BottomProgressiveBlurOverlay(
                 Brush.verticalGradient(
                     0.0f to backgroundColor.copy(alpha = 0.0f),
                     0.35f to backgroundColor.copy(alpha = 0.24f),
-                    0.75f to backgroundColor.copy(alpha = 0.68f),
-                    1.0f to backgroundColor.copy(alpha = 0.86f)
+                    0.75f to backgroundColor.copy(alpha = 0.38f),
+                    1.0f to backgroundColor.copy(alpha = 0.60f)
                 )
             )
             .testTag("bottom_progressive_blur_overlay")
@@ -189,7 +193,6 @@ fun BottomProgressiveBlurOverlay(
  * Superficie translúcida tipo cristal esmerilado con Haze para la barra de navegación flotante,
  * manteniendo totalmente nítidos los iconos y la etiqueta activa.
  */
-@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 fun BackdropBlurGlassSurface(
     hazeState: HazeState,
@@ -201,8 +204,14 @@ fun BackdropBlurGlassSurface(
     content: @Composable BoxScope.() -> Unit
 ) {
     val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest
-    val isDarkSurface = androidx.compose.foundation.isSystemInDarkTheme()
-    val navStyle = HazeMaterials.ultraThin(containerColor = tintColor)
+    val isDarkSurface = tintColor.luminance() < 0.4f
+    val navStyle = HazeStyle(
+        backgroundColor = tintColor,
+        blurRadius = 18.dp,
+        noiseFactor = 0f,
+        tint = HazeTint(tintColor.copy(alpha = 0.60f)),
+        fallbackTint = HazeTint(tintColor.copy(alpha = 0.97f))
+    )
 
     Box(
         modifier = modifier
@@ -212,7 +221,7 @@ fun BackdropBlurGlassSurface(
             .background(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        highlightColor.copy(alpha = 0.24f),
+                        highlightColor.copy(alpha = 0.10f),
                         Color.Transparent
                     )
                 ),
@@ -223,7 +232,7 @@ fun BackdropBlurGlassSurface(
                 shape = shape,
                 fadeDistance = 28.dp,
                 strokeWidthPx = 1.5f,
-                highlightColor = Color.White.copy(alpha = if (isDarkSurface) 0.50f else 0.90f)
+                highlightColor = Color.White.copy(alpha = if (isDarkSurface) 0.16f else 0.38f)
             )
     ) {
         content()
@@ -233,5 +242,5 @@ fun BackdropBlurGlassSurface(
 @Composable
 fun defaultFixedHeaderHeightDp(): Dp {
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    return statusTop + 84.dp
+    return statusTop + 68.dp
 }

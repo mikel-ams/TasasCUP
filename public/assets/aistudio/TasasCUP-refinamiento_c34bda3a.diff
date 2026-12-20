@@ -1,0 +1,267 @@
+--- a/app/src/main/java/com/example/ui/TasasCupApp.kt
++++ b/app/src/main/java/com/example/ui/TasasCupApp.kt
+@@ -505,6 +505,7 @@
+                     } else {
+                         MaterialTheme.colorScheme.onSurfaceVariant
+                     },
++                    animationSpec = if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow),
+                     label = "floatingNavContentColor"
+                 )
+ 
+@@ -529,7 +530,7 @@
+                             shape = navPillShape,
+                             fadeDistance = 18.dp,
+                             strokeWidthPx = 1.5f,
+-                            highlightColor = Color.White.copy(alpha = if (isSelected) 0.78f else 0f)
++                            highlightColor = Color.White.copy(alpha = if (isSelected) 0.30f else 0f)
+                         )
+                         .semantics { selected = isSelected }
+                         .clickable(
+@@ -607,7 +608,7 @@
+     val reduceMotion = LocalReduceMotion.current
+ 
+     val pressScale by animateFloatAsState(
+-        targetValue = if (pressed && !reduceMotion) 0.84f else 1f,
++        targetValue = if (pressed && !reduceMotion) 0.90f else 1f,
+         animationSpec = if (reduceMotion) snap() else spring(
+             dampingRatio = Spring.DampingRatioMediumBouncy,
+             stiffness = Spring.StiffnessHigh
+@@ -619,8 +620,8 @@
+     val hopOffset = remember { Animatable(0f) }
+     val spinRotation = remember { Animatable(0f) }
+ 
+-    LaunchedEffect(tapTrigger, selected) {
+-        if (reduceMotion) {
++    LaunchedEffect(tapTrigger, selected, reduceMotion) {
++        if (reduceMotion || !selected) {
+             bounceScale.snapTo(1f)
+             hopOffset.snapTo(0f)
+             spinRotation.snapTo(0f)
+@@ -629,9 +630,9 @@
+         if (tapTrigger > 0 || selected) {
+             launch {
+                 try {
+-                    bounceScale.snapTo(if (tapTrigger > 0) 0.88f else 0.94f)
++                    bounceScale.snapTo(if (tapTrigger > 0) 0.92f else 0.96f)
+                     bounceScale.animateTo(
+-                        targetValue = 1.16f,
++                        targetValue = 1.10f,
+                         animationSpec = spring(
+                             dampingRatio = Spring.DampingRatioLowBouncy,
+                             stiffness = Spring.StiffnessMedium
+--- a/app/src/main/java/com/example/ui/components/BlurChrome.kt
++++ b/app/src/main/java/com/example/ui/components/BlurChrome.kt
+@@ -1,6 +1,7 @@
+ package com.example.ui.components
+ 
+ import androidx.compose.foundation.BorderStroke
++import androidx.compose.ui.graphics.luminance
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.border
+ import androidx.compose.foundation.layout.Arrangement
+@@ -39,8 +40,6 @@
+ import dev.chrisbanes.haze.HazeStyle
+ import dev.chrisbanes.haze.HazeTint
+ import dev.chrisbanes.haze.hazeEffect
+-import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
+-import dev.chrisbanes.haze.materials.HazeMaterials
+ 
+ /**
+  * Encabezado superior fijo con desenfoque progresivo Haze (de 100% arriba a 0% abajo)
+@@ -95,7 +94,7 @@
+                 }
+                 .background(
+                     Brush.verticalGradient(
+-                        0.0f to backgroundColor.copy(alpha = 0.82f),
++                        0.0f to backgroundColor.copy(alpha = 0.70f),
+                         0.45f to backgroundColor.copy(alpha = 0.60f),
+                         0.78f to backgroundColor.copy(alpha = 0.22f),
+                         1.0f to backgroundColor.copy(alpha = 0.0f)
+@@ -177,8 +176,8 @@
+                 Brush.verticalGradient(
+                     0.0f to backgroundColor.copy(alpha = 0.0f),
+                     0.35f to backgroundColor.copy(alpha = 0.24f),
+-                    0.75f to backgroundColor.copy(alpha = 0.68f),
+-                    1.0f to backgroundColor.copy(alpha = 0.86f)
++                    0.75f to backgroundColor.copy(alpha = 0.38f),
++                    1.0f to backgroundColor.copy(alpha = 0.60f)
+                 )
+             )
+             .testTag("bottom_progressive_blur_overlay")
+@@ -189,7 +188,6 @@
+  * Superficie translúcida tipo cristal esmerilado con Haze para la barra de navegación flotante,
+  * manteniendo totalmente nítidos los iconos y la etiqueta activa.
+  */
+-@OptIn(ExperimentalHazeMaterialsApi::class)
+ @Composable
+ fun BackdropBlurGlassSurface(
+     hazeState: HazeState,
+@@ -201,8 +199,14 @@
+     content: @Composable BoxScope.() -> Unit
+ ) {
+     val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest
+-    val isDarkSurface = androidx.compose.foundation.isSystemInDarkTheme()
+-    val navStyle = HazeMaterials.ultraThin(containerColor = tintColor)
++    val isDarkSurface = tintColor.luminance() < 0.4f
++    val navStyle = HazeStyle(
++        backgroundColor = tintColor,
++        blurRadius = 18.dp,
++        noiseFactor = 0f,
++        tint = HazeTint(tintColor.copy(alpha = 0.60f)),
++        fallbackTint = HazeTint(tintColor.copy(alpha = 0.97f))
++    )
+ 
+     Box(
+         modifier = modifier
+@@ -212,7 +216,7 @@
+             .background(
+                 brush = Brush.verticalGradient(
+                     colors = listOf(
+-                        highlightColor.copy(alpha = 0.24f),
++                        highlightColor.copy(alpha = 0.10f),
+                         Color.Transparent
+                     )
+                 ),
+@@ -223,7 +227,7 @@
+                 shape = shape,
+                 fadeDistance = 28.dp,
+                 strokeWidthPx = 1.5f,
+-                highlightColor = Color.White.copy(alpha = if (isDarkSurface) 0.50f else 0.90f)
++                highlightColor = Color.White.copy(alpha = if (isDarkSurface) 0.16f else 0.38f)
+             )
+     ) {
+         content()
+--- a/app/src/main/java/com/example/ui/screens/HomeScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/HomeScreen.kt
+@@ -104,7 +104,6 @@
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+-import androidx.compose.ui.draw.blur
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.draw.clipToBounds
+ import androidx.compose.ui.graphics.Brush
+@@ -406,7 +405,6 @@
+                                     .align(Alignment.TopCenter)
+                             ) {
+                                 item(key = "home_header_section", span = { GridItemSpan(columns) }) {
+-                                    val headerBlurDp = ((1f - scrollProgress.headerAlpha) * 8f).dp
+                                     Box(
+                                         modifier = Modifier
+                                             .onSizeChanged { size ->
+@@ -417,9 +415,6 @@
+                                             .graphicsLayer {
+                                                 alpha = scrollProgress.headerAlpha
+                                             }
+-                                            .then(
+-                                                if (headerBlurDp > 0.25.dp) Modifier.blur(headerBlurDp) else Modifier
+-                                            )
+                                     ) {
+                                         HomeHeaderSection(
+                                             uiState = uiState,
+@@ -987,6 +982,7 @@
+     val rowGap = lerp(10.dp, 2.dp, collapseFraction)
+     val avatarSize = lerp(52.dp, 32.dp, collapseFraction)
+     val badgeVisibility = (1f - collapseFraction * 1.75f).coerceIn(0f, 1f)
++    val reduceSourceMotion = LocalReduceMotion.current
+     val sourceVisibility = (1f - collapseFraction * 1.45f).coerceIn(0f, 1f)
+ 
+     val sharedBoundsTransform = remember {
+@@ -1048,7 +1044,6 @@
+                             )
+                             Column(verticalArrangement = Arrangement.spacedBy(lerp(2.dp, 0.dp, collapseFraction))) {
+                                 if (badgeVisibility > 0.01f) {
+-                                    val badgeBlurDp = ((1f - badgeVisibility) * 8f).dp
+                                     Box(
+                                         modifier = Modifier
+                                             .clipToBounds()
+@@ -1060,9 +1055,6 @@
+                                                 }
+                                             }
+                                             .graphicsLayer { alpha = badgeVisibility }
+-                                            .then(
+-                                                if (badgeBlurDp > 0.25.dp) Modifier.blur(badgeBlurDp) else Modifier
+-                                            )
+                                     ) {
+                                         Surface(
+                                             shape = RoundedCornerShape(50),
+@@ -1118,8 +1110,8 @@
+ 
+                         val targetFontSizeSp = lerp(58f, 43.5f, collapseFraction)
+                         val targetLineHeightSp = lerp(62f, 46.5f, collapseFraction)
+-                        val targetWeight = FontWeight(lerp(650, 950, collapseFraction).coerceIn(100, 1000))
+-                        val targetScaleX = lerp(1.12f, 0.90f, collapseFraction)
++                        val targetWeight = FontWeight(lerp(650, 850, collapseFraction).coerceIn(100, 1000))
++                        val targetScaleX = 1f
+                         val targetLetterSpacing = lerp(-0.2f, -0.5f, collapseFraction).sp
+                         val unitFontSizeSp = lerp(21f, 15.75f, collapseFraction)
+ 
+@@ -1202,7 +1194,6 @@
+                             }
+                         }
+ 
+-                        val sourceBlurDp = ((1f - sourceVisibility) * 10f).dp
+                         Box(
+                             modifier = Modifier
+                                 .fillMaxWidth()
+@@ -1214,10 +1205,9 @@
+                                         placeable.placeRelative(0, 0)
+                                     }
+                                 }
+-                                .graphicsLayer { alpha = sourceVisibility }
+-                                .then(
+-                                    if (sourceBlurDp > 0.25.dp) Modifier.blur(sourceBlurDp) else Modifier
+-                                )
++                                .graphicsLayer { alpha = sourceVisibility
++                                    translationY = if (reduceSourceMotion) 0f else (1f - sourceVisibility) * 4.dp.toPx()
++                                }
+                         ) {
+                             Column {
+                                 Spacer(Modifier.height(10.dp))
+--- a/app/src/main/java/com/example/ui/theme/Type.kt
++++ b/app/src/main/java/com/example/ui/theme/Type.kt
+@@ -3,27 +3,32 @@
+ import androidx.compose.material3.Typography
+ import androidx.compose.ui.text.TextStyle
+ import androidx.compose.ui.text.font.Font
++import androidx.compose.ui.text.font.FontVariation
+ import androidx.compose.ui.text.font.FontFamily
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.style.TextGeometricTransform
+ import androidx.compose.ui.unit.sp
+ import com.example.R
+ 
+-/**
+- * Tipografías genuinamente redondeadas (Fredoka para titulares/cifras principales y Nunito
+- * para cuerpo y etiquetas) sin mapeos fijos de pesos para permitir síntesis limpia de negritas
+- * en todo rango de grosor (especialmente en la cifra hero al contraerse).
+- */
+-val RoundedDisplayFontFamily = FontFamily(
+-    Font(resId = R.font.fredoka, weight = FontWeight.Normal)
++@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
++private val GoogleSansFlex = FontFamily(
++    *listOf(400, 500, 600, 650, 700, 750, 800, 850, 900).map { weight ->
++        Font(
++            resId = R.font.google_sans_flex_variable,
++            weight = FontWeight(weight),
++            variationSettings = FontVariation.Settings(
++                FontVariation.weight(weight),
++                FontVariation.Setting("ROND", 75f)
++            )
++        )
++    }.toTypedArray()
+ )
+ 
+-val RoundedBodyFontFamily = FontFamily(
+-    Font(resId = R.font.nunito, weight = FontWeight.Normal)
+-)
++val RoundedDisplayFontFamily = GoogleSansFlex
++val RoundedBodyFontFamily = GoogleSansFlex
+ 
+-private val StretchedTitleTransform = TextGeometricTransform(scaleX = 1.05f)
+-private val StretchedHeroNumberTransform = TextGeometricTransform(scaleX = 1.12f)
++private val StretchedTitleTransform = TextGeometricTransform(scaleX = 1f)
++private val StretchedHeroNumberTransform = TextGeometricTransform(scaleX = 1f)
+ 
+ val TabularNumericStyle = TextStyle(
+     fontFamily = RoundedBodyFontFamily,

@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -12,11 +13,11 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,8 +66,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -77,13 +81,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.RateHistoryPoint
 import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.theme.LocalTrendColors
 import com.example.ui.theme.TabularNumericStyle
 import com.example.util.Formatters
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -96,13 +108,41 @@ data class ChartSeriesSpec(
 
 @Composable
 fun chartColorForCurrency(code: String): Color {
-    val isDark = isSystemInDarkTheme()
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     return when (code.uppercase()) {
         "USD" -> MaterialTheme.colorScheme.primary
-        "EUR" -> if (isDark) Color(0xFF5DE0AC) else Color(0xFF14855B)
-        "MLC" -> if (isDark) Color(0xFFF2C14E) else Color(0xFFB37D00)
-        "CLA" -> if (isDark) Color(0xFF83B8FF) else Color(0xFF2860A8)
-        else -> MaterialTheme.colorScheme.tertiary
+        "EUR" -> if (isDark) Color(0xFF5DE0AC) else Color(0xFF0E7D54)
+        "MLC" -> if (isDark) Color(0xFFF2C14E) else Color(0xFFB37400)
+        "CLA" -> if (isDark) Color(0xFF83B8FF) else Color(0xFF1E5CB3)
+        "CAD" -> if (isDark) Color(0xFFFF8F7A) else Color(0xFFC23F2B)
+        "ZELLE" -> if (isDark) Color(0xFFC8A6FF) else Color(0xFF6B3FA0)
+        "MXN" -> if (isDark) Color(0xFF7BE07B) else Color(0xFF287D28)
+        "GBP" -> if (isDark) Color(0xFFFF9EC7) else Color(0xFFAD2E68)
+        "CHF" -> if (isDark) Color(0xFFFFB26B) else Color(0xFFB85400)
+        "BRL" -> if (isDark) Color(0xFF9DE364) else Color(0xFF3E7D12)
+        "RUB" -> if (isDark) Color(0xFFA0C4FF) else Color(0xFF345995)
+        "INR" -> if (isDark) Color(0xFFFFCB77) else Color(0xFF9E6100)
+        else -> {
+            val palette = if (isDark) {
+                listOf(
+                    Color(0xFF7CE8FF),
+                    Color(0xFFFFA5D8),
+                    Color(0xFFB6F074),
+                    Color(0xFFFFC58A),
+                    Color(0xFFAAB8FF)
+                )
+            } else {
+                listOf(
+                    Color(0xFF00778F),
+                    Color(0xFFA63471),
+                    Color(0xFF3F7A18),
+                    Color(0xFFB25600),
+                    Color(0xFF3C4EA8)
+                )
+            }
+            val idx = abs(code.uppercase().hashCode()) % palette.size
+            palette[idx]
+        }
     }
 }
 
@@ -236,77 +276,103 @@ fun RechartsStyleHistoryChart(
                 }
             }
 
-            // Leyenda interactiva estilo Recharts (clic para activar/ocultar USD, EUR, MLC)
+            // Leyenda compacta estilo etiquetas/chips contenidos (clic para activar/ocultar series)
             if (showLegend && onToggleSeries != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     seriesList.forEach { spec ->
                         val latestCup = spec.points.lastOrNull()?.cup
+                        val hasPoints = spec.points.isNotEmpty()
                         val toggleCd = stringResource(R.string.history_legend_toggle_cd, spec.code)
                         val legendShape = RoundedCornerShape(50)
-                        Surface(
-                            shape = legendShape,
-                            color = if (spec.visible) {
-                                spec.color.copy(alpha = 0.15f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (spec.visible) {
-                                    spec.color.copy(alpha = 0.65f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                                }
-                            ),
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .clip(legendShape)
-                                .glassTopHighlight(shape = legendShape, fadeDistance = 16.dp)
                                 .semantics { contentDescription = toggleCd }
-                                .clickable {
+                                .clickable(enabled = hasPoints) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onToggleSeries(spec.code)
                                 }
                                 .testTag("history_legend_${spec.code}")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (spec.visible) spec.color
-                                            else MaterialTheme.colorScheme.outlineVariant
-                                        )
-                                )
-                                Text(
-                                    text = Formatters.currencyBadgeLabel(spec.code),
-                                    style = MaterialTheme.typography.labelLarge,
+                            Surface(
+                                shape = legendShape,
+                                color = if (spec.visible) {
+                                    spec.color.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
                                     color = if (spec.visible) {
-                                        MaterialTheme.colorScheme.onSurface
+                                        spec.color.copy(alpha = 0.58f)
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
                                     }
-                                )
-                                if (latestCup != null) {
-                                    Text(
-                                        text = Formatters.formatCup(latestCup),
-                                        style = MaterialTheme.typography.labelMedium.merge(TabularNumericStyle),
-                                        color = if (spec.visible) {
-                                            spec.color
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                        }
+                                ),
+                                modifier = Modifier
+                                    .clip(legendShape)
+                                    .glassTopHighlight(shape = legendShape, fadeDistance = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.5.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (spec.visible) spec.color
+                                                else MaterialTheme.colorScheme.outlineVariant
+                                            )
                                     )
+                                    CurrencySymbolIcon(
+                                        code = spec.code,
+                                        tint = if (spec.visible) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                        },
+                                        boxSize = 11.5.dp
+                                    )
+                                    Text(
+                                        text = Formatters.currencyShortCode(spec.code),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = if (spec.visible) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                        },
+                                        maxLines = 1
+                                    )
+                                    if (latestCup != null) {
+                                        Text(
+                                            text = Formatters.formatCup(latestCup),
+                                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle).copy(
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = if (spec.visible) {
+                                                spec.color
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -361,12 +427,17 @@ fun RechartsStyleHistoryChart(
                         }
                     }
 
+                    val chartHazeState = rememberHazeState()
+                    var touchAnchorY by remember(timeline, activeSeries) {
+                        mutableStateOf<Float?>(null)
+                    }
+
                     fun yForCup(cup: Double): Float {
                         val normY = ((cup - yMin) / ySpan).toFloat().coerceIn(0f, 1f)
                         return padTop + (1f - normY) * drawH
                     }
 
-                    fun updateNearestIndex(touchX: Float) {
+                    fun updateNearestIndex(touchX: Float, touchY: Float? = null) {
                         if (xCoords.isEmpty()) return
                         var bestIdx = 0
                         var bestDist = Float.MAX_VALUE
@@ -377,6 +448,9 @@ fun RechartsStyleHistoryChart(
                                 bestIdx = idx
                             }
                         }
+                        if (touchY != null) {
+                            touchAnchorY = touchY
+                        }
                         if (bestIdx != selectedIndex) {
                             selectedIndex = bestIdx
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -386,17 +460,18 @@ fun RechartsStyleHistoryChart(
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
+                            .hazeSource(state = chartHazeState)
                             .pointerInput(xCoords) {
                                 detectTapGestures(
-                                    onTap = { offset -> updateNearestIndex(offset.x) }
+                                    onTap = { offset -> updateNearestIndex(offset.x, offset.y) }
                                 )
                             }
                             .pointerInput(xCoords) {
                                 detectDragGestures(
-                                    onDragStart = { offset -> updateNearestIndex(offset.x) },
+                                    onDragStart = { offset -> updateNearestIndex(offset.x, offset.y) },
                                     onDrag = { change, _ ->
                                         change.consume()
-                                        updateNearestIndex(change.position.x)
+                                        updateNearestIndex(change.position.x, change.position.y)
                                     }
                                 )
                             }
@@ -562,36 +637,112 @@ fun RechartsStyleHistoryChart(
                         }
                     }
 
-                    // Tooltip flotante estilo Recharts sobre el punto seleccionado
+                    // Tooltip flotante compacto con desenfoque Haze de fondo (10.dp),
+                    // opacidad reducida y seguimiento animado al punto marcado por el usuario
                     val activeX = xCoords.getOrNull(safeSelectedIndex)
                     val activeTimestamp = timeline.getOrNull(safeSelectedIndex)
+                    var tooltipSize by remember { mutableStateOf(IntSize.Zero) }
+                    val activePointYs = activeSeries.mapNotNull { spec ->
+                        alignedSeriesMap[spec.code]?.getOrNull(safeSelectedIndex)?.let { yForCup(it.cup) }
+                    }
+                    val avgPointY = if (activePointYs.isNotEmpty()) {
+                        activePointYs.average().toFloat()
+                    } else {
+                        padTop + drawH * 0.5f
+                    }
+                    val targetTooltipOffset = remember(
+                        activeX,
+                        touchAnchorY,
+                        avgPointY,
+                        tooltipSize,
+                        widthPx,
+                        heightPx,
+                        padTop,
+                        padBottom
+                    ) {
+                        val xPx = activeX ?: 0f
+                        val fallbackW = with(density) { 128.dp.toPx() }
+                        val fallbackH = with(density) { 54.dp.toPx() }
+                        val tooltipW = if (tooltipSize.width > 0) tooltipSize.width.toFloat() else fallbackW
+                        val tooltipH = if (tooltipSize.height > 0) tooltipSize.height.toFloat() else fallbackH
+                        val gapPx = with(density) { 12.dp.toPx() }
+                        val marginPx = with(density) { 4.dp.toPx() }
+                        val maxX = (widthPx - tooltipW).coerceAtLeast(0f)
+                        val maxY = (heightPx - padBottom - tooltipH - marginPx).coerceAtLeast(marginPx)
+
+                        val preferredX = if (xPx > widthPx * 0.52f) {
+                            xPx - tooltipW - gapPx
+                        } else {
+                            xPx + gapPx
+                        }
+                        val clampedX = preferredX.coerceIn(0f, maxX)
+
+                        val anchorY = (touchAnchorY ?: avgPointY).coerceIn(padTop, heightPx - padBottom)
+                        val placeBelow = anchorY - tooltipH - gapPx < marginPx
+                        val preferredY = if (placeBelow) {
+                            anchorY + gapPx
+                        } else {
+                            anchorY - tooltipH - gapPx
+                        }
+                        val clampedY = preferredY.coerceIn(marginPx, maxY)
+                        IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
+                    }
+                    val animatedTooltipOffset by animateIntOffsetAsState(
+                        targetValue = targetTooltipOffset,
+                        animationSpec = if (reduceMotion) snap() else spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "tooltipFollowOffset"
+                    )
+
                     this@Column.AnimatedVisibility(
                         visible = activeX != null && activeTimestamp != null,
-                        enter = fadeIn() + scaleIn(initialScale = 0.90f),
+                        enter = fadeIn() + scaleIn(initialScale = 0.92f),
                         exit = fadeOut() + scaleOut(),
-                        modifier = Modifier.offset {
-                            val xPx = activeX ?: 0f
-                            val tooltipW = with(density) { 172.dp.toPx() }
-                            val clampedX = (xPx - tooltipW / 2f)
-                                .coerceIn(0f, (widthPx - tooltipW).coerceAtLeast(0f))
-                            IntOffset(clampedX.roundToInt(), 0)
-                        }
+                        modifier = Modifier.offset { animatedTooltipOffset }
                     ) {
                         if (activeTimestamp != null) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.95f),
-                                shadowElevation = 6.dp,
-                                modifier = Modifier.widthIn(min = 148.dp, max = 186.dp)
+                            val trend = LocalTrendColors.current
+                            val tooltipShape = RoundedCornerShape(14.dp)
+                            val tooltipBaseColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                            val tooltipHazeStyle = HazeStyle(
+                                backgroundColor = tooltipBaseColor,
+                                blurRadius = 10.dp,
+                                noiseFactor = 0f,
+                                tint = HazeTint(tooltipBaseColor.copy(alpha = 0.42f)),
+                                fallbackTint = HazeTint(tooltipBaseColor.copy(alpha = 0.80f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 196.dp)
+                                    .onSizeChanged { tooltipSize = it }
+                                    .shadow(elevation = 6.dp, shape = tooltipShape, clip = false)
+                                    .clip(tooltipShape)
+                                    .hazeEffect(state = chartHazeState, style = tooltipHazeStyle)
+                                    .background(
+                                        color = tooltipBaseColor.copy(alpha = 0.34f),
+                                        shape = tooltipShape
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+                                        shape = tooltipShape
+                                    )
+                                    .glassTopHighlight(shape = tooltipShape, fadeDistance = 14.dp)
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
                                         text = Formatters.formatPointDate(activeTimestamp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.78f),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 11.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
                                     )
                                     activeSeries.forEach { spec ->
@@ -602,44 +753,63 @@ fun RechartsStyleHistoryChart(
                                         val stepDelta = if (pt != null && prevPt != null) pt.cup - prevPt.cup else null
 
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(spec.color)
-                                                )
-                                                Text(
-                                                    text = Formatters.currencyShortCode(spec.code),
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontWeight = FontWeight.Bold
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(spec.color)
+                                            )
+                                            Text(
+                                                text = Formatters.currencyShortCode(spec.code),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
+                                            if (pt != null) {
+                                                RollingNumberText(
+                                                    text = Formatters.formatCup(pt.cup),
+                                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle).copy(
+                                                        fontSize = 10.sp,
+                                                        lineHeight = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
                                                     ),
-                                                    color = MaterialTheme.colorScheme.inverseOnSurface
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = stringResource(R.string.history_tooltip_no_value),
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        lineHeight = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
                                                 )
                                             }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = pt?.let { "${Formatters.formatCup(it.cup)} $" }
-                                                        ?: stringResource(R.string.history_tooltip_no_value),
-                                                    style = MaterialTheme.typography.labelMedium.merge(TabularNumericStyle),
-                                                    color = MaterialTheme.colorScheme.inverseOnSurface
-                                                )
-                                                if (stepDelta != null && abs(stepDelta) >= 0.01) {
-                                                    val sign = if (stepDelta > 0) "+" else ""
-                                                    Text(
+                                            if (stepDelta != null && abs(stepDelta) >= 0.01) {
+                                                val isUp = stepDelta > 0
+                                                val sign = if (isUp) "+" else ""
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (isUp) trend.upContainer else trend.downContainer
+                                                ) {
+                                                    RollingNumberText(
                                                         text = "$sign${Formatters.formatCup(stepDelta)}",
-                                                        style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                                                        color = if (stepDelta > 0) Color(0xFF8EF0C5) else Color(0xFFFFB4AB)
+                                                        style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle).copy(
+                                                            fontSize = 9.sp,
+                                                            lineHeight = 11.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        color = if (isUp) trend.onUpContainer else trend.onDownContainer,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                                     )
                                                 }
                                             }

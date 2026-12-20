@@ -6,12 +6,20 @@ import com.example.data.local.prefs.UserPreferencesStore
 import com.example.data.repository.RatesBundle
 import com.example.data.repository.RatesRepository
 import com.example.data.repository.SyncResult
-import com.example.domain.model.DataSourceType
+import com.example.data.repository.WidgetUpdater
+import com.example.domain.model.AlertCurrencies
+import com.example.domain.model.ApiDataStatus
+import com.example.domain.model.RateHistoryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -34,17 +42,23 @@ data class HomeUiState(
     val primaryCurrency: String = "USD",
     val selectedTab: MarketTab = MarketTab.INFORMAL,
     val selectedDetailCode: String? = null,
+    val detailHistory7d: List<RateHistoryPoint> = emptyList(),
     val isRefreshing: Boolean = false,
     val isInitialLoading: Boolean = true,
     val errorMessage: String? = null,
     val usedFallbackNotice: Boolean = false,
+    val apiStatus: ApiDataStatus = ApiDataStatus.UNKNOWN,
+    val isStale: Boolean = false,
+    val isDegraded: Boolean = false,
     val syncStatus: SyncStatus = SyncStatus.IDLE
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val repository: RatesRepository,
-    private val preferencesStore: UserPreferencesStore
+    private val preferencesStore: UserPreferencesStore,
+    private val widgetUpdater: WidgetUpdater
 ) : ViewModel() {
 
     private val selectedTab = MutableStateFlow(MarketTab.INFORMAL)
@@ -55,42 +69,76 @@ class HomeViewModel @Inject constructor(
     private val hasAttemptedInitialSync = MutableStateFlow(false)
     private val syncStatus = MutableStateFlow(SyncStatus.IDLE)
 
-    val uiState: StateFlow<HomeUiState> = combine(
-        repository.observeLatestRates(),
-        preferencesStore.preferencesFlow,
-        selectedTab,
-        selectedDetailCode,
+    private val detailHistory7dFlow = selectedDetailCode.flatMapLatest { code ->
+        if (code.isNullOrBlank()) {
+            flowOf(emptyList())
+        } else {
+            repository.observeHistoryForCurrency(code).map { points ->
+                if (points.isEmpty()) {
+                    emptyList()
+                } else {
+                    val latestTs = points.maxOf { it.timestampEpochMillis }
+                    val anchor = maxOf(System.currentTimeMillis(), latestTs)
+                    val cutoff7d = anchor - 7L * 24L * 60L * 60L * 1000L
+                    points.filter { it.timestampEpochMillis >= cutoff7d }
+                }
+            }
+        }
+    }
+
+    private val statusBundleFlow = combine(
         isRefreshing,
         errorMessage,
         usedFallbackNotice,
         hasAttemptedInitialSync,
         syncStatus
+    ) { refreshing, error, fallback, attempted, status ->
+        HomeSyncMeta(refreshing, error, fallback, attempted, status)
+    }
+
+    val uiState: StateFlow<HomeUiState> = combine(
+        repository.observeLatestRates(),
+        preferencesStore.preferencesFlow,
+        selectedTab,
+        selectedDetailCode,
+        detailHistory7dFlow,
+        statusBundleFlow
     ) { values ->
         val bundle = values[0] as RatesBundle?
         val prefs = values[1] as com.example.domain.model.UserPreferences
         val tab = values[2] as MarketTab
         val detail = values[3] as String?
-        val refreshing = values[4] as Boolean
-        val error = values[5] as String?
-        val fallback = values[6] as Boolean
-        val attempted = values[7] as Boolean
-        val status = values[8] as SyncStatus
+        @Suppress("UNCHECKED_CAST")
+        val history7d = values[4] as List<RateHistoryPoint>
+        val syncMeta = values[5] as HomeSyncMeta
 
         HomeUiState(
             bundle = bundle,
             primaryCurrency = prefs.primaryCurrency,
             selectedTab = tab,
             selectedDetailCode = detail,
-            isRefreshing = refreshing,
-            isInitialLoading = bundle == null && !attempted,
-            errorMessage = error,
-            usedFallbackNotice = fallback,
-            syncStatus = if (refreshing) SyncStatus.SYNCING else status
+            detailHistory7d = history7d,
+            isRefreshing = syncMeta.refreshing,
+            isInitialLoading = bundle == null && !syncMeta.attempted,
+            errorMessage = syncMeta.error,
+            usedFallbackNotice = syncMeta.fallback,
+            apiStatus = bundle?.apiStatus ?: ApiDataStatus.UNKNOWN,
+            isStale = bundle?.isStale == true,
+            isDegraded = bundle?.isDegraded == true,
+            syncStatus = if (syncMeta.refreshing) SyncStatus.SYNCING else syncMeta.status
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HomeUiState()
+    )
+
+    private data class HomeSyncMeta(
+        val refreshing: Boolean,
+        val error: String?,
+        val fallback: Boolean,
+        val attempted: Boolean,
+        val status: SyncStatus
     )
 
     init {
@@ -107,7 +155,24 @@ class HomeViewModel @Inject constructor(
 
     fun setPrimaryCurrency(code: String) {
         viewModelScope.launch {
-            preferencesStore.setPrimaryCurrency(code)
+            val normalized = AlertCurrencies.normalizeCode(code)
+            if (normalized.isBlank()) return@launch
+            preferencesStore.setPrimaryCurrency(normalized)
+            val currentPrefs = preferencesStore.getPreferencesOnce()
+            if (AlertCurrencies.normalizeCode(currentPrefs.secondaryAlertCurrency) == normalized) {
+                val available = uiState.value.bundle?.informal.orEmpty()
+                    .map { AlertCurrencies.normalizeCode(it.code) }
+                val fallbackSecondary = available.firstOrNull { it != normalized }
+                    ?: AlertCurrencies.SUPPORTED.firstOrNull { it != normalized }
+                    ?: if (normalized == "EUR") "USD" else "EUR"
+                preferencesStore.setSecondaryAlertCurrency(fallbackSecondary)
+            }
+            try {
+                widgetUpdater.updateAllWidgets()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
         }
     }
 

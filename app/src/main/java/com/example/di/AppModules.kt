@@ -4,8 +4,6 @@ import android.content.Context
 import androidx.room.Room
 import com.example.data.local.db.TasasDao
 import com.example.data.local.db.TasasDatabase
-import com.example.data.local.prefs.AndroidKeyStoreTokenCipher
-import com.example.data.local.prefs.TokenCipher
 import com.example.data.repository.WidgetUpdater
 import com.example.notifications.AndroidRateAlertNotifier
 import com.example.notifications.RateAlertNotifier
@@ -69,10 +67,6 @@ abstract class AppBindingsModule {
     @Binds
     @Singleton
     abstract fun bindWidgetUpdater(impl: GlanceWidgetUpdater): WidgetUpdater
-
-    @Binds
-    @Singleton
-    abstract fun bindTokenCipher(impl: AndroidKeyStoreTokenCipher): TokenCipher
 
     @Binds
     @Singleton

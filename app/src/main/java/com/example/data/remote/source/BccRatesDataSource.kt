@@ -2,7 +2,7 @@ package com.example.data.remote.source
 
 import com.example.data.local.prefs.UserPreferencesStore
 import com.example.data.remote.parser.BccRatesParser
-import com.example.data.remote.parser.ElToqueWebParser
+import com.example.util.HavanaTime
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.FetchOutcome
 import com.example.domain.model.RatesDataSource
@@ -33,7 +33,7 @@ class BccRatesDataSource @Inject constructor(
 
     override suspend fun fetchLatest(forceRefresh: Boolean): FetchOutcome = withContext(Dispatchers.IO) {
         val prefs = preferencesStore.getPreferencesOnce()
-        val nowHavana = ZonedDateTime.now(ElToqueWebParser.HAVANA)
+        val nowHavana = ZonedDateTime.now(HavanaTime.ZONE_ID)
 
         // 1. Intentar API oficial del BCC (api.bc.gob.cu/v1/tasas-de-cambio/activas + histórico 30d)
         val apiOutcome = tryFetchFromApi(prefs, forceRefresh, nowHavana)
@@ -99,7 +99,7 @@ class BccRatesDataSource @Inject constructor(
                     val url = "$URL_BCC_API_HISTORY?fechaInicio=$start&fechaFin=$end&codigoMoneda=$currencyCode"
                     val request = Request.Builder()
                         .url(url)
-                        .header("User-Agent", WebScraperDataSource.MOBILE_USER_AGENT)
+                        .header("User-Agent", MOBILE_USER_AGENT)
                         .header("Accept", "application/json, */*")
                         .header("Accept-Language", "es-CU,es;q=0.9,en;q=0.5")
                         .build()
@@ -167,7 +167,7 @@ class BccRatesDataSource @Inject constructor(
         return try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", WebScraperDataSource.MOBILE_USER_AGENT)
+                .header("User-Agent", MOBILE_USER_AGENT)
                 .header("Accept", "text/html,application/json,*/*")
                 .build()
             okHttpClient.newCall(req).awaitResponse().use { resp ->
@@ -188,7 +188,7 @@ class BccRatesDataSource @Inject constructor(
     ): Request {
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", WebScraperDataSource.MOBILE_USER_AGENT)
+            .header("User-Agent", MOBILE_USER_AGENT)
             .header("Accept", accept)
             .header("Accept-Language", "es-CU,es;q=0.9,en;q=0.5")
 

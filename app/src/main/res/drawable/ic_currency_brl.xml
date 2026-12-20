@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Brazilian Real R$ -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M 140 740 L 140 260 L 320 260 C 406 260, 466 314, 466 396 C 466 456, 430 502, 374 520 L 478 740 L 392 740 L 298 534 L 216 534 L 216 740 Z M 216 326 L 314 326 C 362 326, 392 354, 392 396 C 392 438, 362 466, 314 466 L 216 466 Z" />
+    <!-- Vertical stem for $ -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 676 196 L 732 196 L 732 804 L 676 804 Z" />
+    <!-- S curve for $ -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M 836 350 C 836 290, 782 258, 704 258 C 620 258, 570 296, 570 352 C 570 414, 624 446, 712 468 C 800 490, 848 524, 848 594 C 848 662, 788 708, 700 708 C 612 708, 558 668, 554 604"
+        android:strokeWidth="68"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <!-- Bitcoin ₿ top/bottom ticks -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 382 126 L 444 126 L 444 226 L 382 226 Z M 512 126 L 574 126 L 574 226 L 512 226 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 382 774 L 444 774 L 444 874 L 382 874 Z M 512 774 L 574 774 L 574 874 L 512 874 Z" />
+    <!-- Geometric B with two bowls -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M 284 786 L 284 214 L 538 214 C 642 214, 712 272, 712 362 C 712 420, 680 466, 628 486 C 696 508, 738 562, 738 634 C 738 728, 662 786, 548 786 Z M 372 288 L 528 288 C 588 288, 628 320, 628 368 C 628 418, 588 448, 528 448 L 372 448 Z M 372 522 L 542 522 C 610 522, 652 556, 652 616 C 652 678, 610 712, 542 712 L 372 712 Z" />
+</vector>

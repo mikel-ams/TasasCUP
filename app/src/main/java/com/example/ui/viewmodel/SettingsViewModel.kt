@@ -8,11 +8,11 @@ import com.example.data.repository.WidgetUpdater
 import com.example.domain.model.AlertCurrencies
 import com.example.domain.model.AppAccentPalette
 import com.example.domain.model.DataSourceType
-import com.example.domain.model.SyncSourcePreference
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.UserPreferences
 import com.example.worker.SyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -64,8 +64,23 @@ class SettingsViewModel @Inject constructor(
 
     fun setPrimaryCurrency(code: String) {
         viewModelScope.launch {
-            preferencesStore.setPrimaryCurrency(code)
-            runCatching { widgetUpdater.updateAllWidgets() }
+            val normalized = AlertCurrencies.normalizeCode(code)
+            preferencesStore.setPrimaryCurrency(normalized)
+            val currentPrefs = preferencesStore.getPreferencesOnce()
+            if (AlertCurrencies.normalizeCode(currentPrefs.secondaryAlertCurrency) == normalized) {
+                val fallbackSecondary = uiState.value.availableCurrencies
+                    .map(AlertCurrencies::normalizeCode)
+                    .firstOrNull { it != normalized }
+                    ?: if (normalized == "EUR") "USD" else "EUR"
+                preferencesStore.setSecondaryAlertCurrency(fallbackSecondary)
+            }
+            updateWidgetsSafely()
+        }
+    }
+
+    fun setSecondaryAlertCurrency(code: String) {
+        viewModelScope.launch {
+            preferencesStore.setSecondaryAlertCurrency(code)
         }
     }
 
@@ -85,14 +100,23 @@ class SettingsViewModel @Inject constructor(
     fun setAccentPalette(palette: AppAccentPalette) {
         viewModelScope.launch {
             preferencesStore.setAccentPalette(palette)
-            runCatching { widgetUpdater.updateAllWidgets() }
+            updateWidgetsSafely()
         }
     }
 
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setUseDynamicColor(enabled)
-            runCatching { widgetUpdater.updateAllWidgets() }
+            updateWidgetsSafely()
+        }
+    }
+
+    private suspend fun updateWidgetsSafely() {
+        try {
+            widgetUpdater.updateAllWidgets()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
         }
     }
 
@@ -112,27 +136,31 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setSyncSourcePreference(pref: SyncSourcePreference) {
+    fun updateRateAlertConfig(
+        code: String,
+        targetEnabled: Boolean,
+        thresholdCup: Double?,
+        inclusiveThreshold: Boolean,
+        riseEnabled: Boolean,
+        riseAmountCup: Double?,
+        baselineCup: Double?
+    ) {
         viewModelScope.launch {
-            preferencesStore.setSyncSourcePreference(pref)
+            preferencesStore.updateRateAlertConfig(
+                code = code,
+                targetEnabled = targetEnabled,
+                thresholdCup = thresholdCup,
+                inclusiveThreshold = inclusiveThreshold,
+                riseEnabled = riseEnabled,
+                riseAmountCup = riseAmountCup,
+                baselineCup = baselineCup
+            )
         }
     }
 
     fun setIncludeBccOfficial(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setIncludeBccOfficial(enabled)
-        }
-    }
-
-    fun saveApiKey(apiKey: String) {
-        viewModelScope.launch {
-            preferencesStore.setElToqueApiKey(apiKey)
-        }
-    }
-
-    fun clearApiKey() {
-        viewModelScope.launch {
-            preferencesStore.clearElToqueApiKey()
         }
     }
 }

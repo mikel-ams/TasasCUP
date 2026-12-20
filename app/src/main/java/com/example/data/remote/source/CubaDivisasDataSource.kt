@@ -2,7 +2,7 @@ package com.example.data.remote.source
 
 import com.example.data.local.prefs.UserPreferencesStore
 import com.example.data.remote.parser.CubaDivisasParser
-import com.example.data.remote.parser.ElToqueWebParser
+import com.example.util.HavanaTime
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.FetchOutcome
 import com.example.domain.model.RatesDataSource
@@ -28,7 +28,7 @@ class CubaDivisasDataSource @Inject constructor(
         val prefs = preferencesStore.getPreferencesOnce()
         val requestBuilder = Request.Builder()
             .url(URL_CUBADIVISAS)
-            .header("User-Agent", WebScraperDataSource.MOBILE_USER_AGENT)
+            .header("User-Agent", MOBILE_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "es-CU,es;q=0.9,en;q=0.5")
 
@@ -56,7 +56,7 @@ class CubaDivisasDataSource @Inject constructor(
             val lastModified = response.header("Last-Modified")
             val snapshot = CubaDivisasParser.parse(
                 html = html,
-                fetchedAt = ZonedDateTime.now(ElToqueWebParser.HAVANA)
+                fetchedAt = ZonedDateTime.now(HavanaTime.ZONE_ID)
             )
             FetchOutcome.Success(
                 snapshot = snapshot,

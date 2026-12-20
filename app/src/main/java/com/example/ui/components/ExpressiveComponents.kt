@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Matrix
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -13,13 +14,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,37 +32,51 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -72,6 +91,7 @@ import com.example.R
 import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.LocalTrendColors
 import com.example.util.Formatters
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -95,6 +115,7 @@ fun Modifier.glassTopHighlight(
     val currentTint by androidx.compose.runtime.rememberUpdatedState(tint)
     val currentFade by androidx.compose.runtime.rememberUpdatedState(fadeDistance)
     val currentStroke by androidx.compose.runtime.rememberUpdatedState(strokeWidthPx)
+    val clipBoundaryPath = remember { Path() }
 
     drawWithContent {
         drawContent()
@@ -108,11 +129,19 @@ fun Modifier.glassTopHighlight(
             endY = fadePx
         )
         val outline = currentShape.createOutline(size, layoutDirection, this)
-        drawOutline(
-            outline = outline,
-            brush = brush,
-            style = Stroke(width = currentStroke)
-        )
+        clipBoundaryPath.reset()
+        when (outline) {
+            is Outline.Rectangle -> clipBoundaryPath.addRect(outline.rect)
+            is Outline.Rounded -> clipBoundaryPath.addRoundRect(outline.roundRect)
+            is Outline.Generic -> clipBoundaryPath.addPath(outline.path)
+        }
+        clipPath(clipBoundaryPath) {
+            drawOutline(
+                outline = outline,
+                brush = brush,
+                style = Stroke(width = currentStroke * 2f)
+            )
+        }
     }
 }
 
@@ -216,17 +245,122 @@ class PolygonShape(private val polygon: RoundedPolygon) : Shape {
     }
 }
 
+class RotatedPolygonShape(
+    private val polygon: RoundedPolygon,
+    private val degrees: Float
+) : Shape {
+    private val androidPath = android.graphics.Path()
+    private val matrix = Matrix()
+
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        androidPath.reset()
+        polygon.toPath(androidPath)
+        matrix.reset()
+        matrix.setRotate(degrees, 0.5f, 0.5f)
+        matrix.postScale(size.width, size.height)
+        androidPath.transform(matrix)
+        return Outline.Generic(androidPath.asComposePath())
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is RotatedPolygonShape) return false
+        return polygon == other.polygon && degrees == other.degrees
+    }
+
+    override fun hashCode(): Int {
+        var result = polygon.hashCode()
+        result = 31 * result + degrees.hashCode()
+        return result
+    }
+}
+
+@DrawableRes
+fun currencyIconResFor(code: String): Int? = CurrencyIconCatalog.resolve(code)?.iconRes
+
+/**
+ * Renderiza el símbolo visual de cualquier moneda desde [CurrencyIconCatalog] (SVG vectorizado)
+ * con fallback tipográfico limpio si apareciera una divisa fuera del catálogo.
+ */
+@Composable
+fun CurrencySymbolIcon(
+    code: String,
+    tint: Color,
+    boxSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    val spec = CurrencyIconCatalog.resolve(code)
+    val density = LocalDensity.current
+    Box(
+        modifier = modifier.size(boxSize),
+        contentAlignment = Alignment.Center
+    ) {
+        if (spec != null) {
+            val glyphScale = (spec.opticalScale / 0.56f).coerceIn(0.82f, 1.08f)
+            Icon(
+                painter = painterResource(spec.iconRes),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(boxSize * glyphScale)
+            )
+        } else {
+            val fontSizeSp = with(density) { (boxSize * 0.86f).toSp() }
+            Text(
+                text = Formatters.currencySymbol(code),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = fontSizeSp,
+                    lineHeight = fontSizeSp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = tint,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-fun currencyPolygonFor(code: String): RoundedPolygon = when (code.uppercase()) {
-    "USD" -> MaterialShapes.Cookie4Sided
-    "EUR" -> MaterialShapes.Cookie7Sided
-    "CAD" -> MaterialShapes.Clover4Leaf
-    "MXN" -> MaterialShapes.SoftBurst
-    "ZELLE" -> MaterialShapes.Pill
-    "CLA" -> MaterialShapes.Diamond
-    "MLC" -> MaterialShapes.Sunny
-    "USDT" -> MaterialShapes.Pentagon
-    else -> MaterialShapes.Slanted
+private val ExtraSoftCurrencyShapes: List<RoundedPolygon> by lazy {
+    listOf(
+        MaterialShapes.Ghostish,
+        MaterialShapes.Bun,
+        MaterialShapes.Arch,
+        MaterialShapes.Square,
+        MaterialShapes.Slanted,
+        MaterialShapes.Oval
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+fun currencyPolygonFor(code: String): RoundedPolygon {
+    val normalized = code.trim().uppercase(Locale.US)
+    return when (normalized) {
+        "USD" -> MaterialShapes.Cookie4Sided
+        "EUR" -> MaterialShapes.Cookie7Sided
+        "MLC" -> MaterialShapes.Sunny
+        "CLA", "CLASICA", "CLÁSICA", "ECU" -> MaterialShapes.Cookie12Sided
+        "CAD" -> MaterialShapes.Clover4Leaf
+        "ZELLE" -> MaterialShapes.Pill
+        "MXN", "DOP", "COP", "ARS", "CLP", "UYU", "PHP" -> MaterialShapes.SoftBurst
+        "GBP" -> MaterialShapes.Cookie6Sided
+        "CHF" -> MaterialShapes.Flower
+        "RUB" -> MaterialShapes.ClamShell
+        "INR" -> MaterialShapes.Puffy
+        "BRL" -> MaterialShapes.VerySunny
+        "JPY", "CNY" -> MaterialShapes.Clover8Leaf
+        "USDT", "USDT_TRC20" -> MaterialShapes.Pentagon
+        "BTC" -> MaterialShapes.SoftBoom
+        "CUP" -> MaterialShapes.Circle
+        else -> {
+            val idx = abs(normalized.hashCode()) % ExtraSoftCurrencyShapes.size
+            ExtraSoftCurrencyShapes[idx]
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -238,6 +372,7 @@ fun CurrencyMorphAvatar(
     size: Dp = 48.dp
 ) {
     val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
     val basePolygon = remember(code) { currencyPolygonFor(code) }
     val targetPolygon = MaterialShapes.Cookie9Sided
     val morph = remember(basePolygon, targetPolygon) { Morph(basePolygon, targetPolygon) }
@@ -275,12 +410,14 @@ fun CurrencyMorphAvatar(
         label = "avatarFg"
     )
 
+    val spec = CurrencyIconCatalog.resolve(code)
     val symbol = Formatters.currencySymbol(code)
-    val symbolStyle = if (size <= 28.dp) {
-        MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
-    } else {
-        MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
-    }
+    val uniformGlyphFontSize = with(density) { (size * 0.50f).toSp() }
+    val symbolStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = uniformGlyphFontSize,
+        lineHeight = uniformGlyphFontSize,
+        fontWeight = FontWeight(500)
+    )
 
     Box(
         modifier = modifier
@@ -293,12 +430,22 @@ fun CurrencyMorphAvatar(
             .background(bgColor),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = symbol,
-            style = symbolStyle,
-            color = fgColor,
-            maxLines = 1
-        )
+        if (spec != null) {
+            Icon(
+                painter = painterResource(spec.iconRes),
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(size * spec.opticalScale)
+            )
+        } else {
+            Text(
+                text = symbol,
+                style = symbolStyle,
+                color = fgColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
@@ -354,8 +501,9 @@ fun AnimatedDeltaBadge(
     val trendColors = LocalTrendColors.current
     val reduceMotion = LocalReduceMotion.current
     val frac = collapseFraction.coerceIn(0f, 1f)
-    val isUp = delta != null && delta > 0.005
-    val isDown = delta != null && delta < -0.005
+    val isUnavailable = delta == null || !delta.isFinite()
+    val isUp = !isUnavailable && delta > 0.005
+    val isDown = !isUnavailable && delta < -0.005
 
     val containerColor by animateColorAsState(
         targetValue = when {
@@ -404,6 +552,7 @@ fun AnimatedDeltaBadge(
         }
     }
     val cdText = when {
+        isUnavailable -> stringResource(R.string.delta_unavailable_cd)
         isUp -> stringResource(R.string.delta_up_cd, formattedDelta)
         isDown -> stringResource(R.string.delta_down_cd, formattedDelta)
         else -> stringResource(R.string.delta_flat_cd)
@@ -436,10 +585,10 @@ fun AnimatedDeltaBadge(
             )
             Spacer(modifier = Modifier.width(iconGap))
             Text(
-                text = if (delta == null || abs(delta) < 0.005) {
-                    stringResource(R.string.delta_flat)
-                } else {
-                    label
+                text = when {
+                    isUnavailable -> stringResource(R.string.delta_unavailable)
+                    abs(delta) < 0.005 -> stringResource(R.string.delta_flat)
+                    else -> label
                 },
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = labelSizeSp,
@@ -507,3 +656,236 @@ fun ExpressiveMorphSurface(
         content()
     }
 }
+
+/**
+ * Botón pill con reflejo de cristal [glassTopHighlight] dibujado directamente dentro de la
+ * superficie pintada de [Surface], evitando desalineación provocada por el padding externo de
+ * `minimumInteractiveComponentSize()` y siguiendo exactamente la forma al pulsar.
+ */
+@Composable
+fun GlassMorphButton(
+    onClick: () -> Unit,
+    shape: Shape,
+    containerColor: Color,
+    contentColor: Color,
+    interactionSource: MutableInteractionSource,
+    modifier: Modifier = Modifier,
+    border: BorderStroke? = null,
+    minHeight: Dp = 40.dp,
+    fadeDistance: Dp = 16.dp,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = if (enabled) containerColor else containerColor.copy(alpha = 0.38f),
+        contentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.55f),
+        border = border,
+        interactionSource = interactionSource,
+        modifier = modifier
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.defaultMinSize(minWidth = 58.dp, minHeight = minHeight)
+        ) {
+            Row(
+                modifier = Modifier.padding(contentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                content = content
+            )
+            Spacer(
+                modifier = Modifier
+                    .matchParentSize()
+                    .glassTopHighlight(shape = shape, fadeDistance = fadeDistance)
+            )
+        }
+    }
+}
+
+@Composable
+fun ConfirmPrimaryCurrencyDialog(
+    targetCode: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val shortCode = Formatters.currencyShortCode(targetCode)
+    val acceptInteraction = remember { MutableInteractionSource() }
+    val acceptShape = rememberMorphingPillShape(interactionSource = acceptInteraction)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            CurrencyMorphAvatar(
+                code = targetCode,
+                selected = true,
+                size = 46.dp
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.confirm_primary_currency_title),
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.confirm_primary_currency_message, shortCode),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            GlassMorphButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onConfirm()
+                },
+                interactionSource = acceptInteraction,
+                shape = acceptShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                minHeight = 40.dp,
+                fadeDistance = 16.dp,
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                modifier = Modifier.testTag("confirm_primary_currency_accept")
+            ) {
+                Text(
+                    text = stringResource(R.string.confirm_action),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("confirm_primary_currency_cancel")
+            ) {
+                Text(stringResource(R.string.cancel_action))
+            }
+        },
+        shape = RoundedCornerShape(28.dp),
+        modifier = Modifier.testTag("confirm_primary_currency_dialog")
+    )
+}
+
+/**
+ * Texto en una sola línea que hace desplazamiento suave de ida y vuelta (ping-pong)
+ * con pausas breves en ambos extremos cuando el contenido excede el ancho disponible,
+ * aplicando un difuminado alpha dinámico únicamente en los bordes donde hay texto recortado.
+ */
+@Composable
+fun AutoPingPongMarqueeText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    pauseMillis: Long = 1300L,
+    velocityDpPerSecond: Float = 40f,
+    edgeFadeWidth: Dp = 18.dp
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+
+    var containerWidthPx by remember { mutableStateOf(0f) }
+    val measuredTextWidthPx = remember(text, style, density) {
+        textMeasurer.measure(
+            text = text,
+            style = style,
+            maxLines = 1,
+            softWrap = false
+        ).size.width.toFloat()
+    }
+    val maxScrollPx = (measuredTextWidthPx - containerWidthPx).coerceAtLeast(0f)
+    val shouldScroll = containerWidthPx > 0f && maxScrollPx > 1f
+    val scrollOffset = remember { androidx.compose.animation.core.Animatable(0f) }
+
+    LaunchedEffect(text, shouldScroll, maxScrollPx, reduceMotion) {
+        scrollOffset.snapTo(0f)
+        if (!shouldScroll || reduceMotion) return@LaunchedEffect
+
+        val velocityPxPerSec = with(density) { velocityDpPerSecond.dp.toPx() }.coerceAtLeast(24f)
+        while (true) {
+            kotlinx.coroutines.delay(pauseMillis)
+            val durationMs = ((maxScrollPx / velocityPxPerSec) * 1000f)
+                .toInt()
+                .coerceIn(700, 14_000)
+            scrollOffset.animateTo(
+                targetValue = maxScrollPx,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = durationMs,
+                    easing = androidx.compose.animation.core.LinearEasing
+                )
+            )
+            kotlinx.coroutines.delay(pauseMillis)
+            scrollOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = durationMs,
+                    easing = androidx.compose.animation.core.LinearEasing
+                )
+            )
+        }
+    }
+
+    val fadeWidthPx = with(density) { edgeFadeWidth.toPx() }
+    val maskModifier = if (shouldScroll) {
+        Modifier
+            .graphicsLayer {
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                val w = size.width
+                if (w <= 1f) return@drawWithContent
+                val current = scrollOffset.value
+                val leftStrength = (current / fadeWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val rightStrength = ((maxScrollPx - current) / fadeWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val effectiveFade = minOf(fadeWidthPx, w * 0.25f).coerceAtLeast(1f)
+                val leftStop = (effectiveFade / w).coerceIn(0.01f, 0.45f)
+                val rightStop = (1f - effectiveFade / w).coerceIn(0.55f, 0.99f)
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color.Black.copy(alpha = 1f - leftStrength),
+                        leftStop to Color.Black,
+                        rightStop to Color.Black,
+                        1.0f to Color.Black.copy(alpha = 1f - rightStrength)
+                    ),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                )
+            }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { size ->
+                val newW = size.width.toFloat()
+                if (newW != containerWidthPx) {
+                    containerWidthPx = newW
+                }
+            }
+            .then(maskModifier),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.graphicsLayer {
+                translationX = -scrollOffset.value
+            }
+        )
+    }
+}
+
+
