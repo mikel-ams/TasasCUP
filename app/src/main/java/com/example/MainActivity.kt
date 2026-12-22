@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        deepLinkTab = intent?.getStringExtra(EXTRA_START_TAB)
+        deepLinkTab = sanitizeTabExtra(intent?.getStringExtra(EXTRA_START_TAB))
         enableEdgeToEdge()
         setContent {
             val prefs by preferencesStore.preferencesFlow.collectAsStateWithLifecycle(
@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
 
             val useGranateIcon = !prefs.useDynamicColor && prefs.accentPalette == AppAccentPalette.EURO_CLASICO
             LaunchedEffect(useGranateIcon) {
-                runCatching { AppIconSwitcher.syncIcon(this@MainActivity, useGranateIcon) }
+                AppIconSwitcher.scheduleIconSync(useGranateIcon)
             }
 
             TasasCupTheme(
@@ -85,7 +85,8 @@ class MainActivity : ComponentActivity() {
                 TasasCupApp(
                     widthSizeClass = windowSizeClass.widthSizeClass,
                     initialTabExtra = deepLinkTab,
-                    onConsumeTabExtra = { deepLinkTab = null }
+                    onConsumeTabExtra = { deepLinkTab = null },
+                    snowfallEnabled = prefs.snowfallEnabled
                 )
             }
         }
@@ -94,8 +95,11 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        deepLinkTab = intent.getStringExtra(EXTRA_START_TAB)
+        deepLinkTab = sanitizeTabExtra(intent.getStringExtra(EXTRA_START_TAB))
     }
+
+    private fun sanitizeTabExtra(raw: String?): String? =
+        raw?.takeIf { it == TAB_CONVERTER || it == TAB_HISTORY }
 
     companion object {
         const val EXTRA_START_TAB = "extra_start_tab"

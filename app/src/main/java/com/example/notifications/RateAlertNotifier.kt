@@ -31,6 +31,20 @@ data class TriggeredRateAlert(
     val alertType: RateAlertType = RateAlertType.REACHES_TARGET,
     val riseAmountCup: Double? = null,
     val baselineCup: Double? = null
+) {
+    fun triggerToken(): String {
+        val normalized = AlertCurrencies.normalizeCode(code)
+        return when (alertType) {
+            RateAlertType.REACHES_TARGET -> normalized
+            RateAlertType.RISES_BY_AMOUNT -> AlertCurrencies.riseTriggerToken(normalized)
+        }
+    }
+}
+
+data class AlertDeliveryResult(
+    val deliveredTokens: Set<String>,
+    val failedTokens: Set<String> = emptySet(),
+    val permissionDenied: Boolean = false
 )
 
 data class AlertEvaluationResult(
@@ -149,10 +163,23 @@ object RateAlertEvaluator {
 
 interface RateAlertNotifier {
     fun notifyAlerts(alerts: List<TriggeredRateAlert>)
+
+    fun notifyAlertsWithResult(alerts: List<TriggeredRateAlert>): AlertDeliveryResult {
+        if (alerts.isEmpty()) return AlertDeliveryResult(emptySet())
+        notifyAlerts(alerts)
+        return AlertDeliveryResult(
+            deliveredTokens = alerts.mapTo(mutableSetOf()) { it.triggerToken() }
+        )
+    }
 }
 
 object NoOpRateAlertNotifier : RateAlertNotifier {
     override fun notifyAlerts(alerts: List<TriggeredRateAlert>) = Unit
+    override fun notifyAlertsWithResult(alerts: List<TriggeredRateAlert>): AlertDeliveryResult =
+        AlertDeliveryResult(
+            deliveredTokens = emptySet(),
+            failedTokens = alerts.mapTo(mutableSetOf()) { it.triggerToken() }
+        )
 }
 
 @Singleton
@@ -161,17 +188,37 @@ class AndroidRateAlertNotifier @Inject constructor(
 ) : RateAlertNotifier {
 
     override fun notifyAlerts(alerts: List<TriggeredRateAlert>) {
-        if (alerts.isEmpty()) return
+        notifyAlertsWithResult(alerts)
+    }
+
+    override fun notifyAlertsWithResult(alerts: List<TriggeredRateAlert>): AlertDeliveryResult {
+        if (alerts.isEmpty()) return AlertDeliveryResult(emptySet())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+            if (!granted) {
+                return AlertDeliveryResult(
+                    deliveredTokens = emptySet(),
+                    failedTokens = alerts.mapTo(mutableSetOf()) { it.triggerToken() },
+                    permissionDenied = true
+                )
+            }
+        }
+
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) {
+            return AlertDeliveryResult(
+                deliveredTokens = emptySet(),
+                failedTokens = alerts.mapTo(mutableSetOf()) { it.triggerToken() },
+                permissionDenied = true
+            )
         }
 
         ensureChannel()
-        val manager = NotificationManagerCompat.from(context)
+        val deliveredTokens = mutableSetOf<String>()
+        val failedTokens = mutableSetOf<String>()
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -233,10 +280,20 @@ class AndroidRateAlertNotifier @Inject constructor(
 
             val codeBucket = abs(AlertCurrencies.normalizeCode(alert.code).hashCode()) % 400
             val notificationId = NOTIFICATION_ID_BASE + codeBucket * 2 + alert.alertType.ordinal
-            runCatching {
+            val posted = runCatching {
                 manager.notify(notificationId, notification)
+            }.isSuccess
+            if (posted) {
+                deliveredTokens.add(alert.triggerToken())
+            } else {
+                failedTokens.add(alert.triggerToken())
             }
         }
+        return AlertDeliveryResult(
+            deliveredTokens = deliveredTokens,
+            failedTokens = failedTokens,
+            permissionDenied = false
+        )
     }
 
     private fun ensureChannel() {

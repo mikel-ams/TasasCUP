@@ -1,5 +1,6 @@
 package com.example.domain.model
 
+import kotlinx.serialization.Serializable
 import java.io.File
 
 data class SemVer(
@@ -32,10 +33,71 @@ data class SemVer(
     }
 }
 
+enum class UpdateChannel(val wireValue: String) {
+    STABLE("stable"),
+    BETA("beta"),
+    INTERNAL("internal");
+
+    companion object {
+        fun fromWire(raw: String?): UpdateChannel? = when (raw?.trim()?.lowercase()) {
+            "stable" -> STABLE
+            "beta" -> BETA
+            "internal" -> INTERNAL
+            else -> null
+        }
+    }
+}
+
+@Serializable
+data class UpdateManifestApkDto(
+    val name: String = "",
+    val url: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = ""
+)
+
+@Serializable
+data class UpdateManifestDto(
+    val schemaVersion: Int = 0,
+    val applicationId: String = "",
+    val versionName: String = "",
+    val versionCode: Long = 0L,
+    val channel: String = "",
+    val publishedAt: String? = null,
+    val apk: UpdateManifestApkDto = UpdateManifestApkDto(),
+    val signingCertificateSha256: String = ""
+)
+
+data class UpdateManifest(
+    val schemaVersion: Int,
+    val applicationId: String,
+    val versionName: String,
+    val versionCode: Long,
+    val channel: UpdateChannel,
+    val publishedAt: String?,
+    val apkName: String,
+    val apkUrl: String,
+    val apkSizeBytes: Long,
+    val apkSha256: String,
+    val signingCertificateSha256: String
+)
+
+enum class AppUpdateErrorKind {
+    NETWORK,
+    NO_RELEASES,
+    INTEGRITY,
+    SIGNATURE,
+    COMPATIBILITY,
+    PERMISSION,
+    STORAGE,
+    INVALID_APK
+}
+
 data class GitHubApkAsset(
     val name: String,
     val downloadUrl: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val sha256: String? = null
 )
 
 data class GitHubReleaseInfo(
@@ -45,7 +107,11 @@ data class GitHubReleaseInfo(
     val body: String,
     val htmlUrl: String,
     val publishedAt: String?,
-    val apkAsset: GitHubApkAsset?
+    val apkAsset: GitHubApkAsset?,
+    val manifest: UpdateManifest? = null,
+    val versionCode: Long? = manifest?.versionCode,
+    val channel: UpdateChannel = manifest?.channel ?: UpdateChannel.STABLE,
+    val isPrerelease: Boolean = false
 )
 
 sealed interface AppUpdateState {
@@ -68,6 +134,7 @@ sealed interface AppUpdateState {
     data class Error(
         val message: String,
         val release: GitHubReleaseInfo? = null,
-        val isDownloadError: Boolean = false
+        val isDownloadError: Boolean = false,
+        val errorKind: AppUpdateErrorKind = AppUpdateErrorKind.NETWORK
     ) : AppUpdateState
 }

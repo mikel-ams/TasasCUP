@@ -276,12 +276,31 @@ object BccRatesParser {
             ?: return null
         val src = iframe.attr("src").trim()
         if (src.isBlank()) return null
-        return when {
-            src.startsWith("http://") || src.startsWith("https://") -> src
+        val candidate = when {
+            src.startsWith("https://", ignoreCase = true) -> src
+            src.startsWith("http://", ignoreCase = true) -> return null
             src.startsWith("//") -> "https:$src"
             src.startsWith("/") -> "https://www.bc.gob.cu$src"
+            src.contains("://") || src.contains(":") -> return null
             else -> "https://www.bc.gob.cu/$src"
         }
+        return candidate.takeIf { isAllowedBccHttpsUrl(it) }
+    }
+
+    fun isAllowedBccHttpsUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) {
+            return false
+        }
+        val uri = try {
+            java.net.URI(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "https" || uri.userInfo != null) return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+        return host == "bc.gob.cu" || host.endsWith(".bc.gob.cu")
     }
 
     private fun detectBccTimestamp(doc: Document, bodyText: String): Pair<ZonedDateTime, Boolean>? {

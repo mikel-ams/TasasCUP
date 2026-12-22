@@ -454,7 +454,7 @@ open class TasasCupApiDataSource(
             val responseResult = okHttpClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
                 val code = response.code
                 val retryAfterSec = parseRetryAfterSeconds(response)
-                val bodyString = response.body?.string().orEmpty()
+                val bodyString = readBoundedBody(response, MAX_JSON_RESPONSE_BYTES)
 
                 when {
                     response.isSuccessful -> {
@@ -498,10 +498,11 @@ open class TasasCupApiDataSource(
     ): Pair<ZonedDateTime, Boolean> {
         val lastFetchInstant = parseIsoInstantMillis(dto.lastSuccessfulFetch)
             ?.let(Instant::ofEpochMilli)
+        val maxAllowedInstant = fetchedAt.toInstant().plusSeconds(MAX_FUTURE_SKEW_SECONDS)
         val providerDate = parseLocalDate(dto.provider?.fecha)
         val providerTime = parseLocalTime(dto.provider?.hora)
         if (providerDate != null && providerTime != null) {
-            if (lastFetchInstant != null) {
+            if (lastFetchInstant != null && !lastFetchInstant.isAfter(maxAllowedInstant)) {
                 val localDateTime = LocalDateTime.of(providerDate, providerTime)
                 val asUtcMinus5 = localDateTime.toInstant(java.time.ZoneOffset.ofHours(-5))
                 val asUtcMinus4 = localDateTime.toInstant(java.time.ZoneOffset.ofHours(-4))
@@ -512,25 +513,64 @@ open class TasasCupApiDataSource(
                 }
             }
             val parsed = ZonedDateTime.of(providerDate, providerTime, HavanaTime.ZONE_ID)
+            if (parsed.toInstant().isAfter(maxAllowedInstant)) {
+                return fetchedAt to true
+            }
             return parsed.withZoneSameInstant(HavanaTime.displayZoneFor(parsed.toInstant())) to false
         }
         val windowHasta = dto.provider?.ventana?.hasta?.let(::parseSpaceDateTime)
         if (windowHasta != null) {
+            if (windowHasta.toInstant().isAfter(maxAllowedInstant)) {
+                return fetchedAt to true
+            }
             return windowHasta.withZoneSameInstant(HavanaTime.displayZoneFor(windowHasta.toInstant())) to false
         }
         if (providerDate != null) {
-            return providerDate.atTime(DAILY_SNAPSHOT_TIME).atZone(HavanaTime.ZONE_ID) to true
+            val dateTs = providerDate.atTime(DAILY_SNAPSHOT_TIME).atZone(HavanaTime.ZONE_ID)
+            return if (dateTs.toInstant().isAfter(maxAllowedInstant)) fetchedAt to true else dateTs to true
         }
-        if (lastFetchInstant != null) {
+        if (lastFetchInstant != null && !lastFetchInstant.isAfter(maxAllowedInstant)) {
             return lastFetchInstant.atZone(HavanaTime.displayZoneFor(lastFetchInstant)) to true
         }
         return fetchedAt to true
     }
 
-    private fun parseRetryAfterSeconds(response: Response): Long? {
-        val raw = response.header("Retry-After")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return raw.toLongOrNull()?.takeIf { it >= 0L }
+    private fun readBoundedBody(response: Response, maxBytes: Long): String {
+        val body = response.body ?: return ""
+        val declaredLength = body.contentLength()
+        if (declaredLength > maxBytes) {
+            throw IOException("Respuesta JSON excede el tamaño máximo permitido")
+        }
+        body.byteStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("Respuesta JSON excede el tamaño máximo permitido")
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
     }
+
+    internal fun parseRetryAfterValue(rawHeader: String?, nowInstant: Instant = clockNow().toInstant()): Long? {
+        val raw = rawHeader?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { return it.takeIf { secs -> secs >= 0L } }
+        return try {
+            val retryInstant = ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+            java.time.Duration.between(nowInstant, retryInstant).seconds.coerceAtLeast(0L)
+        } catch (_: DateTimeParseException) {
+            null
+        }
+    }
+
+    private fun parseRetryAfterSeconds(response: Response): Long? =
+        parseRetryAfterValue(response.header("Retry-After"))
 
     private fun parseLocalDate(raw: String?): LocalDate? {
         val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -580,6 +620,8 @@ open class TasasCupApiDataSource(
         private const val MAX_429_RETRIES = 1
         private const val DEFAULT_429_WAIT_SECONDS = 2L
         private const val MAX_429_WAIT_SECONDS = 10L
+        const val MAX_JSON_RESPONSE_BYTES: Long = 5L * 1024L * 1024L
+        private const val MAX_FUTURE_SKEW_SECONDS: Long = 2L * 60L * 60L
         private val DAILY_SNAPSHOT_TIME: LocalTime = LocalTime.of(12, 0)
         private val SPACE_DATE_TIME_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")

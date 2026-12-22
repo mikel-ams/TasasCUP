@@ -60,7 +60,7 @@ class SyncScheduler @Inject constructor(
 
         workManager.enqueueUniqueWork(
             SyncRatesWorker.UNIQUE_IMMEDIATE_WORK,
-            ExistingWorkPolicy.REPLACE,
+            ExistingWorkPolicy.KEEP,
             request
         )
     }

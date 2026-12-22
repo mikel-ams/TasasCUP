@@ -111,9 +111,12 @@ class SecureTokenStore(
             return
         }
         val encrypted = cipher.encrypt(normalized)
-        sharedPreferences.edit()
+        val committed = sharedPreferences.edit()
             .putString(KEY_ENCRYPTED_TOKEN, encrypted)
             .commit()
+        if (!committed) {
+            throw java.io.IOException("Failed to persist encrypted token")
+        }
     }
 
     @Synchronized
@@ -129,9 +132,12 @@ class SecureTokenStore(
 
     @Synchronized
     fun clearToken() {
-        sharedPreferences.edit()
+        val committed = sharedPreferences.edit()
             .remove(KEY_ENCRYPTED_TOKEN)
             .commit()
+        if (!committed) {
+            throw java.io.IOException("Failed to clear encrypted token")
+        }
     }
 
     companion object {

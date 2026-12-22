@@ -12,6 +12,33 @@ object AppIconSwitcher {
     const val DEFAULT_ALIAS = "com.example.MainActivityDefaultAlias"
     const val GRANATE_ALIAS = "com.example.MainActivityGranateAlias"
 
+    private val lock = Any()
+
+    @Volatile
+    private var pendingUseGranateIcon: Boolean? = null
+
+    /**
+     * Registra el icono deseado sin modificar los activity-alias mientras la app
+     * está en primer plano, evitando que Android cierre o reinicie la sesión activa.
+     */
+    fun scheduleIconSync(useGranateIcon: Boolean) {
+        pendingUseGranateIcon = useGranateIcon
+    }
+
+    /**
+     * Aplica el cambio de icono pendiente únicamente cuando la app pasa a segundo plano.
+     */
+    fun applyPendingIconSync(context: Context) {
+        val desired = synchronized(lock) {
+            val target = pendingUseGranateIcon ?: return
+            pendingUseGranateIcon = null
+            target
+        }
+        runCatching {
+            syncIcon(context.applicationContext, desired)
+        }
+    }
+
     fun syncIcon(context: Context, useGranateIcon: Boolean) {
         val pm = context.packageManager
         val pkg = context.packageName

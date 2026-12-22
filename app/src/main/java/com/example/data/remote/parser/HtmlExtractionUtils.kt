@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import org.jsoup.nodes.Document
+import com.example.util.HavanaTime
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -17,7 +18,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal object HtmlExtractionUtils {
-    val HAVANA: ZoneId = ZoneId.of("America/Havana")
+    val HAVANA: ZoneId = HavanaTime.ZONE_ID
     const val THIRTY_DAYS_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
 
     private val lenientJson = Json {

@@ -8,7 +8,9 @@ import kotlin.math.min
 import kotlin.random.Random
 
 internal const val STARTING_CASH = 1_000.0
-internal const val MAX_CANDLE_HISTORY = 32
+internal const val MAX_CANDLE_HISTORY = 48
+internal const val DEFAULT_TICKER = "HAB"
+internal val ORDER_QTY_OPTIONS = listOf(1, 3, 5, 10, 20, 50, 100, 0)
 internal const val GAME_PREFS_NAME = "elcambio_game_prefs"
 internal const val KEY_SEEN_TUTORIAL = "seen_tutorial"
 private const val KEY_LEVEL = "broker_level"
@@ -20,14 +22,29 @@ private const val KEY_TOTAL_TRADES = "broker_total_trades"
 private const val KEY_WINNING_TRADES = "broker_winning_trades"
 private const val KEY_BEST_PORTFOLIO = "broker_best_portfolio"
 
+private val LEGACY_TICKER_MAP = mapOf(
+    "CAFÉ" to "CAF",
+    "CAFE" to "CAF",
+    "SOLR" to "SOL",
+    "NUBE" to "HAB",
+    "BRIS" to "ENV"
+)
+
+internal fun migrateLegacyTicker(raw: String): String {
+    val clean = raw.trim().uppercase()
+    return LEGACY_TICKER_MAP[clean] ?: clean
+}
+
 internal data class CandlePoint(
     val open: Double,
     val high: Double,
     val low: Double,
     val close: Double,
-    val volume: Float
+    val volume: Float,
+    val timestampTick: Long = 0L
 ) {
     val isBullish: Boolean get() = close >= open
+    val changePct: Double get() = if (open > 0.0) ((close - open) / open) * 100.0 else 0.0
 }
 
 internal data class SimAsset(
@@ -37,7 +54,8 @@ internal data class SimAsset(
     val volatility: Double,
     val candles: List<CandlePoint>,
     val sharesOwned: Int = 0,
-    val avgCost: Double = 0.0
+    val avgCost: Double = 0.0,
+    val sectorRes: Int = R.string.game_sector_agro
 ) {
     val currentPrice: Double get() = candles.lastOrNull()?.close ?: basePrice
     val prevPrice: Double get() = if (candles.size >= 2) candles[candles.lastIndex - 1].close else basePrice
@@ -48,6 +66,34 @@ internal data class SimAsset(
     val sessionHigh: Double get() = candles.maxOfOrNull { it.high } ?: currentPrice
     val sessionLow: Double get() = candles.minOfOrNull { it.low } ?: currentPrice
     val prices: List<Double> get() = candles.map { it.close }
+    val avgVolume: Float get() = if (candles.isEmpty()) 0f else candles.map { it.volume }.average().toFloat()
+}
+
+internal fun computeSma(candles: List<CandlePoint>, period: Int = 5): List<Double?> {
+    if (candles.isEmpty() || period <= 0) return emptyList()
+    return candles.indices.map { idx ->
+        if (idx + 1 < period) {
+            null
+        } else {
+            var sum = 0.0
+            for (j in (idx - period + 1)..idx) {
+                sum += candles[j].close
+            }
+            sum / period
+        }
+    }
+}
+
+internal fun computeEma(candles: List<CandlePoint>, period: Int = 5): List<Double?> {
+    if (candles.isEmpty() || period <= 0) return emptyList()
+    val k = 2.0 / (period + 1)
+    val result = ArrayList<Double?>(candles.size)
+    var ema = candles.first().close
+    candles.forEachIndexed { idx, c ->
+        ema = if (idx == 0) c.close else c.close * k + ema * (1.0 - k)
+        result += if (idx + 1 < period) null else ema
+    }
+    return result
 }
 
 internal enum class BrokerTab { MARKET, MISSIONS, SKILLS }
@@ -72,7 +118,9 @@ internal enum class MissionKind {
     HOLD_TWO_ASSETS,
     PROFIT_TARGET,
     WIN_STREAK,
-    PORTFOLIO_GOAL
+    PORTFOLIO_GOAL,
+    SECTOR_DIVERSIFY,
+    HIGH_VOL_TRADE
 }
 
 internal data class BrokerMission(
@@ -82,11 +130,16 @@ internal data class BrokerMission(
     val target: Int,
     val progress: Int,
     val xpReward: Int,
-    val cashReward: Int
+    val cashReward: Int,
+    val subtitle: String = ""
 ) {
     val isDone: Boolean get() = progress >= target
+    val isAlmostDone: Boolean get() = !isDone && fraction >= 0.7f
     val fraction: Float get() = if (target > 0) (progress.toFloat() / target).coerceIn(0f, 1f) else 1f
 }
+
+internal fun missionStreakBonusPct(missionStreak: Int): Int =
+    (missionStreak.coerceAtLeast(0) * 10).coerceAtMost(50)
 
 internal data class RadarForecast(
     val ticker: String,
@@ -114,6 +167,32 @@ internal data class GameProgress(
     fun hasSkill(skill: BrokerSkill): Boolean = skill.id in unlockedSkills
 }
 
+internal data class GameSnapshot(
+    val assets: List<SimAsset>,
+    val selectedTicker: String,
+    val cash: Double,
+    val isPaused: Boolean,
+    val speed2x: Boolean,
+    val chartMode: ChartMode,
+    val showSma: Boolean,
+    val candleWindow: Int,
+    val orderQtyMode: Int,
+    val turboEnabled: Boolean,
+    val progress: GameProgress,
+    val missionRounds: List<Int>,
+    val missions: List<BrokerMission>,
+    val winStreak: Int,
+    val missionStreak: Int,
+    val cumulativeProfit: Double,
+    val newsTicker: String,
+    val tickCount: Long,
+    val savedAtMillis: Long
+) {
+    val investedValue: Double get() = assets.sumOf { it.sharesOwned * it.currentPrice }
+    val totalPortfolio: Double get() = cash + investedValue
+    val heldAssetsCount: Int get() = assets.count { it.sharesOwned > 0 }
+}
+
 internal fun xpForNextLevel(level: Int): Int = 100 + (level - 1) * 55
 
 internal fun loadGameProgress(prefs: SharedPreferences): GameProgress {
@@ -127,7 +206,8 @@ internal fun loadGameProgress(prefs: SharedPreferences): GameProgress {
         totalTrades = prefs.getInt(KEY_TOTAL_TRADES, 0).coerceAtLeast(0),
         winningTrades = prefs.getInt(KEY_WINNING_TRADES, 0).coerceAtLeast(0),
         bestPortfolio = prefs.getFloat(KEY_BEST_PORTFOLIO, STARTING_CASH.toFloat()).toDouble()
-            .coerceAtLeast(STARTING_CASH)
+            .takeIf { it.isFinite() }
+            ?.coerceAtLeast(STARTING_CASH) ?: STARTING_CASH
     )
 }
 
@@ -146,7 +226,7 @@ internal fun saveGameProgress(prefs: SharedPreferences, progress: GameProgress) 
 
 internal fun applyXp(progress: GameProgress, gainedXp: Int): Pair<GameProgress, Boolean> {
     var lvl = progress.level
-    var xp = progress.xp + gainedXp
+    var xp = progress.xp + gainedXp.coerceAtLeast(0)
     var sp = progress.skillPoints
     var leveledUp = false
     while (xp >= xpForNextLevel(lvl)) {
@@ -160,11 +240,13 @@ internal fun applyXp(progress: GameProgress, gainedXp: Int): Pair<GameProgress, 
 
 internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
     val scale = 1 + round / 2
-    return when ((slotId + round) % 6) {
+    val kindIndex = (slotId + round * 3) % 8
+    return when (kindIndex) {
         0 -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.EXECUTE_TRADES,
             title = "Ejecuta ${2 + scale} operaciones",
+            subtitle = "Compra o vende en cualquier mercado cubano",
             target = 2 + scale,
             progress = 0,
             xpReward = 40 + round * 10,
@@ -173,7 +255,8 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
         1 -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.WINNING_SELL,
-            title = "Cierra ${1 + round / 3} venta en ganancia",
+            title = "Cierra ${1 + round / 3} venta en verde",
+            subtitle = "Vende por encima de tu precio promedio",
             target = 1 + round / 3,
             progress = 0,
             xpReward = 55 + round * 10,
@@ -182,7 +265,8 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
         2 -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.HOLD_TWO_ASSETS,
-            title = "Diversifica en 2 activos a la vez",
+            title = "Mantén 2 activos a la vez",
+            subtitle = "Equilibra riesgo entre dos tickers",
             target = 2,
             progress = 0,
             xpReward = 45 + round * 8,
@@ -191,7 +275,8 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
         3 -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.PROFIT_TARGET,
-            title = "Gana +\$${20 * scale} acumulados en ventas",
+            title = "Suma +\$${20 * scale} en ventas ganadoras",
+            subtitle = "Aprovecha picos de noticia y tendencia",
             target = 20 * scale,
             progress = 0,
             xpReward = 65 + round * 12,
@@ -200,16 +285,38 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
         4 -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.WIN_STREAK,
-            title = "Logra racha de ${2 + (round / 4)} aciertos",
+            title = "Racha de ${2 + (round / 4)} aciertos seguidos",
+            subtitle = "Evita cerrar ventas en negativo",
             target = 2 + (round / 4),
             progress = 0,
             xpReward = 70 + round * 12,
             cashReward = 60 + round * 20
         )
+        5 -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.SECTOR_DIVERSIFY,
+            title = "Diversifica en 3 sectores cubanos",
+            subtitle = "Ej. Turismo, Agro, Energía o Logística",
+            target = 3,
+            progress = 0,
+            xpReward = 75 + round * 12,
+            cashReward = 65 + round * 18
+        )
+        6 -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.HIGH_VOL_TRADE,
+            title = "Opera tras ${1 + round / 4} noticia del mercado",
+            subtitle = "Reacciona rápido cuando sale un titular",
+            target = 1 + round / 4,
+            progress = 0,
+            xpReward = 60 + round * 10,
+            cashReward = 50 + round * 15
+        )
         else -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.PORTFOLIO_GOAL,
             title = "Lleva tu patrimonio a \$${1_060 + round * 55}",
+            subtitle = "Combina efectivo y posiciones abiertas",
             target = 1_060 + round * 55,
             progress = STARTING_CASH.toInt(),
             xpReward = 80 + round * 15,
@@ -219,17 +326,29 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
 }
 
 internal fun initialBrokerAssets(): List<SimAsset> = listOf(
-    SimAsset("CAFÉ", R.string.game_asset_cafe, 42.0, 0.06, seedCandles(42.0, 0.048, 1)),
-    SimAsset("SOLR", R.string.game_asset_solr, 85.0, 0.08, seedCandles(85.0, 0.058, 2)),
-    SimAsset("NUBE", R.string.game_asset_nube, 128.0, 0.072, seedCandles(128.0, 0.052, 3)),
-    SimAsset("BRIS", R.string.game_asset_bris, 24.0, 0.09, seedCandles(24.0, 0.065, 4))
+    SimAsset("HAB", R.string.game_asset_hab, 128.0, 0.070, seedCandles(128.0, 0.050, 1), sectorRes = R.string.game_sector_turismo),
+    SimAsset("TAB", R.string.game_asset_tab, 74.0, 0.064, seedCandles(74.0, 0.046, 2), sectorRes = R.string.game_sector_agro),
+    SimAsset("CAF", R.string.game_asset_caf, 42.0, 0.058, seedCandles(42.0, 0.044, 3), sectorRes = R.string.game_sector_agro),
+    SimAsset("AZÚ", R.string.game_asset_azu, 31.0, 0.068, seedCandles(31.0, 0.052, 4), sectorRes = R.string.game_sector_industria),
+    SimAsset("SOL", R.string.game_asset_sol, 88.0, 0.082, seedCandles(88.0, 0.058, 5), sectorRes = R.string.game_sector_energia),
+    SimAsset("ENV", R.string.game_asset_env, 24.0, 0.092, seedCandles(24.0, 0.064, 6), sectorRes = R.string.game_sector_logistica)
 )
+
+internal fun newsResForAsset(ticker: String, bullish: Boolean): Int = when (migrateLegacyTicker(ticker)) {
+    "HAB" -> if (bullish) R.string.game_news_hab_up else R.string.game_news_hab_down
+    "TAB" -> if (bullish) R.string.game_news_tab_up else R.string.game_news_tab_down
+    "CAF" -> if (bullish) R.string.game_news_caf_up else R.string.game_news_caf_down
+    "AZÚ" -> if (bullish) R.string.game_news_azu_up else R.string.game_news_azu_down
+    "SOL" -> if (bullish) R.string.game_news_sol_up else R.string.game_news_sol_down
+    "ENV" -> if (bullish) R.string.game_news_env_up else R.string.game_news_env_down
+    else -> if (bullish) R.string.game_news_surge else R.string.game_news_dip
+}
 
 private fun seedCandles(base: Double, vol: Double, seed: Int): List<CandlePoint> {
     val rng = Random(seed * 997 + 17)
     val list = mutableListOf<CandlePoint>()
     var open = base
-    repeat(22) {
+    for (i in 0 until 28) {
         val drift = (base - open) * 0.09
         val move = (rng.nextDouble() - 0.5) * 2.0 * vol * open + drift
         val close = (open + move).coerceIn(base * 0.45, base * 2.2)
@@ -238,7 +357,7 @@ private fun seedCandles(base: Double, vol: Double, seed: Int): List<CandlePoint>
         val high = max(open, close) + wickUp
         val low = (min(open, close) - wickDown).coerceAtLeast(base * 0.2)
         val volBar = (0.3f + (abs(move) / (open * vol)).toFloat() * 0.7f).coerceIn(0.15f, 1.0f)
-        list += CandlePoint(open, high, low, close, volBar)
+        list += CandlePoint(open, high, low, close, volBar, timestampTick = i.toLong() - 27L)
         open = close
     }
     return list
@@ -248,7 +367,8 @@ internal fun nextCandleFor(
     asset: SimAsset,
     rng: Random,
     catalystDirection: Double?,
-    shieldActive: Boolean
+    shieldActive: Boolean,
+    tickIndex: Long = 0L
 ): Pair<CandlePoint, Boolean> {
     val open = asset.currentPrice
     val reversion = (asset.basePrice - open) * 0.04
@@ -268,6 +388,6 @@ internal fun nextCandleFor(
     val high = max(open, close) + wickUp
     val low = (min(open, close) - wickDown).coerceAtLeast(max(1.0, asset.basePrice * 0.15))
     val volume = (0.22f + (body / max(0.01, open * asset.volatility)).toFloat() * 0.72f +
-        rng.nextFloat() * 0.18f).coerceIn(0.15f, 1.0f)
-    return CandlePoint(open, high, low, close, volume) to shielded
+        rng.nextFloat() * 0.18f + if (catalystDirection != null) 0.22f else 0f).coerceIn(0.15f, 1.0f)
+    return CandlePoint(open, high, low, close, volume, timestampTick = tickIndex) to shielded
 }

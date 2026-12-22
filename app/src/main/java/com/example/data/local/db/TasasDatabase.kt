@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OfficialHistoryEntity::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class TasasDatabase : RoomDatabase() {
     abstract fun tasasDao(): TasasDao

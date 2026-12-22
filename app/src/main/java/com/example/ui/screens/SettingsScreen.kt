@@ -122,6 +122,7 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccentPalette: (AppAccentPalette) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
+    onSetSnowfallEnabled: (Boolean) -> Unit = {},
     onSetRateAlertsEnabled: (Boolean) -> Unit,
     onUpdateRateAlertConfig: (
         code: String,
@@ -962,6 +963,34 @@ fun SettingsScreen(
                             onSetDynamicColor(it)
                         },
                         modifier = Modifier.testTag("settings_dynamic_color_switch")
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_snowfall_title),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_snowfall_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = prefs.snowfallEnabled,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSetSnowfallEnabled(it)
+                        },
+                        modifier = Modifier.testTag("settings_snowfall_switch")
                     )
                 }
             }

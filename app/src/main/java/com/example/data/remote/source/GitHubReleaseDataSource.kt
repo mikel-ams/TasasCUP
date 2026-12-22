@@ -1,8 +1,13 @@
 package com.example.data.remote.source
 
+import com.example.data.repository.UpdateDigestUtils
+import com.example.domain.model.AppUpdateErrorKind
 import com.example.domain.model.GitHubApkAsset
 import com.example.domain.model.GitHubReleaseInfo
 import com.example.domain.model.SemVer
+import com.example.domain.model.UpdateChannel
+import com.example.domain.model.UpdateManifest
+import com.example.domain.model.UpdateManifestDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -11,14 +16,22 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
+
+class AppUpdateException(
+    val kind: AppUpdateErrorKind,
+    override val message: String,
+    cause: Throwable? = null
+) : IOException(message, cause)
 
 @Serializable
 internal data class GitHubAssetDto(
@@ -50,7 +63,10 @@ class GitHubReleaseDataSource(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     private val baseApiUrl: String = DEFAULT_GITHUB_API_URL,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val requireHttps: Boolean = true,
+    private val allowedHosts: Set<String> = DEFAULT_ALLOWED_HOSTS,
+    private val maxDownloadBytes: Long = MAX_APK_DOWNLOAD_BYTES
 ) {
     @Inject
     constructor(
@@ -60,56 +76,156 @@ class GitHubReleaseDataSource(
         okHttpClient = okHttpClient,
         json = json,
         baseApiUrl = DEFAULT_GITHUB_API_URL,
-        ioDispatcher = Dispatchers.IO
+        ioDispatcher = Dispatchers.IO,
+        requireHttps = true,
+        allowedHosts = DEFAULT_ALLOWED_HOSTS,
+        maxDownloadBytes = MAX_APK_DOWNLOAD_BYTES
     )
 
-    suspend fun fetchLatestRelease(): GitHubReleaseInfo {
-        val url = "${baseApiUrl.trimEnd('/')}/repos/$REPO_SLUG/releases/latest"
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "elCAMBIO-Android")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .get()
+    private val noRedirectClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
-
-        val bodyText = okHttpClient.newCall(request).awaitResponse().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("GitHub API HTTP ${response.code}")
-            }
-            response.body?.string() ?: throw IOException("Empty GitHub release response")
-        }
-
-        return parseReleaseJson(bodyText)
     }
 
-    internal fun parseReleaseJson(rawJson: String): GitHubReleaseInfo {
-        val dto = json.decodeFromString(GitHubReleaseDto.serializer(), rawJson)
-        if (dto.draft || dto.prerelease) {
-            throw IllegalStateException("Release is draft or prerelease")
+    suspend fun fetchLatestRelease(
+        expectedChannel: UpdateChannel = UpdateChannel.STABLE
+    ): GitHubReleaseInfo {
+        val url = "${baseApiUrl.trimEnd('/')}/repos/$REPO_SLUG/releases/latest"
+        val bodyText = executeValidatedGet(
+            url = url,
+            accept = "application/vnd.github+json",
+            extraHeaders = mapOf("X-GitHub-Api-Version" to "2022-11-28"),
+            maxBytes = MAX_JSON_RESPONSE_BYTES
+        ) { response ->
+            if (response.code == 404) {
+                throw AppUpdateException(
+                    kind = AppUpdateErrorKind.NO_RELEASES,
+                    message = "No public releases found"
+                )
+            }
+            if (!response.isSuccessful) {
+                throw AppUpdateException(
+                    kind = AppUpdateErrorKind.NETWORK,
+                    message = "GitHub API HTTP ${response.code}"
+                )
+            }
+            readBodyBounded(response, MAX_JSON_RESPONSE_BYTES)
         }
+
+        val dto = try {
+            json.decodeFromString(GitHubReleaseDto.serializer(), bodyText)
+        } catch (t: Throwable) {
+            throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Malformed GitHub release JSON", t)
+        }
+
+        val manifestAsset = dto.assets.firstOrNull { asset ->
+            asset.name.trim().equals(MANIFEST_FILE_NAME, ignoreCase = true) &&
+                isAllowedUrl(asset.browserDownloadUrl.trim())
+        }
+        val manifest = if (manifestAsset != null) {
+            fetchManifestSafely(manifestAsset.browserDownloadUrl.trim())
+        } else {
+            null
+        }
+
+        return buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
+    }
+
+    internal fun parseReleaseJson(
+        rawJson: String,
+        manifest: UpdateManifest? = null,
+        expectedChannel: UpdateChannel = UpdateChannel.STABLE
+    ): GitHubReleaseInfo {
+        val dto = json.decodeFromString(GitHubReleaseDto.serializer(), rawJson)
+        return buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
+    }
+
+    internal fun parseManifestJson(rawJson: String): UpdateManifest {
+        val dto = json.decodeFromString(UpdateManifestDto.serializer(), rawJson)
+        if (dto.schemaVersion != SUPPORTED_MANIFEST_SCHEMA) {
+            throw AppUpdateException(
+                AppUpdateErrorKind.COMPATIBILITY,
+                "Unsupported manifest schemaVersion: ${dto.schemaVersion}"
+            )
+        }
+        val channel = UpdateChannel.fromWire(dto.channel)
+            ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Unknown manifest channel: ${dto.channel}")
+        val apkUrl = dto.apk.url.trim()
+        if (!isAllowedUrl(apkUrl)) {
+            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest APK URL is not allowed")
+        }
+        val normalizedApkSha = UpdateDigestUtils.normalizeSha256(dto.apk.sha256)
+            ?: throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Manifest APK SHA-256 is invalid")
+        val normalizedCertSha = UpdateDigestUtils.normalizeSha256(dto.signingCertificateSha256)
+            ?: throw AppUpdateException(AppUpdateErrorKind.SIGNATURE, "Manifest signing certificate SHA-256 is invalid")
+        if (dto.applicationId.isBlank() || dto.versionName.isBlank() || dto.versionCode < 1L) {
+            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest metadata incomplete")
+        }
+        return UpdateManifest(
+            schemaVersion = dto.schemaVersion,
+            applicationId = dto.applicationId.trim(),
+            versionName = dto.versionName.trim(),
+            versionCode = dto.versionCode,
+            channel = channel,
+            publishedAt = dto.publishedAt?.trim()?.takeIf { it.isNotEmpty() },
+            apkName = dto.apk.name.trim(),
+            apkUrl = apkUrl,
+            apkSizeBytes = dto.apk.sizeBytes.coerceAtLeast(0L),
+            apkSha256 = normalizedApkSha,
+            signingCertificateSha256 = normalizedCertSha
+        )
+    }
+
+    private fun buildReleaseInfo(
+        dto: GitHubReleaseDto,
+        manifest: UpdateManifest?,
+        expectedChannel: UpdateChannel
+    ): GitHubReleaseInfo {
+        if (dto.draft) {
+            throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Release is draft")
+        }
+        if (expectedChannel == UpdateChannel.STABLE && dto.prerelease) {
+            throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Prerelease ignored on stable channel")
+        }
+        if (manifest != null && manifest.channel != expectedChannel) {
+            throw AppUpdateException(
+                AppUpdateErrorKind.COMPATIBILITY,
+                "Manifest channel ${manifest.channel} does not match $expectedChannel"
+            )
+        }
+
         val tagName = dto.tagName.trim()
         val version = SemVer.parse(tagName)
-            ?: throw IllegalStateException("Invalid release tag version: $tagName")
+            ?: throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Invalid release tag version: $tagName")
 
-        val validHtmlUrl = dto.htmlUrl.trim().takeIf(::isSafeHttpUrl)
+        val validHtmlUrl = dto.htmlUrl.trim().takeIf(::isAllowedUrl)
             ?: "$RELEASES_PAGE_URL/tag/$tagName"
 
-        val apkCandidates = dto.assets.filter { asset ->
-            asset.name.trim().endsWith(".apk", ignoreCase = true) &&
-                isSafeHttpUrl(asset.browserDownloadUrl.trim())
-        }
-        val selectedAssetDto = apkCandidates.firstOrNull { asset ->
-            asset.name.contains("release", ignoreCase = true) ||
-                asset.contentType.equals(APK_MIME_TYPE, ignoreCase = true)
-        } ?: apkCandidates.firstOrNull()
-
-        val apkAsset = selectedAssetDto?.let { asset ->
+        val apkAsset = if (manifest != null) {
             GitHubApkAsset(
-                name = asset.name.trim(),
-                downloadUrl = asset.browserDownloadUrl.trim(),
-                sizeBytes = asset.size.coerceAtLeast(0L)
+                name = manifest.apkName,
+                downloadUrl = manifest.apkUrl,
+                sizeBytes = manifest.apkSizeBytes,
+                sha256 = manifest.apkSha256
             )
+        } else {
+            val apkCandidates = dto.assets.filter { asset ->
+                asset.name.trim().endsWith(".apk", ignoreCase = true) &&
+                    isAllowedUrl(asset.browserDownloadUrl.trim())
+            }
+            val selected = apkCandidates.firstOrNull { asset ->
+                asset.name.contains("release", ignoreCase = true) ||
+                    asset.contentType.equals(APK_MIME_TYPE, ignoreCase = true)
+            } ?: apkCandidates.firstOrNull()
+            selected?.let { asset ->
+                GitHubApkAsset(
+                    name = asset.name.trim(),
+                    downloadUrl = asset.browserDownloadUrl.trim(),
+                    sizeBytes = asset.size.coerceAtLeast(0L)
+                )
+            }
         }
 
         return GitHubReleaseInfo(
@@ -119,8 +235,35 @@ class GitHubReleaseDataSource(
             body = dto.body.trim(),
             htmlUrl = validHtmlUrl,
             publishedAt = dto.publishedAt?.trim()?.takeIf { it.isNotEmpty() },
-            apkAsset = apkAsset
+            apkAsset = apkAsset,
+            manifest = manifest,
+            versionCode = manifest?.versionCode,
+            channel = manifest?.channel ?: if (dto.prerelease) UpdateChannel.BETA else UpdateChannel.STABLE,
+            isPrerelease = dto.prerelease
         )
+    }
+
+    private suspend fun fetchManifestSafely(url: String): UpdateManifest? {
+        return try {
+            val raw = executeValidatedGet(
+                url = url,
+                accept = "application/json",
+                extraHeaders = emptyMap(),
+                maxBytes = MAX_JSON_RESPONSE_BYTES
+            ) { response ->
+                if (!response.isSuccessful) {
+                    throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Manifest HTTP ${response.code}")
+                }
+                readBodyBounded(response, MAX_JSON_RESPONSE_BYTES)
+            }
+            parseManifestJson(raw)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: AppUpdateException) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     suspend fun downloadApk(
@@ -128,27 +271,38 @@ class GitHubReleaseDataSource(
         targetFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit
     ) {
-        if (!isSafeHttpUrl(asset.downloadUrl)) {
-            throw IllegalArgumentException("Unsupported download URL scheme")
+        if (!isAllowedUrl(asset.downloadUrl)) {
+            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Disallowed download URL or scheme")
         }
-        val request = Request.Builder()
-            .url(asset.downloadUrl)
-            .header("Accept", "application/octet-stream")
-            .header("User-Agent", "elCAMBIO-Android")
-            .get()
-            .build()
+        if (asset.sizeBytes > maxDownloadBytes) {
+            throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "APK exceeds maximum allowed download size")
+        }
 
-        okHttpClient.newCall(request).awaitResponse().use { response ->
+        executeValidatedGet(
+            url = asset.downloadUrl,
+            accept = "application/octet-stream",
+            extraHeaders = emptyMap(),
+            maxBytes = maxDownloadBytes
+        ) { response ->
             if (!response.isSuccessful) {
-                throw IOException("APK download HTTP ${response.code}")
+                throw AppUpdateException(AppUpdateErrorKind.NETWORK, "APK download HTTP ${response.code}")
             }
-            val body = response.body ?: throw IOException("Empty APK download body")
+            val body = response.body
+                ?: throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty APK download body")
             val contentLength = body.contentLength().takeIf { it > 0L }
                 ?: asset.sizeBytes.takeIf { it > 0L }
+            if (contentLength != null && contentLength > maxDownloadBytes) {
+                throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response exceeds maximum APK size")
+            }
 
             withContext(ioDispatcher) {
-                targetFile.parentFile?.mkdirs()
-                val tempFile = File(targetFile.parentFile, "${targetFile.name}.part")
+                val parent = targetFile.parentFile ?: throw AppUpdateException(AppUpdateErrorKind.STORAGE, "Missing target dir")
+                parent.mkdirs()
+                val requiredSpace = (contentLength ?: MIN_FREE_SPACE_BYTES) + STORAGE_SAFETY_MARGIN_BYTES
+                if (parent.usableSpace > 0L && parent.usableSpace < requiredSpace) {
+                    throw AppUpdateException(AppUpdateErrorKind.STORAGE, "Insufficient storage for APK download")
+                }
+                val tempFile = File(parent, "${targetFile.name}.part")
                 try {
                     body.byteStream().use { input ->
                         tempFile.outputStream().use { output ->
@@ -160,8 +314,11 @@ class GitHubReleaseDataSource(
                                 coroutineContext.ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
-                                output.write(buffer, 0, read)
                                 downloaded += read
+                                if (downloaded > maxDownloadBytes) {
+                                    throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Downloaded bytes exceeded limit")
+                                }
+                                output.write(buffer, 0, read)
                                 if (downloaded - lastReportBytes >= PROGRESS_STEP_BYTES) {
                                     lastReportBytes = downloaded
                                     onProgress(downloaded, contentLength)
@@ -189,9 +346,87 @@ class GitHubReleaseDataSource(
         }
     }
 
-    private fun isSafeHttpUrl(url: String): Boolean {
-        val parsed = url.toHttpUrlOrNull() ?: return false
-        return parsed.scheme == "https" || parsed.scheme == "http"
+    private suspend fun <T> executeValidatedGet(
+        url: String,
+        accept: String,
+        extraHeaders: Map<String, String>,
+        maxBytes: Long,
+        consumer: suspend (Response) -> T
+    ): T {
+        var currentUrl = url
+        var redirects = 0
+        while (true) {
+            if (!isAllowedUrl(currentUrl)) {
+                throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Blocked disallowed URL or redirect target")
+            }
+            val requestBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("Accept", accept)
+                .header("User-Agent", "elCAMBIO-Android")
+                .get()
+            extraHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
+
+            val response = noRedirectClient.newCall(requestBuilder.build()).awaitResponse()
+            val code = response.code
+            if (code in 300..399) {
+                val location = response.header("Location")
+                response.close()
+                if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) {
+                    throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Invalid or too many redirects")
+                }
+                val baseParsed = currentUrl.toHttpUrlOrNull()
+                val nextUrl = baseParsed?.resolve(location)?.toString()
+                    ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Unresolvable redirect URL")
+                if (!isAllowedUrl(nextUrl)) {
+                    throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Redirect target host or scheme not allowed")
+                }
+                currentUrl = nextUrl
+                redirects++
+                continue
+            }
+
+            return response.use { resp ->
+                if (resp.body?.contentLength()?.let { it > maxBytes } == true) {
+                    throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response body exceeds size limit")
+                }
+                consumer(resp)
+            }
+        }
+    }
+
+    private fun readBodyBounded(response: Response, maxBytes: Long): String {
+        val body = response.body ?: throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty response body")
+        val bytes = body.byteStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "JSON response exceeded size limit")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        val text = String(bytes, Charsets.UTF_8)
+        if (text.isBlank()) throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty response body")
+        return text
+    }
+
+    internal fun isAllowedUrl(url: String): Boolean {
+        val parsed: HttpUrl = url.toHttpUrlOrNull() ?: return false
+        val schemeOk = if (requireHttps) {
+            parsed.scheme == "https"
+        } else {
+            parsed.scheme == "https" || (parsed.scheme == "http" && parsed.host in LOOPBACK_HOSTS)
+        }
+        if (!schemeOk) return false
+        val host = parsed.host.lowercase()
+        if (host in allowedHosts) return true
+        return !requireHttps && host in LOOPBACK_HOSTS
     }
 
     companion object {
@@ -200,7 +435,21 @@ class GitHubReleaseDataSource(
         const val REPO_SLUG = "$REPO_OWNER/$REPO_NAME"
         const val DEFAULT_GITHUB_API_URL = "https://api.github.com"
         const val RELEASES_PAGE_URL = "https://github.com/$REPO_SLUG/releases"
+        const val MANIFEST_FILE_NAME = "update-manifest.json"
+        const val SUPPORTED_MANIFEST_SCHEMA = 1
+        const val MAX_APK_DOWNLOAD_BYTES = 100L * 1024L * 1024L
+        const val MAX_JSON_RESPONSE_BYTES = 2L * 1024L * 1024L
+        private const val MIN_FREE_SPACE_BYTES = 15L * 1024L * 1024L
+        private const val STORAGE_SAFETY_MARGIN_BYTES = 4L * 1024L * 1024L
+        private const val MAX_REDIRECTS = 5
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val PROGRESS_STEP_BYTES = 32L * 1024L
+        private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost")
+        val DEFAULT_ALLOWED_HOSTS: Set<String> = setOf(
+            "api.github.com",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        )
     }
 }

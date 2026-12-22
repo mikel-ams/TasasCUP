@@ -111,6 +111,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setSnowfallEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setSnowfallEnabled(enabled)
+        }
+    }
+
     private suspend fun updateWidgetsSafely() {
         try {
             widgetUpdater.updateAllWidgets()

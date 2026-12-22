@@ -205,6 +205,7 @@ fun HomeScreen(
     onOpenDetail: (String?) -> Unit,
     onNavigateToConverter: (String) -> Unit,
     onDismissError: () -> Unit,
+    onOpenStockGame: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -768,19 +769,23 @@ fun HomeScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(brandShape)
-                            .background(if (useGranateIcon) Color(0xFFFDF2F4) else Color(0xFFEBF3FD))
+                            .background(if (useGranateIcon) Color(0xFFFDF2F4) else Color(0xFFF4F7FB))
                             .glassTopHighlight(shape = brandShape, fadeDistance = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
                             painter = painterResource(
-                                id = if (useGranateIcon) R.drawable.ic_brand_badge_granate else R.drawable.ic_brand_badge
+                                id = if (useGranateIcon) {
+                                    R.drawable.ic_brand_badge_granate
+                                } else {
+                                    R.drawable.ic_brand_badge
+                                }
                             ),
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(2.dp)
+                                .padding(4.dp)
                         )
                     }
                 }
@@ -934,6 +939,21 @@ fun HomeScreen(
                         icon = { Icon(Icons.Rounded.Share, contentDescription = null) },
                         text = { Text(stringResource(R.string.home_share_rates)) },
                         modifier = Modifier.testTag("fab_share_rates")
+                    )
+                    FloatingActionButtonMenuItem(
+                        onClick = {
+                            fabExpanded = false
+                            onOpenStockGame()
+                        },
+                        icon = {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_broker_logo_mono),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        text = { Text(stringResource(R.string.game_title)) },
+                        modifier = Modifier.testTag("fab_open_game")
                     )
                 }
             }

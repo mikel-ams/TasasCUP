@@ -203,6 +203,7 @@ class RateAlertAndUiDefaultsTest {
             cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
             bccDataSource = null,
             widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
+            clockMillis = { now.toInstant().toEpochMilli() },
             rateAlertNotifier = fakeNotifier
         )
 
@@ -371,6 +372,7 @@ class RateAlertAndUiDefaultsTest {
             cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
             bccDataSource = null,
             widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
+            clockMillis = { day.plusMinutes(5).toInstant().toEpochMilli() },
             rateAlertNotifier = object : RateAlertNotifier {
                 override fun notifyAlerts(alerts: List<TriggeredRateAlert>) {
                     delivered += alerts

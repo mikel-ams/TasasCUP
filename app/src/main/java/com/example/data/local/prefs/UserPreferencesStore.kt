@@ -43,6 +43,7 @@ class UserPreferencesStore(
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val SNOWFALL_ENABLED = booleanPreferencesKey("snowfall_enabled")
         val INCLUDE_BCC_OFFICIAL = booleanPreferencesKey("include_bcc_official")
         val LEGACY_EL_TOQUE_API_KEY = stringPreferencesKey("el_toque_api_key")
         val CUBADIVISAS_ETAG = stringPreferencesKey("cubadivisas_etag")
@@ -121,6 +122,7 @@ class UserPreferencesStore(
                 prefs[Keys.ACCENT_PALETTE] ?: AppAccentPalette.CARIBE_TEAL.id
             ),
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
+            snowfallEnabled = prefs[Keys.SNOWFALL_ENABLED] ?: true,
             includeBccOfficial = prefs[Keys.INCLUDE_BCC_OFFICIAL] ?: true,
             cubaDivisasEtag = prefs[Keys.CUBADIVISAS_ETAG],
             cubaDivisasLastModified = prefs[Keys.CUBADIVISAS_LAST_MODIFIED],
@@ -182,6 +184,10 @@ class UserPreferencesStore(
 
     suspend fun setUseDynamicColor(enabled: Boolean) {
         dataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setSnowfallEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SNOWFALL_ENABLED] = enabled }
     }
 
     suspend fun setIncludeBccOfficial(enabled: Boolean) {

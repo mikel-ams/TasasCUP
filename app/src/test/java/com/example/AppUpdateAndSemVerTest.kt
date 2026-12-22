@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.remote.source.GitHubReleaseDataSource
+import com.example.data.repository.ApkVerificationResult
+import com.example.data.repository.ApkVerifier
 import com.example.data.repository.AppUpdateManager
 import com.example.domain.model.AppUpdateState
 import com.example.domain.model.SemVer
@@ -39,6 +41,22 @@ class AppUpdateAndSemVerTest {
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .build()
+
+    private val passThroughVerifier = object : ApkVerifier {
+        override fun verify(
+            apkFile: java.io.File,
+            expectedPackageName: String,
+            expectedSizeBytes: Long,
+            expectedSha256: String?,
+            installedVersionCode: Long,
+            requireStrictlyNewerVersionCode: Boolean,
+            expectedSigningCertSha256FromManifest: String?
+        ): ApkVerificationResult = ApkVerificationResult.Valid(
+            packageName = expectedPackageName,
+            versionCode = installedVersionCode + 1L,
+            signingCertSha256s = setOf("a".repeat(64))
+        )
+    }
 
     @Test
     fun `SemVer parses 2-part and 3-part tags and compares accurately`() {
@@ -146,25 +164,32 @@ class AppUpdateAndSemVerTest {
             }
             server.start()
 
-            val dataSource = GitHubReleaseDataSource(testOkHttpClient(), json, baseApiUrl = baseUrl)
+            val dataSource = GitHubReleaseDataSource(
+                okHttpClient = testOkHttpClient(),
+                json = json,
+                baseApiUrl = baseUrl,
+                requireHttps = false
+            )
 
             // 1) Ya actualizado si la versión local >= remota
             val upToDateManager = AppUpdateManager(
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.5.0" },
-                installPermissionChecker = { true }
+                installPermissionChecker = { true },
+                apkVerifier = passThroughVerifier
             )
             upToDateManager.checkForUpdates()
             assertTrue(upToDateManager.state.value is AppUpdateState.UpToDate)
 
-            // 2) Permiso concedido: descarga APK sin SHA-256 y solicita auto-instalación
+            // 2) Permiso concedido: descarga APK y solicita auto-instalación
             var permissionGranted = true
             val updateManager = AppUpdateManager(
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.0" },
-                installPermissionChecker = { permissionGranted }
+                installPermissionChecker = { permissionGranted },
+                apkVerifier = passThroughVerifier
             )
             val autoInstallDeferred = async { updateManager.autoInstallRequests.first() }
             updateManager.checkForUpdates()
@@ -191,7 +216,8 @@ class AppUpdateAndSemVerTest {
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.0" },
-                installPermissionChecker = { permissionGranted }
+                installPermissionChecker = { permissionGranted },
+                apkVerifier = passThroughVerifier
             )
             gatedManager.checkForUpdates()
             gatedManager.downloadUpdate()
@@ -220,12 +246,18 @@ class AppUpdateAndSemVerTest {
             }
             server.start()
 
-            val dataSource = GitHubReleaseDataSource(testOkHttpClient(), json, baseApiUrl = baseUrl)
+            val dataSource = GitHubReleaseDataSource(
+                okHttpClient = testOkHttpClient(),
+                json = json,
+                baseApiUrl = baseUrl,
+                requireHttps = false
+            )
             val manager = AppUpdateManager(
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.0" },
-                installPermissionChecker = { true }
+                installPermissionChecker = { true },
+                apkVerifier = passThroughVerifier
             )
             manager.checkForUpdates()
             assertTrue(manager.state.value is AppUpdateState.Error)
@@ -235,7 +267,8 @@ class AppUpdateAndSemVerTest {
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { throw CancellationException("cancelled") },
-                installPermissionChecker = { true }
+                installPermissionChecker = { true },
+                apkVerifier = passThroughVerifier
             )
             // HTTP 500 throws before currentVersionProvider, so use valid JSON server for cancellation test
             server.removeContext("/repos/mikel-ams/TasasCUP/releases/latest")

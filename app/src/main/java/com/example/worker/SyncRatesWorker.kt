@@ -12,6 +12,7 @@ import com.example.data.repository.WidgetUpdater
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 @HiltWorker
@@ -44,8 +45,14 @@ class SyncRatesWorker @AssistedInject constructor(
             forceRefresh: Boolean,
             runAttemptCount: Int
         ): ListenableWorker.Result {
+            val wasWidgetLoading = runCatching {
+                preferencesStore.isWidgetLoadingFlow.first()
+            }.getOrDefault(false)
+            var syncResult: SyncResult? = null
             return try {
-                when (ratesRepository.syncRates(forceRefresh = forceRefresh)) {
+                val result = ratesRepository.syncRates(forceRefresh = forceRefresh)
+                syncResult = result
+                when (result) {
                     is SyncResult.Updated, is SyncResult.UpToDate -> ListenableWorker.Result.success()
                     is SyncResult.Failure -> {
                         if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
@@ -57,8 +64,15 @@ class SyncRatesWorker @AssistedInject constructor(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    runCatching { preferencesStore.setWidgetLoading(false) }
-                    runCatching { widgetUpdater.updateAllWidgets() }
+                    if (wasWidgetLoading) {
+                        runCatching { preferencesStore.setWidgetLoading(false) }
+                    }
+                    val needsWidgetRefresh = wasWidgetLoading ||
+                        syncResult == null ||
+                        syncResult is SyncResult.Failure
+                    if (needsWidgetRefresh) {
+                        runCatching { widgetUpdater.updateAllWidgets() }
+                    }
                 }
             }
         }

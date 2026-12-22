@@ -155,6 +155,7 @@ data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentPalette: AppAccentPalette = AppAccentPalette.CARIBE_TEAL,
     val useDynamicColor: Boolean = false,
+    val snowfallEnabled: Boolean = true,
     val includeBccOfficial: Boolean = true,
     val cubaDivisasEtag: String? = null,
     val cubaDivisasLastModified: String? = null,

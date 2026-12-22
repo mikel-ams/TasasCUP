@@ -64,7 +64,7 @@ class BccRatesDataSource @Inject constructor(
                 if (!response.isSuccessful) {
                     return null
                 }
-                val body = response.body?.string()?.takeIf { it.isNotBlank() } ?: return null
+                val body = readBodyBounded(response).takeIf { it.isNotBlank() } ?: return null
                 val etag = response.header("ETag")
                 val lastModified = response.header("Last-Modified")
                 val historyPoints = fetchApiHistoryMultiCurrencySafely(nowHavana)
@@ -105,7 +105,7 @@ class BccRatesDataSource @Inject constructor(
                         .build()
                     okHttpClient.newCall(request).awaitResponse().use { response ->
                         if (!response.isSuccessful) return@use emptyList()
-                        val raw = response.body?.string()?.takeIf { it.isNotBlank() } ?: return@use emptyList()
+                        val raw = readBodyBounded(response).takeIf { it.isNotBlank() } ?: return@use emptyList()
                         BccRatesParser.parseHistoryJson(
                             jsonRaw = raw,
                             referenceTs = nowHavana,
@@ -140,7 +140,7 @@ class BccRatesDataSource @Inject constructor(
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} desde bc.gob.cu")
             }
-            val html = response.body?.string()
+            val html = readBodyBounded(response).takeIf { it.isNotBlank() }
                 ?: throw IOException("Respuesta vacía desde bc.gob.cu")
             val etag = response.header("ETag")
             val lastModified = response.header("Last-Modified")
@@ -164,14 +164,19 @@ class BccRatesDataSource @Inject constructor(
     }
 
     private suspend fun fetchSimpleText(url: String): String? {
+        if (!BccRatesParser.isAllowedBccHttpsUrl(url)) return null
+        val noRedirectClient = okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", MOBILE_USER_AGENT)
                 .header("Accept", "text/html,application/json,*/*")
                 .build()
-            okHttpClient.newCall(req).awaitResponse().use { resp ->
-                if (resp.isSuccessful) resp.body?.string()?.takeIf { it.isNotBlank() } else null
+            noRedirectClient.newCall(req).awaitResponse().use { resp ->
+                if (resp.isSuccessful) readBodyBounded(resp).takeIf { it.isNotBlank() } else null
             }
         } catch (ce: CancellationException) {
             throw ce

@@ -82,6 +82,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -109,6 +111,7 @@ import com.example.ui.screens.ConverterScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StockMiniGameOverlay
 import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.ConverterViewModel
@@ -178,6 +181,7 @@ fun TasasCupApp(
     widthSizeClass: WindowWidthSizeClass,
     initialTabExtra: String? = null,
     onConsumeTabExtra: () -> Unit = {},
+    snowfallEnabled: Boolean = true,
     homeViewModel: HomeViewModel = hiltViewModel(),
     historyViewModel: HistoryViewModel = hiltViewModel(),
     converterViewModel: ConverterViewModel = hiltViewModel(),
@@ -199,6 +203,7 @@ fun TasasCupApp(
     val installLaunchErrorMsg = stringResource(R.string.updates_install_launch_error)
     val isOnHome = currentDestination?.hasRoute<HomeRoute>() == true
     var pendingPrimaryCurrency by rememberSaveable { mutableStateOf<String?>(null) }
+    var showStockGameFromFab by rememberSaveable { mutableStateOf(false) }
     val detailCache = remember { DetailOverlayCache() }
 
     fun launchApkInstaller(apkFile: File) {
@@ -423,7 +428,8 @@ fun TasasCupApp(
                                     converterViewModel.selectCurrency(code)
                                     navigateTo(ConverterRoute)
                                 },
-                                onDismissError = homeViewModel::dismissError
+                                onDismissError = homeViewModel::dismissError,
+                                onOpenStockGame = { showStockGameFromFab = true }
                             )
                         }
 
@@ -467,6 +473,7 @@ fun TasasCupApp(
                                 onSetThemeMode = settingsViewModel::setThemeMode,
                                 onSetAccentPalette = settingsViewModel::setAccentPalette,
                                 onSetDynamicColor = settingsViewModel::setDynamicColor,
+                                onSetSnowfallEnabled = settingsViewModel::setSnowfallEnabled,
                                 onSetRateAlertsEnabled = settingsViewModel::setRateAlertsEnabled,
                                 onUpdateRateAlertConfig = settingsViewModel::updateRateAlertConfig,
                                 onSetIncludeBccOfficial = settingsViewModel::setIncludeBccOfficial,
@@ -493,6 +500,13 @@ fun TasasCupApp(
                             )
                         }
                     }
+
+                    // Los copos se dibujan dentro de hazeSource para caer detrás de la barra flotante
+                    // y del desenfoque progresivo inferior (visibles difuminados bajo el cristal).
+                    com.example.ui.components.SnowfallOverlay(
+                        enabled = snowfallEnabled,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
 
@@ -563,6 +577,18 @@ fun TasasCupApp(
                         },
                         onDismiss = { pendingPrimaryCurrency = null }
                     )
+                }
+
+                if (showStockGameFromFab) {
+                    Dialog(
+                        onDismissRequest = { showStockGameFromFab = false },
+                        properties = DialogProperties(
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false
+                        )
+                    ) {
+                        StockMiniGameOverlay(onDismiss = { showStockGameFromFab = false })
+                    }
                 }
             }
         }

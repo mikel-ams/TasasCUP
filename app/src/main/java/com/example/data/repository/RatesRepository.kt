@@ -27,6 +27,8 @@ import com.example.notifications.RateAlertNotifier
 import com.example.util.HavanaTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -108,6 +110,7 @@ class RatesRepository(
 
     private val syncMutex = Mutex()
     private val historyMutex = Mutex()
+    private val persistenceMutex = Mutex()
 
     fun observeLatestRates(): Flow<RatesBundle?> {
         val recentEntriesFlow = dao.observeLatestInformalSnapshot().flatMapLatest { informalSnap ->
@@ -142,13 +145,13 @@ class RatesRepository(
 
             val informalList = informalSnap?.informalRates.orEmpty().map { entity ->
                 val historicalRange = rangesByCode[entity.code]
+                val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
                 RateEntry(
                     code = entity.code,
                     name = entity.name,
                     cup = entity.cup,
                     delta24h = entity.delta24h,
-                    timestamp = Instant.ofEpochMilli(entity.timestampEpochMillis)
-                        .atZone(HavanaTime.ZONE_ID),
+                    timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
                     source = entity.source,
                     historicalMinCup = historicalRange?.first,
                     historicalMaxCup = historicalRange?.second,
@@ -159,6 +162,7 @@ class RatesRepository(
 
             val formalList = formalSnap?.formalRates.orEmpty()
                 .map { entity ->
+                    val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
                     BankRate(
                         entity = entity.entity,
                         currency = entity.currency,
@@ -166,8 +170,7 @@ class RatesRepository(
                         buyDelta = entity.buyDelta,
                         sell = entity.sell,
                         sellDelta = entity.sellDelta,
-                        timestamp = Instant.ofEpochMilli(entity.timestampEpochMillis)
-                            .atZone(HavanaTime.ZONE_ID),
+                        timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
                         isApproximateTimestamp = entity.isApproximateTimestamp
                     )
                 }
@@ -179,10 +182,12 @@ class RatesRepository(
                 )
 
             val informalTs = informalSnap?.snapshot?.informalTimestampEpochMillis?.let {
-                Instant.ofEpochMilli(it).atZone(HavanaTime.ZONE_ID)
+                val instant = Instant.ofEpochMilli(it)
+                instant.atZone(HavanaTime.displayZoneFor(instant))
             }
             val formalTs = formalSnap?.snapshot?.formalTimestampEpochMillis?.let {
-                Instant.ofEpochMilli(it).atZone(HavanaTime.ZONE_ID)
+                val instant = Instant.ofEpochMilli(it)
+                instant.atZone(HavanaTime.displayZoneFor(instant))
             }
             val latestFetchedMillis = listOfNotNull(
                 informalSnap?.snapshot?.fetchedAtEpochMillis,
@@ -191,21 +196,33 @@ class RatesRepository(
                 prefs.lastSyncAttemptEpochMillis
             ).maxOrNull()
             val lastFetchedAt = latestFetchedMillis?.let {
-                Instant.ofEpochMilli(it).atZone(HavanaTime.ZONE_ID)
+                val instant = Instant.ofEpochMilli(it)
+                instant.atZone(HavanaTime.displayZoneFor(instant))
             }
+            val informalSource = informalSnap?.snapshot?.source?.let(DataSourceType::fromId)
+                ?: DataSourceType.CACHE
+            val freshness = RatesFreshnessPolicy.evaluate(
+                source = informalSource,
+                publicationTimestampMillis = informalSnap?.snapshot?.informalTimestampEpochMillis,
+                nowMillis = clockMillis(),
+                apiStatus = prefs.workerStatus,
+                apiReportedStale = prefs.workerStale,
+                isApproximate = informalSnap?.snapshot?.isInformalApproximate ?: false
+            )
 
             RatesBundle(
                 informal = informalList,
                 formal = formalList,
-                informalSource = informalSnap?.snapshot?.source?.let(DataSourceType::fromId)
-                    ?: DataSourceType.CACHE,
+                informalSource = informalSource,
                 informalTimestamp = informalTs,
                 formalTimestamp = formalTs,
                 isInformalApproximate = informalSnap?.snapshot?.isInformalApproximate ?: false,
                 isFormalApproximate = formalSnap?.snapshot?.isFormalApproximate ?: false,
                 lastFetchedAt = lastFetchedAt,
                 apiStatus = prefs.workerStatus,
-                isStale = prefs.workerStale || prefs.workerStatus == ApiDataStatus.STALE,
+                isStale = prefs.workerStale ||
+                    prefs.workerStatus == ApiDataStatus.STALE ||
+                    freshness.isStale,
                 isDegraded = prefs.workerStatus == ApiDataStatus.DEGRADED,
                 workerLastError = prefs.workerLastError,
                 availableHistoryDays = prefs.workerAvailableHistoryDays,
@@ -305,23 +322,10 @@ class RatesRepository(
             }
         }
 
-        // 1. Obtener tasas oficiales del BCC (si está habilitado) de forma aislada
-        val bccState = if (prefs.includeBccOfficial && bccDataSource != null) {
-            fetchBccOutcome(forceRefresh = forceRefresh)
-        } else {
-            BccFetchState.Skipped
-        }
-
-        // 2. Obtener tasas comerciales formales de la API pública de forma aislada
-        val workerFormal = runSuspendCatching {
-            apiDataSource.fetchFormal(forceRefresh = forceRefresh)
-        }.getOrNull()
-
-        // 3. Intentar fuente principal (API pública TasasCUP / elTOQUE)
-        val shouldFetchHistory = forceRefresh ||
-            prefs.workerLastHistorySyncMillis == null ||
-            (now - prefs.workerLastHistorySyncMillis) >= HISTORY_SYNC_COOLDOWN_MILLIS ||
-            !hasSufficientInformalHistory(now)
+        // 1. Intentar primero la fuente principal informal (sin bloquear por fuentes secundarias)
+        val historyCooldownExpired = prefs.workerLastHistorySyncMillis == null ||
+            (now - prefs.workerLastHistorySyncMillis) >= HISTORY_SYNC_COOLDOWN_MILLIS
+        val shouldFetchHistory = historyCooldownExpired || !hasSufficientInformalHistory(now)
 
         val primaryResult = runSuspendCatching {
             apiDataSource.fetchRatesAndHistory(
@@ -331,14 +335,38 @@ class RatesRepository(
             )
         }
 
+        // 2. Obtener fuentes secundarias (formal API y BCC) en paralelo y aisladas
+        val (workerFormal, bccState) = coroutineScope {
+            val formalDeferred = async {
+                runSuspendCatching {
+                    apiDataSource.fetchFormal(forceRefresh = forceRefresh)
+                }.getOrNull()
+            }
+            val bccDeferred = async {
+                if (prefs.includeBccOfficial && bccDataSource != null) {
+                    fetchBccOutcome(forceRefresh = forceRefresh)
+                } else {
+                    BccFetchState.Skipped
+                }
+            }
+            formalDeferred.await() to bccDeferred.await()
+        }
+
         if (primaryResult.isSuccess) {
             val result = primaryResult.getOrThrow()
+            val (sanitizedInstant, wasFuture) = RatesFreshnessPolicy.sanitizePublicationInstant(
+                candidateMillis = result.snapshot.informalTimestamp.toInstant().toEpochMilli(),
+                nowMillis = clockMillis()
+            )
+            val sanitizedTs = sanitizedInstant.atZone(HavanaTime.displayZoneFor(sanitizedInstant))
             val enrichedInformal = enrichMissingDeltasFromRoom(
                 incoming = result.snapshot.informal,
-                referenceTimestamp = result.snapshot.informalTimestamp
+                referenceTimestamp = sanitizedTs
             )
             val baseSnapshot = result.snapshot.copy(
                 informal = enrichedInformal,
+                informalTimestamp = sanitizedTs,
+                isInformalApproximate = result.snapshot.isInformalApproximate || wasFuture,
                 formal = workerFormal?.rates.orEmpty(),
                 formalTimestamp = workerFormal?.timestamp,
                 isFormalApproximate = workerFormal?.isApproximate ?: false
@@ -353,6 +381,14 @@ class RatesRepository(
             }
             val changed = persistResult.getOrThrow()
             val saveNow = clockMillis()
+            val effectiveFreshness = RatesFreshnessPolicy.evaluate(
+                source = DataSourceType.API,
+                publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
+                nowMillis = saveNow,
+                apiStatus = result.meta.status,
+                apiReportedStale = result.meta.stale,
+                isApproximate = merged.isInformalApproximate
+            )
             preferencesStore.updateWorkerMetadata(
                 status = result.meta.status,
                 stale = result.meta.stale,
@@ -371,8 +407,14 @@ class RatesRepository(
                     attemptMillis = saveNow
                 )
             }
-            evaluateAndNotifyAlertsSafely(merged.informal)
-            updateWidgetsSafely()
+            evaluateAndNotifyAlertsSafely(
+                informalRates = merged.informal,
+                publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
+                isStale = result.meta.stale || effectiveFreshness.isStale
+            )
+            if (changed) {
+                updateWidgetsSafely()
+            }
             return@withLock if (changed) {
                 SyncResult.Updated(
                     source = DataSourceType.API,
@@ -385,21 +427,31 @@ class RatesRepository(
             }
         }
 
-        // 4. Respaldo interno silencioso cuando la fuente principal falla (nunca nombrado en UI)
+        // 3. Respaldo interno silencioso cuando la fuente principal falla (nunca nombrado en UI)
         val fallbackOutcome = runSuspendCatching {
             cubaDivisasFallback.fetchLatest(forceRefresh = true)
         }
         if (fallbackOutcome.isSuccess) {
             when (val outcome = fallbackOutcome.getOrThrow()) {
                 is FetchOutcome.Success -> {
-                    val baseFallback = if (outcome.snapshot.formal.isEmpty() && workerFormal != null) {
-                        outcome.snapshot.copy(
+                    val saveNowBeforePersist = clockMillis()
+                    val (sanitizedInstant, wasFuture) = RatesFreshnessPolicy.sanitizePublicationInstant(
+                        candidateMillis = outcome.snapshot.informalTimestamp.toInstant().toEpochMilli(),
+                        nowMillis = saveNowBeforePersist
+                    )
+                    val sanitizedTs = sanitizedInstant.atZone(HavanaTime.displayZoneFor(sanitizedInstant))
+                    val sanitizedSnapshot = outcome.snapshot.copy(
+                        informalTimestamp = sanitizedTs,
+                        isInformalApproximate = outcome.snapshot.isInformalApproximate || wasFuture
+                    )
+                    val baseFallback = if (sanitizedSnapshot.formal.isEmpty() && workerFormal != null) {
+                        sanitizedSnapshot.copy(
                             formal = workerFormal.rates,
                             formalTimestamp = workerFormal.timestamp,
                             isFormalApproximate = workerFormal.isApproximate
                         )
                     } else {
-                        outcome.snapshot
+                        sanitizedSnapshot
                     }
                     val merged = mergeFormalAndBccIntoSnapshot(baseFallback, bccState)
                     val persistResult = runSuspendCatching { saveSnapshotWithBackfill(merged) }
@@ -409,7 +461,16 @@ class RatesRepository(
                             hasCachedData = hasCached
                         )
                     }
+                    val changed = persistResult.getOrThrow()
                     val saveNow = clockMillis()
+                    val fallbackFreshness = RatesFreshnessPolicy.evaluate(
+                        source = DataSourceType.CUBADIVISAS,
+                        publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
+                        nowMillis = saveNow,
+                        apiStatus = ApiDataStatus.DEGRADED,
+                        apiReportedStale = false,
+                        isApproximate = merged.isInformalApproximate
+                    )
                     preferencesStore.updateCubaDivisasCacheHeaders(
                         etag = outcome.etag,
                         lastModified = outcome.lastModified,
@@ -417,7 +478,7 @@ class RatesRepository(
                     )
                     preferencesStore.updateWorkerMetadata(
                         status = ApiDataStatus.DEGRADED,
-                        stale = false,
+                        stale = fallbackFreshness.isStale,
                         lastError = "primary_unavailable",
                         lastSuccessfulFetchMillis = null,
                         refreshIntervalSeconds = null,
@@ -430,14 +491,24 @@ class RatesRepository(
                             attemptMillis = saveNow
                         )
                     }
-                    evaluateAndNotifyAlertsSafely(merged.informal)
-                    updateWidgetsSafely()
-                    return@withLock SyncResult.Updated(
-                        source = DataSourceType.CUBADIVISAS,
-                        usedFallback = true,
-                        apiStatus = ApiDataStatus.DEGRADED,
-                        isStale = false
+                    evaluateAndNotifyAlertsSafely(
+                        informalRates = merged.informal,
+                        publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
+                        isStale = fallbackFreshness.isStale
                     )
+                    if (changed) {
+                        updateWidgetsSafely()
+                    }
+                    return@withLock if (changed) {
+                        SyncResult.Updated(
+                            source = DataSourceType.CUBADIVISAS,
+                            usedFallback = true,
+                            apiStatus = ApiDataStatus.DEGRADED,
+                            isStale = fallbackFreshness.isStale
+                        )
+                    } else {
+                        SyncResult.UpToDate
+                    }
                 }
                 is FetchOutcome.NotModified -> {
                     preferencesStore.recordSyncAttempt(clockMillis())
@@ -446,7 +517,7 @@ class RatesRepository(
             }
         }
 
-        // 5. Si solo llegaron datos formales/BCC aunque lo informal falló, conservar y guardar lo formal
+        // 4. Si solo llegaron datos formales/BCC aunque lo informal falló, conservar y guardar lo formal
         if (workerFormal != null || bccState is BccFetchState.Success) {
             val savedFormal = runSuspendCatching {
                 persistFormalOnly(workerFormal, bccState)
@@ -725,20 +796,28 @@ class RatesRepository(
         }
     }
 
-    private suspend fun saveSnapshotWithBackfill(snapshot: WebSnapshot): Boolean {
-        val changed = saveSnapshotIfChanged(snapshot)
-        saveInformalHistoryBackfill(
-            points = snapshot.historicalInformal,
-            currentInformalTimestamp = snapshot.informalTimestamp
-        )
-        saveOfficialHistoryPoints(
-            points = snapshot.historicalOfficial,
-            referenceTime = snapshot.formalTimestamp ?: snapshot.fetchedAt
-        )
-        return changed
-    }
+    private suspend fun saveSnapshotWithBackfill(snapshot: WebSnapshot): Boolean =
+        persistenceMutex.withLock {
+            val changed = saveSnapshotIfChangedInternal(snapshot)
+            saveInformalHistoryBackfillInternal(
+                points = snapshot.historicalInformal,
+                currentInformalTimestamp = snapshot.informalTimestamp
+            )
+            saveOfficialHistoryPointsInternal(
+                points = snapshot.historicalOfficial,
+                referenceTime = snapshot.formalTimestamp ?: snapshot.fetchedAt
+            )
+            changed
+        }
 
     private suspend fun saveInformalHistoryBackfill(
+        points: List<RateEntry>,
+        currentInformalTimestamp: ZonedDateTime
+    ) = persistenceMutex.withLock {
+        saveInformalHistoryBackfillInternal(points, currentInformalTimestamp)
+    }
+
+    private suspend fun saveInformalHistoryBackfillInternal(
         points: List<RateEntry>,
         currentInformalTimestamp: ZonedDateTime
     ) {
@@ -807,6 +886,13 @@ class RatesRepository(
     private suspend fun saveOfficialHistoryPoints(
         points: List<OfficialHistoryPoint>,
         referenceTime: ZonedDateTime
+    ) = persistenceMutex.withLock {
+        saveOfficialHistoryPointsInternal(points, referenceTime)
+    }
+
+    private suspend fun saveOfficialHistoryPointsInternal(
+        points: List<OfficialHistoryPoint>,
+        referenceTime: ZonedDateTime
     ) {
         if (points.isEmpty()) return
         val refMillis = referenceTime.toInstant().toEpochMilli()
@@ -848,19 +934,31 @@ class RatesRepository(
         }
     }
 
-    private suspend fun evaluateAndNotifyAlertsSafely(informalRates: List<RateEntry>) {
+    private suspend fun evaluateAndNotifyAlertsSafely(
+        informalRates: List<RateEntry>,
+        publicationTimestampMillis: Long?,
+        isStale: Boolean
+    ) {
         if (informalRates.isEmpty()) return
+        if (!RatesFreshnessPolicy.isFreshForAlerts(publicationTimestampMillis, clockMillis(), isStale)) {
+            return
+        }
         try {
             val prefs = preferencesStore.getPreferencesOnce()
             val evaluation = RateAlertEvaluator.evaluate(informalRates, prefs)
             if (evaluation.baselinesToSeed.isNotEmpty()) {
                 preferencesStore.updateRiseBaselinesIfMissing(evaluation.baselinesToSeed)
             }
-            if (evaluation.updatedTriggeredCodes != prefs.triggeredAlertCurrencies) {
-                preferencesStore.setTriggeredAlertCurrencies(evaluation.updatedTriggeredCodes)
-            }
+            val alertTokensToFire = evaluation.alertsToFire.mapTo(mutableSetOf()) { it.triggerToken() }
+            val finalTriggered = evaluation.updatedTriggeredCodes.toMutableSet()
             if (evaluation.alertsToFire.isNotEmpty()) {
-                rateAlertNotifier.notifyAlerts(evaluation.alertsToFire)
+                val delivery = rateAlertNotifier.notifyAlertsWithResult(evaluation.alertsToFire)
+                // Conservar como pendientes los tokens que fallaron o fueron bloqueados por permisos
+                val notDelivered = alertTokensToFire - delivery.deliveredTokens
+                finalTriggered.removeAll(notDelivered)
+            }
+            if (finalTriggered != prefs.triggeredAlertCurrencies) {
+                preferencesStore.setTriggeredAlertCurrencies(finalTriggered)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -888,7 +986,12 @@ class RatesRepository(
             Result.failure(t)
         }
 
-    internal suspend fun saveSnapshotIfChanged(snapshot: WebSnapshot): Boolean {
+    internal suspend fun saveSnapshotIfChanged(snapshot: WebSnapshot): Boolean =
+        persistenceMutex.withLock {
+            saveSnapshotIfChangedInternal(snapshot)
+        }
+
+    private suspend fun saveSnapshotIfChangedInternal(snapshot: WebSnapshot): Boolean {
         val validInformal = snapshot.informal.filter { it.cup.isFinite() && it.cup > 0.0 }
         val validFormal = snapshot.formal.filter {
             it.buy.isFinite() && it.buy > 0.0 && it.sell.isFinite() && it.sell > 0.0
@@ -899,13 +1002,20 @@ class RatesRepository(
 
         val informalMillis = snapshot.informalTimestamp.toInstant().toEpochMilli()
         val formalMillis = snapshot.formalTimestamp?.toInstant()?.toEpochMilli()
+        val latestInformalMillis = latestInformal?.snapshot?.informalTimestampEpochMillis
+        val latestFormalMillis = latestFormal?.snapshot?.formalTimestampEpochMillis
 
-        val informalChanged = hasInformalChanged(
+        val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis
+        val formalOlderThanStored = formalMillis != null &&
+            latestFormalMillis != null &&
+            formalMillis < latestFormalMillis
+
+        val informalChanged = !informalOlderThanStored && hasInformalChanged(
             latest = latestInformal,
             incoming = validInformal
         )
 
-        val formalChanged = hasFormalChanged(
+        val formalChanged = !formalOlderThanStored && hasFormalChanged(
             latest = latestFormal,
             incoming = validFormal
         )

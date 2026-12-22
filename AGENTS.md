@@ -1,104 +1,107 @@
-# AGENTS.md — Guía técnica para agentes y mantenedores de TasasCUP
+# AGENTS.md — Guía técnica para agentes y mantenedores de elCAMBIO
 
-Este documento describe la arquitectura, invariantes de confiabilidad, convenciones y flujo de publicación de **TasasCUP** (`applicationId = "com.aistudio.tasascup.cubaex"`, `namespace = "com.example"`).
+Este documento describe la arquitectura vigente, invariantes de seguridad y confiabilidad, convenciones y flujo de publicación de **elCAMBIO** (`applicationId = "com.ams.elcambio"`, `namespace = "com.example"`).
+
+> **Compatibilidad:** la transición desde el antiguo `applicationId` de TasasCUP a `com.ams.elcambio` implica una aplicación separada en Android; no intentar sobrescribir instalaciones antiguas ni cambiar `com.ams.elcambio` en futuras versiones.
 
 ## 1. Mapa de módulos y flujo de datos
 
 ```text
 app/src/main/java/com/example/
 ├── TasasCupApplication.kt          # Inicialización Hilt + WorkManager + programación periódica
-├── MainActivity.kt                 # Edge-to-edge, WindowSizeClass, deep links desde el widget
-├── di/AppModules.kt                # Proveedores Hilt (OkHttp, Room, Json, TokenCipher, WidgetUpdater)
-├── domain/model/RateModels.kt      # Modelos de dominio, RatesDataSource, FetchOutcome, excepciones
+├── MainActivity.kt                 # Edge-to-edge, WindowSizeClass, deep links validados, AppIconSwitcher
+├── di/AppModules.kt                # Hilt: OkHttp, Room (MIGRATION_1_2), Json, WidgetUpdater, AlertNotifier
+├── domain/model/
+│   ├── RateModels.kt               # Dominio, DataSourceType, ApiDataStatus, UserPreferences, reglas de alertas
+│   └── AppUpdateModels.kt          # SemVer, UpdateManifest, AppUpdateErrorKind, AppUpdateState
 ├── data/
 │   ├── local/
-│   │   ├── db/                     # RateEntities.kt, TasasDao.kt, TasasDatabase.kt (Room v1)
-│   │   └── prefs/                  # SecureTokenStore.kt (Keystore AES-GCM), UserPreferencesStore.kt
-│   └── remote/
-│       ├── parser/                 # ElToqueWebParser.kt, ElToqueTelegramParser.kt
-│       └── source/                 # OkHttpAwait.kt, WebScraperDataSource.kt,
-│                                   # TelegramScraperDataSource.kt, ElToqueApiDataSource.kt
-│   └── repository/RatesRepository.kt # Orquestación, fallback, caché HTTP 304, deduplicación, rango 30d
+│   │   ├── db/                     # RateEntities.kt, TasasDao.kt, TasasDatabase.kt (Room v2, exportSchema=true)
+│   │   └── prefs/                  # SecureTokenStore.kt (Keystore AES-GCM), UserPreferencesStore.kt (DataStore)
+│   ├── remote/
+│   │   ├── parser/                 # HtmlExtractionUtils.kt, CubaDivisasParser.kt, BccRatesParser.kt
+│   │   └── source/                 # OkHttpAwait.kt, TasasCupApiDataSource.kt, TasasCupApiModels.kt,
+│   │                               # CubaDivisasDataSource.kt, BccRatesDataSource.kt, GitHubReleaseDataSource.kt
+│   └── repository/
+│       ├── RatesRepository.kt      # Orquestación, fallback, frescura, deduplicación, histórico, concurrencia
+│       ├── RatesFreshnessPolicy.kt # Cálculo centralizado de vigencia real por fuente y edad
+│       └── AppUpdateManager.kt     # Verificación SHA-256, APK, packageId, versionCode, firma, canal estable
+├── notifications/
+│   └── RateAlertNotifier.kt        # Evaluación de umbrales y entrega con confirmación real del sistema
 ├── worker/
 │   ├── SyncRatesWorker.kt          # CoroutineWorker con reintentos acotados y limpieza NonCancellable
-│   └── SyncScheduler.kt            # Programación periódica (≥ 15 min) con restricción CONNECTED
+│   └── SyncScheduler.kt            # WorkManager periódico (>= 15 min) y único inmediato (KEEP)
 ├── widget/
-│   ├── TasasGlanceWidget.kt        # Widget Glance adaptable 2x1..4x2+ y WidgetRefreshCoordinator
-│   └── WidgetChartBitmapRenderer.kt # Renderizado Bitmap del sparkline para RemoteViews
+│   ├── TasasGlanceWidget.kt        # Widgets Glance (Ajustable, 2x1, 2x2, 2x4) y soporte Granate Pastel
+│   ├── WidgetChartBitmapRenderer.kt# Sparkline en Bitmap para RemoteViews
+│   └── WidgetTypography.kt
 ├── ui/
 │   ├── TasasCupApp.kt              # Navegación adaptable (NavigationBar / NavigationRail)
-│   ├── theme/                      # Color.kt, Theme.kt (Material You + Turquesa/Coral), Type.kt
-│   ├── components/                 # ExpressiveComponents.kt (avatares, badges, RollingNumberText)
-│   ├── viewmodel/                  # HomeViewModel, HistoryViewModel, ConverterViewModel, SettingsViewModel
-│   └── screens/                    # HomeScreen, HistoryScreen, ConverterScreen, SettingsScreen
-└── util/Formatters.kt              # Formateo CUP, deltas y fechas en America/Havana
+│   ├── theme/                      # Color.kt, Theme.kt (Material You + paletas + Granate Pastel), Type.kt
+│   ├── components/                 # ExpressiveComponents, AppUpdateSection, CurrencyDetailOverlay, RechartsStyleHistoryChart
+│   ├── viewmodel/                  # HomeViewModel, HistoryViewModel, ConverterViewModel, SettingsViewModel, AppUpdateViewModel
+│   └── screens/                    # HomeScreen, HistoryScreen, ConverterScreen, SettingsScreen, AboutScreen,
+│                                   # StockMiniGameOverlay + minigame/{BrokerGameModels, BrokerCandleChart, BrokerSubViews}
+└── util/
+    ├── HavanaTime.kt               # Zona canónica America/Havana + ajuste temporal DST Cuba (2026-11-01..2027-03-14)
+    ├── Formatters.kt               # Formateo CUP, deltas, procedencia y fechas con HavanaTime.displayZoneFor
+    ├── ApkShareHelper.kt           # Compartición segura de APK por FileProvider no exportado
+    ├── AppIconSwitcher.kt          # Activity aliases Default / Granate Pastel
+    └── SummaryImageSharer.kt       # Generación y compartición de tarjeta resumen como imagen
 ```
 
-### Flujo de datos principal
-1. `SyncRatesWorker`, `HomeViewModel` o `RefreshWidgetAction` invocan `RatesRepository.syncRates(forceRefresh)`.
-2. `RatesRepository` selecciona la cadena de fuentes según `SyncSourcePreference` (`AUTO_WEB_FIRST`, `TELEGRAM_ONLY`, `API_KEY`).
-3. Las fuentes remotas usan `OkHttpAwait` (cancelable) y parsers puros validados.
-4. `RatesRepository` persiste cambios en Room (`TasasDao.insertFullSnapshot`), guarda cabeceras `ETag`/`Last-Modified` solo tras éxito en BD, y actualiza widgets de forma aislada (`updateWidgetsSafely`).
-5. Las pantallas observan `StateFlow` derivados de Room + DataStore; nunca muestran datos inventados.
+### Flujo principal de tasas
+1. `HomeViewModel`, `SyncRatesWorker` o el widget invocan `RatesRepository.syncRates(forceRefresh)`.
+2. Primero se consulta la fuente principal (`TasasCupApiDataSource`, Worker API pública), sin bloquearla por fuentes secundarias.
+3. El mercado formal del Worker (`/api/v1/formal`) y el BCC (`BccRatesDataSource`) se consultan de manera aislada y paralela; si fallan, se preservan las últimas tasas válidas sin invalidar lo informal.
+4. Si la fuente principal falla, entra `CubaDivisasDataSource` como respaldo conservando su procedencia real (`CUBADIVISAS`) y calculando `isStale` con `RatesFreshnessPolicy` (nunca `stale = false` fijo).
+5. La persistencia comparte un `persistenceMutex` transaccional entre `syncRates` y `syncHistoryForRange`. Los validadores HTTP (`ETag`/`Last-Modified`) se guardan únicamente tras persistir correctamente en Room.
+6. Las alertas se evalúan solo con tasas válidas y vigentes; un token solo pasa a `triggeredAlertCurrencies` tras confirmación de entrega de `RateAlertNotifier`.
 
-## 2. Convenciones de código, UI, fechas y divisas
+## 2. Convenciones obligatorias
 
-- **Kotlin y Compose:** usar Kotlin estricto, Jetpack Compose, Material 3 Expressive y textos externalizados en `res/values/strings.xml` en español.
-- **Accesibilidad:** objetivos táctiles mínimos de `48.dp`, `contentDescription` significativos, soporte de `LocalReduceMotion` en animaciones, y controles alternativos de teclado/TalkBack sobre gráficos Canvas (`HistoryScreen`).
-- **Fechas y zona horaria:** todas las fechas de publicación y visualización se normalizan a `America/Havana` (`ElToqueWebParser.HAVANA`). Nunca presentar `fetchedAt` como hora exacta de publicación: si la fuente no trae fecha de publicación, marcar `isInformalApproximate = true`.
-- **Divisas y conversor:** normalizar códigos a mayúsculas (`trim().uppercase()`). En `ConverterViewModel`, nunca cambiar silenciosamente `selectedCurrency` cuando no exista tasa; exponer `currentRateCup = null` y `convertedResult = null`.
-- **Widgets Glance:** ningún contenedor (`Column`, `Row`, `Box`) puede superar los **10 hijos directos** (límite de `RemoteViewsTranslator`).
+- **Identidad:** nombre comercial **elCAMBIO**, `applicationId = "com.ams.elcambio"`, `namespace = "com.example"`. No renombrar `tasascup_db`, `tasascup_prefs` ni `tasascup_secure_credentials` sin migración explícita (protege datos existentes).
+- **UI y accesibilidad:** Jetpack Compose + Material 3 Expressive, strings externalizados en `res/values/strings.xml`, objetivos táctiles `>= 48.dp`, `contentDescription` significativos, soporte de `LocalReduceMotion` y alternativas accesibles en gráficos Canvas.
+- **Fechas y zona horaria:** almacenar instantes UTC (`epochMillis`) y usar siempre `HavanaTime.ZONE_ID` / `HavanaTime.displayZoneFor(instant)` al formatear. No mantener excepciones DST indefinidamente; verificar `HavanaTime.kt` al llegar 2027-03-14.
+- **Conversor:** normalizar códigos con `AlertCurrencies.normalizeCode`; nunca sustituir silenciosamente la divisa seleccionada cuando no hay tasa.
+- **Widgets Glance:** máximo 10 hijos directos por contenedor (`Column`, `Row`, `Box`).
 
-## 3. Reglas de Room, caché HTTP y cancelación
+## 3. Reglas de Room, concurrencia y cancelación
 
-- **Base de datos Room (`TasasDatabase`):**
-  - **Prohibido** usar `fallbackToDestructiveMigration` o eliminar datos del usuario.
-  - Cualquier cambio futuro de esquema requiere incrementar `version` y añadir una `Migration` explícita con prueba automatizada.
-- **Deduplicación:** comparar mercado informal (`code`, `cup`, `delta24h`) y formal (`entity`, `currency`, `buy`, `buyDelta`, `sell`, `sellDelta`) de forma independiente e insensible al orden. Un snapshot informal-only nunca debe borrar el último registro formal válido.
-- **Caché HTTP (`ETag` / `Last-Modified`):**
-  - Guardar validadores únicamente después de que `saveSnapshotIfChanged` termine sin error.
-  - Ante HTTP `304`, validar que exista caché local compatible de origen `WEB`. Si la BD está vacía o la última lectura vino de otra fuente, limpiar validadores y ejecutar **un único** reintento incondicional (`forceRefresh = true`).
-- **Cancelación y aislamiento:**
-  - `CancellationException` siempre se relanza sin activar fallback ni ser tragada por `runCatching`.
-  - Un fallo actualizando widgets Glance nunca debe revertir ni marcar como fallida una sincronización ya persistida.
-  - `SyncRatesWorker` devuelve `Result.retry()` mientras `runAttemptCount < MAX_RETRY_ATTEMPTS` y `Result.failure()` al agotarlos; siempre limpia `widgetLoading = false` bajo `NonCancellable`.
+- **`TasasDatabase` (v2, `exportSchema = true`):** esquemas exportados en `app/schemas/` mediante KSP (`room.schemaLocation`). **Prohibido** usar `fallbackToDestructiveMigration`. Toda modificación de esquema requiere incrementar `version`, añadir `Migration` explícita y prueba con datos preexistentes.
+- **Cancelación:** `CancellationException` siempre se relanza inmediatamente sin activar fallbacks ni ser tragada por `runCatching`.
+- **Aislamiento:** fallos en BCC, alertas o widgets Glance nunca invalidan una sincronización informal ya persistida.
+- **Histórico:** no descargar 90 días en cada refresco manual si existe histórico reciente dentro de `HISTORY_SYNC_COOLDOWN_MILLIS`.
 
-## 4. Comandos de verificación
+## 4. Actualizador interno (preparado para AMS Updater Core)
+
+- Repositorio oficial actual: `mikel-ams/TasasCUP` (`GitHubReleaseDataSource.REPO_SLUG`).
+- Solo HTTPS hacia dominios permitidos (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación de redirecciones y límite de descarga (`100 MB`).
+- Soporta `update-manifest.json` (`schemaVersion = 1`) con `versionCode` como criterio principal y canal `stable` separado de `prerelease`/`draft`.
+- Antes de instalar, `ApkVerifier` valida existencia, tamaño exacto, SHA-256 (cuando existe), integridad APK, `applicationId`, `versionCode` (sin downgrade) y compatibilidad de firma con la app instalada.
+- Descargas en archivos `.part` con comprobación de espacio libre y limpieza de archivos obsoletos.
+
+## 5. Seguridad y firma
+
+- No modificar `debug.keystore`, `debug.keystore.base64` ni los bloques `signingConfigs` / `buildTypes` de `app/build.gradle.kts`.
+- No registrar tokens, claves privadas ni cabeceras `Authorization`.
+- `SecureTokenStore` verifica el resultado booleano de `.commit()` y nunca degrada a texto plano.
+- Mantener `tasascup_secure_credentials.xml` y `datastore/tasascup_prefs.preferences_pb` excluidos en `backup_rules.xml` y `data_extraction_rules.xml`.
+- Mantener `proguard-rules.pro` actualizado con todas las clases de Manifest (incluidos los 4 receivers Glance) y modelos `kotlinx.serialization`.
+
+## 6. Comandos de verificación
 
 ```bash
-# Compilar debug
-./gradlew :app:assembleDebug
-
-# Ejecutar todas las pruebas unitarias y Robolectric
-./gradlew :app:testDebugUnitTest
-
-# Ejecutar Android Lint
-./gradlew :app:lintDebug
+./gradlew --no-daemon :app:lintDebug
+./gradlew --no-daemon :app:testDebugUnitTest
+./gradlew --no-daemon :app:assembleDebug
 ```
 
-> Nota para pruebas Robolectric: fijar `@Config(sdk = [36])` mientras Robolectric `4.16.1` no soporte API 37 directamente, y usar `createTestPrefsHarness(...)` con `AesGcmTestTokenCipher` para aislar DataStore y cifrado entre pruebas.
+> Pruebas Robolectric: fijar `@Config(sdk = [36])` mientras Robolectric `4.16.1` no soporte API 37 directamente.
 
-## 5. Manejo de secretos y copias de seguridad
+## 7. Procedimiento de release
 
-- **Nunca** registrar tokens, claves API ni cabeceras `Authorization` en `Log`, mensajes de error, pruebas o artefactos de CI.
-- Almacenar el token de la API únicamente mediante `SecureTokenStore` (Android Keystore `AES/GCM/NoPadding`). `UserPreferences` solo expone `hasApiKey: Boolean`.
-- Mantener excluidos `tasascup_secure_credentials.xml` y `tasascup_prefs.preferences_pb` en `app/src/main/res/xml/backup_rules.xml` y `app/src/main/res/xml/data_extraction_rules.xml` (tanto en `cloud-backup` como en `device-transfer`).
-- No modificar `debug.keystore`, `debug.keystore.base64` ni los bloques `signingConfigs` / `buildTypes` de `app/build.gradle.kts`.
-
-## 6. Procedimiento de release
-
-1. Mantener intacto `applicationId = "com.aistudio.tasascup.cubaex"` (cambiarlo rompería las actualizaciones sobre instalaciones existentes).
-2. Incrementar `versionCode` y actualizar `versionName` a formato SemVer `X.Y.Z` (por ejemplo `1.0.0`) en `app/build.gradle.kts`.
-3. Ejecutar localmente `./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleDebug`.
-4. Configurar en el repositorio de GitHub los secretos del keystore de subida (alias `upload`):
-   - `ANDROID_KEYSTORE_BASE64`
-   - `ANDROID_STORE_PASSWORD`
-   - `ANDROID_KEY_PASSWORD`
-5. Crear y empujar un tag `vX.Y.Z` que coincida exactamente con `versionName` para disparar el workflow `.github/workflows/android.yml`, que compila `assembleRelease`, verifica la firma con `apksigner verify`, genera `SHA256SUMS.txt` y publica el Release en GitHub.
-
-## 7. Trabajo futuro pendiente (no implementado aún)
-
-- [ ] Activar `isMinifyEnabled = true` y reglas ProGuard/R8 probadas para `release` junto con pruebas de humo en dispositivo físico.
-- [ ] Exportar esquemas de Room (`ksp { arg("room.schemaLocation", ...) }`) para facilitar futuras migraciones `v1 → v2` con `MigrationTestHelper`.
-- [ ] Añadir pruebas instrumentadas de UI (Compose UI Test en emulador CI) cubriendo navegación, lector de pantalla y tamaño dinámico del widget.
-- [ ] Evaluar soporte de notificaciones locales opcionales por alertas de umbral de cambio.
+1. Confirmar `applicationId = "com.ams.elcambio"`, `versionCode` estrictamente creciente y `versionName = "X.Y.Z"`.
+2. Ejecutar localmente `lintDebug`, `testDebugUnitTest` y `assembleDebug`.
+3. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_EXPECTED_CERT_SHA256`).
+4. Crear y empujar tag `vX.Y.Z`. `.github/workflows/android.yml` compila, verifica firma, genera `SHA256SUMS.txt` y `update-manifest.json`, y publica `elCAMBIO-vX.Y.Z-release.apk`.

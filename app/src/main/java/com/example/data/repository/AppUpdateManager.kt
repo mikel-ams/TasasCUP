@@ -7,13 +7,18 @@ import android.os.Build
 import android.provider.Settings
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.remote.source.AppUpdateException
 import com.example.data.remote.source.GitHubReleaseDataSource
+import com.example.domain.model.AppUpdateErrorKind
 import com.example.domain.model.AppUpdateState
 import com.example.domain.model.GitHubReleaseInfo
 import com.example.domain.model.SemVer
+import com.example.domain.model.UpdateChannel
 import com.example.util.ApkShareHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -22,6 +27,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,6 +37,11 @@ class AppUpdateManager(
     private val context: Context,
     private val releaseDataSource: GitHubReleaseDataSource,
     private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+    private val currentVersionCodeProvider: () -> Long = { BuildConfig.VERSION_CODE.toLong() },
+    private val expectedPackageName: String = context.packageName,
+    private val expectedChannel: UpdateChannel = UpdateChannel.STABLE,
+    private val apkVerifier: ApkVerifier = AndroidApkVerifier(context),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val installPermissionChecker: () -> Boolean = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.packageManager.canRequestPackageInstalls()
@@ -47,6 +58,11 @@ class AppUpdateManager(
         context = context,
         releaseDataSource = releaseDataSource,
         currentVersionProvider = { BuildConfig.VERSION_NAME },
+        currentVersionCodeProvider = { BuildConfig.VERSION_CODE.toLong() },
+        expectedPackageName = context.packageName,
+        expectedChannel = UpdateChannel.STABLE,
+        apkVerifier = AndroidApkVerifier(context),
+        ioDispatcher = Dispatchers.IO,
         installPermissionChecker = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.packageManager.canRequestPackageInstalls()
@@ -68,23 +84,37 @@ class AppUpdateManager(
         operationMutex.withLock {
             _state.value = AppUpdateState.Checking
             try {
-                val release = releaseDataSource.fetchLatestRelease()
+                val release = releaseDataSource.fetchLatestRelease(expectedChannel = expectedChannel)
+                val manifest = release.manifest
+                if (manifest != null && manifest.applicationId != expectedPackageName) {
+                    _state.value = AppUpdateState.Error(
+                        message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
+                        release = null,
+                        isDownloadError = false,
+                        errorKind = AppUpdateErrorKind.COMPATIBILITY
+                    )
+                    return@withLock
+                }
+
                 val currentVersionStr = currentVersionProvider()
-                val currentSemVer = SemVer.parse(currentVersionStr)
-                val isNewer = currentSemVer == null || release.version > currentSemVer
+                val installedCode = currentVersionCodeProvider()
+                val isNewer = isReleaseNewer(release, currentVersionStr, installedCode)
                 if (!isNewer) {
+                    cleanupObsoleteFiles(keepFile = null)
                     _state.value = AppUpdateState.UpToDate(currentVersionStr)
                     return@withLock
                 }
 
-                val existingApk = findCachedApkIfComplete(release)
+                val existingApk = findVerifiedCachedApk(release, installedCode)
                 if (existingApk != null) {
+                    cleanupObsoleteFiles(keepFile = existingApk)
                     _state.value = AppUpdateState.ReadyToInstall(
                         release = release,
                         apkFile = existingApk,
                         canInstallPackages = canInstallPackages()
                     )
                 } else {
+                    cleanupObsoleteFiles(keepFile = null)
                     _state.value = AppUpdateState.UpdateAvailable(release)
                 }
             } catch (ce: CancellationException) {
@@ -92,11 +122,19 @@ class AppUpdateManager(
                     _state.value = AppUpdateState.Idle
                 }
                 throw ce
+            } catch (aue: AppUpdateException) {
+                _state.value = AppUpdateState.Error(
+                    message = errorMessageFor(aue.kind),
+                    release = null,
+                    isDownloadError = false,
+                    errorKind = aue.kind
+                )
             } catch (_: Throwable) {
                 _state.value = AppUpdateState.Error(
-                    message = context.getString(R.string.updates_error_check),
+                    message = errorMessageFor(AppUpdateErrorKind.NETWORK),
                     release = null,
-                    isDownloadError = false
+                    isDownloadError = false,
+                    errorKind = AppUpdateErrorKind.NETWORK
                 )
             }
         }
@@ -130,6 +168,31 @@ class AppUpdateManager(
                         totalBytes = total
                     )
                 }
+
+                val installedCode = currentVersionCodeProvider()
+                val verification = withContext(ioDispatcher) {
+                    apkVerifier.verify(
+                        apkFile = targetFile,
+                        expectedPackageName = expectedPackageName,
+                        expectedSizeBytes = asset.sizeBytes,
+                        expectedSha256 = asset.sha256,
+                        installedVersionCode = installedCode,
+                        requireStrictlyNewerVersionCode = release.versionCode != null,
+                        expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256
+                    )
+                }
+                if (verification is ApkVerificationResult.Invalid) {
+                    withContext(ioDispatcher) { targetFile.delete() }
+                    _state.value = AppUpdateState.Error(
+                        message = errorMessageFor(verification.kind),
+                        release = release,
+                        isDownloadError = true,
+                        errorKind = verification.kind
+                    )
+                    return@withLock
+                }
+
+                cleanupObsoleteFiles(keepFile = targetFile)
                 val canInstall = canInstallPackages()
                 _state.value = AppUpdateState.ReadyToInstall(
                     release = release,
@@ -144,11 +207,21 @@ class AppUpdateManager(
                     _state.value = AppUpdateState.UpdateAvailable(release)
                 }
                 throw ce
-            } catch (_: Throwable) {
+            } catch (aue: AppUpdateException) {
+                withContext(ioDispatcher) { targetFile.delete() }
                 _state.value = AppUpdateState.Error(
-                    message = context.getString(R.string.updates_error_download),
+                    message = errorMessageFor(aue.kind),
                     release = release,
-                    isDownloadError = true
+                    isDownloadError = true,
+                    errorKind = aue.kind
+                )
+            } catch (_: Throwable) {
+                withContext(ioDispatcher) { targetFile.delete() }
+                _state.value = AppUpdateState.Error(
+                    message = errorMessageFor(AppUpdateErrorKind.NETWORK),
+                    release = release,
+                    isDownloadError = true,
+                    errorKind = AppUpdateErrorKind.NETWORK
                 )
             }
         }
@@ -185,6 +258,19 @@ class AppUpdateManager(
         }
     }
 
+    private fun isReleaseNewer(
+        release: GitHubReleaseInfo,
+        currentVersionStr: String,
+        installedVersionCode: Long
+    ): Boolean {
+        val remoteVersionCode = release.versionCode
+        if (remoteVersionCode != null && remoteVersionCode > 0L) {
+            return remoteVersionCode > installedVersionCode
+        }
+        val currentSemVer = SemVer.parse(currentVersionStr)
+        return currentSemVer == null || release.version > currentSemVer
+    }
+
     private fun targetApkFile(release: GitHubReleaseInfo, rawAssetName: String): File {
         val updatesDir = File(context.cacheDir, APK_UPDATES_DIR).apply { mkdirs() }
         val safeName = rawAssetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -192,12 +278,50 @@ class AppUpdateManager(
         return File(updatesDir, "${safeTag}_$safeName")
     }
 
-    private fun findCachedApkIfComplete(release: GitHubReleaseInfo): File? {
-        val asset = release.apkAsset ?: return null
+    private suspend fun findVerifiedCachedApk(
+        release: GitHubReleaseInfo,
+        installedVersionCode: Long
+    ): File? = withContext(ioDispatcher) {
+        val asset = release.apkAsset ?: return@withContext null
         val file = targetApkFile(release, asset.name)
-        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
-        if (asset.sizeBytes > 0L && file.length() != asset.sizeBytes) return null
-        return file
+        if (!file.exists() || !file.isFile) return@withContext null
+        val result = apkVerifier.verify(
+            apkFile = file,
+            expectedPackageName = expectedPackageName,
+            expectedSizeBytes = asset.sizeBytes,
+            expectedSha256 = asset.sha256,
+            installedVersionCode = installedVersionCode,
+            requireStrictlyNewerVersionCode = release.versionCode != null,
+            expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256
+        )
+        if (result is ApkVerificationResult.Valid) {
+            file
+        } else {
+            file.delete()
+            null
+        }
+    }
+
+    private suspend fun cleanupObsoleteFiles(keepFile: File?) = withContext(ioDispatcher) {
+        val updatesDir = File(context.cacheDir, APK_UPDATES_DIR)
+        if (!updatesDir.exists() || !updatesDir.isDirectory) return@withContext
+        val keepPath = keepFile?.canonicalPath
+        updatesDir.listFiles().orEmpty().forEach { entry ->
+            if (entry.isFile && (entry.name.endsWith(".part") || entry.canonicalPath != keepPath)) {
+                runCatching { entry.delete() }
+            }
+        }
+    }
+
+    private fun errorMessageFor(kind: AppUpdateErrorKind): String = when (kind) {
+        AppUpdateErrorKind.NO_RELEASES -> context.getString(R.string.updates_error_no_releases)
+        AppUpdateErrorKind.INTEGRITY,
+        AppUpdateErrorKind.INVALID_APK -> context.getString(R.string.updates_error_integrity)
+        AppUpdateErrorKind.SIGNATURE -> context.getString(R.string.updates_error_signature)
+        AppUpdateErrorKind.COMPATIBILITY -> context.getString(R.string.updates_error_compatibility)
+        AppUpdateErrorKind.STORAGE -> context.getString(R.string.updates_error_storage)
+        AppUpdateErrorKind.PERMISSION -> context.getString(R.string.updates_permission_needed)
+        AppUpdateErrorKind.NETWORK -> context.getString(R.string.updates_error_download)
     }
 
     companion object {

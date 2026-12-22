@@ -147,30 +147,32 @@ class RatesRepositoryRegressionTest {
     fun `change only in formal buy sell or deltas persists formal without duplicating informal history`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "dedup_formal")
         harness.preferencesStore.setIncludeBccOfficial(false)
-        var step = 0
+        var ratesStep = 0
+        var formalStep = 0
         val t1 = ZonedDateTime.of(2026, 4, 10, 10, 0, 0, 0, HavanaTime.ZONE_ID)
         val t2 = ZonedDateTime.of(2026, 4, 10, 14, 0, 0, 0, HavanaTime.ZONE_ID)
         val api = FakeTasasCupApiDataSource(
             ratesHandler = { _, _, _ ->
+                ratesStep++
                 sampleWorkerResult(
                     snapshot = sampleSnapshot(
                         usdCup = 360.0,
                         usdDelta = 2.0,
-                        timestamp = if (step == 1) t1 else t2,
+                        timestamp = if (ratesStep == 1) t1 else t2,
                         formalRates = emptyList()
                     )
                 )
             },
             formalHandler = {
-                step++
-                val formal = if (step == 1) {
+                formalStep++
+                val formal = if (formalStep == 1) {
                     listOf(BankRate("BPA", "USD", 110.40, 0.0, 123.60, 0.0, t1))
                 } else {
                     listOf(BankRate("BPA", "USD", 110.40, 0.5, 124.10, 0.5, t2))
                 }
                 WorkerFormalPayload(
                     rates = formal,
-                    timestamp = if (step == 1) t1 else t2,
+                    timestamp = if (formalStep == 1) t1 else t2,
                     isApproximate = false
                 )
             }

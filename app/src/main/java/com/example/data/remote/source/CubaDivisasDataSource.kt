@@ -50,7 +50,7 @@ class CubaDivisasDataSource @Inject constructor(
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code} desde cubadivisas.com")
             }
-            val html = response.body?.string()
+            val html = readBodyBounded(response).takeIf { it.isNotBlank() }
                 ?: throw IOException("Respuesta vacía desde cubadivisas.com")
             val etag = response.header("ETag")
             val lastModified = response.header("Last-Modified")

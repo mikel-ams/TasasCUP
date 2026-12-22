@@ -1,11 +1,7 @@
 package com.example.ui.components
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.text.format.Formatter
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -618,11 +614,7 @@ private fun OpenReleaseBrowserButton(
 ) {
     OutlinedButton(
         onClick = {
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(context, noBrowserMsg, Toast.LENGTH_SHORT).show()
-            }
+            com.example.util.ExternalUrlHelper.openSafeHttpsUrl(context, url, noBrowserMsg)
         },
         modifier = modifier
             .height(48.dp)

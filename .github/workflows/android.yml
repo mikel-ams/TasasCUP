@@ -15,10 +15,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
+env:
+  JAVA_VERSION: '17'
+  COMPILE_SDK_API: '37'
+  BUILD_TOOLS_VERSION: '36.0.0'
+  APP_ID: 'com.ams.elcambio'
+  APP_NAME_PREFIX: 'elCAMBIO'
+
 jobs:
   verify:
     name: Lint, Pruebas Unitarias y Debug Build
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
 
@@ -26,26 +34,79 @@ jobs:
       - name: Checkout del repositorio
         uses: actions/checkout@v4
 
+      - name: Validar Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
       - name: Configurar Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Instalar Android SDK sin paquete obsoleto tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          # Localizar sdkmanager en cmdline-tools; si falta, instalar cmdline-tools oficial
+          SDKMANAGER=""
+          if [[ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            FOUND="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
+            if [[ -n "$FOUND" && -x "$FOUND" ]]; then
+              SDKMANAGER="$FOUND"
+            fi
+          fi
+
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "::error::No se encontró sdkmanager en ${SDK_ROOT}/cmdline-tools."
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-${COMPILE_SDK_API}" \
+            "build-tools;${BUILD_TOOLS_VERSION}"
 
       - name: Configurar Gradle con caché
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Asegurar debug.keystore para compilación Debug
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            chmod 600 debug.keystore
+          fi
+          if [[ ! -f debug.keystore ]]; then
+            echo "::error::No se encontró debug.keystore ni debug.keystore.base64."
+            exit 1
+          fi
 
       - name: Ejecutar Android Lint (Debug)
-        run: ./gradlew :app:lintDebug --stacktrace
+        run: ./gradlew --no-daemon :app:lintDebug --stacktrace
 
       - name: Ejecutar pruebas unitarias y Robolectric
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
 
       - name: Compilar APK Debug
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: ./gradlew --no-daemon :app:assembleDebug --stacktrace
+
+      - name: Limpiar debug.keystore temporal si se decodificó
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f debug.keystore.base64 && -f debug.keystore ]]; then
+            rm -f debug.keystore
+          fi
 
       - name: Subir reporte de Lint
         if: always()
@@ -68,7 +129,7 @@ jobs:
       - name: Subir APK Debug
         uses: actions/upload-artifact@v4
         with:
-          name: tasascup-debug-apk
+          name: elcambio-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
@@ -77,6 +138,7 @@ jobs:
     needs: verify
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
 
@@ -84,7 +146,10 @@ jobs:
       - name: Checkout del repositorio
         uses: actions/checkout@v4
 
-      - name: Validar versión SemVer, versionName y versionCode
+      - name: Validar Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Validar versión SemVer, applicationId, versionName y versionCode
         shell: bash
         run: |
           set -euo pipefail
@@ -95,20 +160,26 @@ jobs:
           fi
           TAG_VERSION="${BASH_REMATCH[1]}"
 
+          APP_ID_FOUND="$(sed -nE 's/^[[:space:]]*applicationId[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
           VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
           VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
 
+          if [[ "$APP_ID_FOUND" != "$APP_ID" ]]; then
+            echo "::error::applicationId ('$APP_ID_FOUND') no coincide con '$APP_ID'."
+            exit 1
+          fi
           if [[ -z "$VERSION_NAME" || "$VERSION_NAME" != "$TAG_VERSION" ]]; then
             echo "::error::versionName ('$VERSION_NAME') en app/build.gradle.kts debe coincidir exactamente con el tag ('$TAG_VERSION')."
             exit 1
           fi
-
           if [[ -z "$VERSION_CODE" || "$VERSION_CODE" -lt 1 ]]; then
             echo "::error::versionCode ('$VERSION_CODE') debe ser un entero positivo en app/build.gradle.kts."
             exit 1
           fi
 
-          echo "Validación correcta: tag=$TAG, versionName=$VERSION_NAME, versionCode=$VERSION_CODE"
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Validación correcta: appId=$APP_ID_FOUND, tag=$TAG, versionName=$VERSION_NAME, versionCode=$VERSION_CODE"
 
       - name: Validar secretos de firma
         shell: bash
@@ -127,10 +198,36 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Instalar Android SDK sin paquete obsoleto tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          if [[ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            FOUND="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
+            if [[ -n "$FOUND" && -x "$FOUND" ]]; then
+              SDKMANAGER="$FOUND"
+            fi
+          fi
+
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "::error::No se encontró sdkmanager en ${SDK_ROOT}/cmdline-tools."
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-${COMPILE_SDK_API}" \
+            "build-tools;${BUILD_TOOLS_VERSION}"
 
       - name: Configurar Gradle con caché
         uses: gradle/actions/setup-gradle@v4
@@ -142,7 +239,7 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_FILE="${RUNNER_TEMP}/upload-keystore.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
           chmod 600 "$KEYSTORE_FILE"
           echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
@@ -150,10 +247,12 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
 
-      - name: Verificar firma del APK y generar checksum SHA-256
+      - name: Verificar firma, certificado, generar SHA256SUMS.txt y update-manifest.json
         shell: bash
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
         run: |
           set -euo pipefail
           APK_SOURCE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n1)"
@@ -168,17 +267,58 @@ jobs:
             exit 1
           fi
 
-          "$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE"
+          CERT_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE")"
+          echo "$CERT_OUTPUT"
+
+          CERT_SHA256="$(printf '%s\n' "$CERT_OUTPUT" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -n1 | tr -d ':' | tr 'A-F' 'a-f')"
+          if [[ -z "$CERT_SHA256" ]]; then
+            echo "::error::No se pudo extraer la huella SHA-256 del certificado de firma."
+            exit 1
+          fi
+
+          if [[ -n "${EXPECTED_CERT_SHA256}" ]]; then
+            EXPECTED_NORM="$(printf '%s' "${EXPECTED_CERT_SHA256}" | tr -d ': ' | tr 'A-F' 'a-f')"
+            if [[ "$CERT_SHA256" != "$EXPECTED_NORM" ]]; then
+              echo "::error::El certificado SHA-256 del APK ('$CERT_SHA256') no coincide con ANDROID_EXPECTED_CERT_SHA256."
+              exit 1
+            fi
+          fi
 
           OUT_DIR="${RUNNER_TEMP}/release-artifacts"
           mkdir -p "$OUT_DIR"
-          APK_NAME="TasasCUP-${GITHUB_REF_NAME}-release.apk"
+          APK_NAME="${APP_NAME_PREFIX}-${GITHUB_REF_NAME}-release.apk"
           cp "$APK_SOURCE" "${OUT_DIR}/${APK_NAME}"
+
+          APK_SIZE="$(stat -c%s "${OUT_DIR}/${APK_NAME}")"
+          APK_SHA256="$(sha256sum "${OUT_DIR}/${APK_NAME}" | awk '{print $1}')"
+          PUBLISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${APK_NAME}"
+
           (
             cd "$OUT_DIR"
             sha256sum "$APK_NAME" > SHA256SUMS.txt
           )
+
+          cat > "${OUT_DIR}/update-manifest.json" <<EOF
+          {
+            "schemaVersion": 1,
+            "applicationId": "${APP_ID}",
+            "versionName": "${VERSION_NAME}",
+            "versionCode": ${VERSION_CODE},
+            "channel": "stable",
+            "publishedAt": "${PUBLISHED_AT}",
+            "apk": {
+              "name": "${APK_NAME}",
+              "url": "${DOWNLOAD_URL}",
+              "sizeBytes": ${APK_SIZE},
+              "sha256": "${APK_SHA256}"
+            },
+            "signingCertificateSha256": "${CERT_SHA256}"
+          }
+          EOF
+
           cat "${OUT_DIR}/SHA256SUMS.txt"
+          cat "${OUT_DIR}/update-manifest.json"
 
       - name: Eliminar keystore temporal
         if: always()
@@ -188,8 +328,9 @@ jobs:
       - name: Publicar en GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          name: "TasasCUP ${{ github.ref_name }}"
+          name: "${{ env.APP_NAME_PREFIX }} ${{ github.ref_name }}"
           generate_release_notes: true
           files: |
-            ${{ runner.temp }}/release-artifacts/TasasCUP-${{ github.ref_name }}-release.apk
+            ${{ runner.temp }}/release-artifacts/${{ env.APP_NAME_PREFIX }}-${{ github.ref_name }}-release.apk
             ${{ runner.temp }}/release-artifacts/SHA256SUMS.txt
+            ${{ runner.temp }}/release-artifacts/update-manifest.json

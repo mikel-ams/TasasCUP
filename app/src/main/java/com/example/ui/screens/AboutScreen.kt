@@ -1,14 +1,10 @@
 package com.example.ui.screens
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -404,8 +400,8 @@ fun AboutScreen(
                     modifier = Modifier
                         .fillMaxSize(0.88f)
                         .graphicsLayer {
-                            scaleX = 1.20f
-                            scaleY = 1.20f
+                            scaleX = 1.62f
+                            scaleY = 1.62f
                         }
                 )
             }
@@ -971,8 +967,8 @@ private fun CookieZoomRevealContainer(
                         modifier = Modifier
                             .fillMaxSize(0.88f)
                             .graphicsLayer {
-                                scaleX = 1.20f
-                                scaleY = 1.20f
+                                scaleX = 1.62f
+                                scaleY = 1.62f
                                 alpha = (1f - zoomFraction * 0.85f).coerceIn(0f, 1f)
                             }
                     )
@@ -1076,10 +1072,5 @@ private fun openExternalUrl(
     url: String,
     fallbackMessage: String
 ) {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-    try {
-        context.startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, fallbackMessage, Toast.LENGTH_SHORT).show()
-    }
+    com.example.util.ExternalUrlHelper.openSafeHttpsUrl(context, url, fallbackMessage)
 }
