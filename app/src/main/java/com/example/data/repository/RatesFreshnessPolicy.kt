@@ -26,6 +26,7 @@ data class FreshnessEvaluation(
 object RatesFreshnessPolicy {
     const val MAX_FUTURE_SKEW_MILLIS: Long = 2L * 60L * 60L * 1_000L
     const val PRIMARY_STALE_AGE_MILLIS: Long = 6L * 60L * 60L * 1_000L
+    const val APPROXIMATE_STALE_AGE_MILLIS: Long = 8L * 60L * 60L * 1_000L
     const val FALLBACK_STALE_AGE_MILLIS: Long = 12L * 60L * 60L * 1_000L
     const val ALERT_MAX_AGE_MILLIS: Long = 24L * 60L * 60L * 1_000L
 
@@ -53,7 +54,7 @@ object RatesFreshnessPolicy {
         val ageThreshold = when (source) {
             DataSourceType.CUBADIVISAS -> FALLBACK_STALE_AGE_MILLIS
             DataSourceType.CACHE -> PRIMARY_STALE_AGE_MILLIS
-            else -> if (isApproximate) PRIMARY_STALE_AGE_MILLIS else PRIMARY_STALE_AGE_MILLIS
+            else -> if (isApproximate) APPROXIMATE_STALE_AGE_MILLIS else PRIMARY_STALE_AGE_MILLIS
         }
         val expiredByAge = ageMillis > ageThreshold
         val stale = apiReportedStale || apiStatus == ApiDataStatus.STALE || expiredByAge || future

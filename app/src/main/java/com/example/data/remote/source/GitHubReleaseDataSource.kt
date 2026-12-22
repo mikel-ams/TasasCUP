@@ -91,7 +91,7 @@ class GitHubReleaseDataSource(
 
     suspend fun fetchLatestRelease(
         expectedChannel: UpdateChannel = UpdateChannel.STABLE
-    ): GitHubReleaseInfo {
+    ): GitHubReleaseInfo = withContext(ioDispatcher) {
         val url = "${baseApiUrl.trimEnd('/')}/repos/$REPO_SLUG/releases/latest"
         val bodyText = executeValidatedGet(
             url = url,
@@ -116,21 +116,38 @@ class GitHubReleaseDataSource(
 
         val dto = try {
             json.decodeFromString(GitHubReleaseDto.serializer(), bodyText)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Malformed GitHub release JSON", t)
         }
 
-        val manifestAsset = dto.assets.firstOrNull { asset ->
-            asset.name.trim().equals(MANIFEST_FILE_NAME, ignoreCase = true) &&
-                isAllowedUrl(asset.browserDownloadUrl.trim())
+        if (dto.draft) {
+            throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Release is draft")
         }
-        val manifest = if (manifestAsset != null) {
-            fetchManifestSafely(manifestAsset.browserDownloadUrl.trim())
-        } else {
-            null
+        if (expectedChannel == UpdateChannel.STABLE && dto.prerelease) {
+            throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Prerelease ignored on stable channel")
         }
 
-        return buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
+        // Política fail-closed (CEO-003): exigir siempre update-manifest.json v1 válido.
+        val manifestAssets = dto.assets.filter { asset ->
+            asset.name.trim().equals(MANIFEST_FILE_NAME, ignoreCase = true)
+        }
+        val manifestAsset = manifestAssets.firstOrNull()
+            ?: throw AppUpdateException(
+                AppUpdateErrorKind.COMPATIBILITY,
+                "Release is missing required $MANIFEST_FILE_NAME"
+            )
+        val manifestUrl = manifestAsset.browserDownloadUrl.trim()
+        if (!isAllowedUrl(manifestUrl)) {
+            throw AppUpdateException(
+                AppUpdateErrorKind.COMPATIBILITY,
+                "Manifest download URL is not allowed"
+            )
+        }
+        val manifest = fetchManifestStrict(manifestUrl)
+
+        buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
     }
 
     internal fun parseReleaseJson(
@@ -160,6 +177,13 @@ class GitHubReleaseDataSource(
             ?: throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Manifest APK SHA-256 is invalid")
         val normalizedCertSha = UpdateDigestUtils.normalizeSha256(dto.signingCertificateSha256)
             ?: throw AppUpdateException(AppUpdateErrorKind.SIGNATURE, "Manifest signing certificate SHA-256 is invalid")
+        val apkName = dto.apk.name.trim()
+        if (apkName.isBlank() || !apkName.endsWith(".apk", ignoreCase = true)) {
+            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest APK name is invalid")
+        }
+        if (dto.apk.sizeBytes <= 0L || dto.apk.sizeBytes > maxDownloadBytes) {
+            throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Manifest APK size is out of allowed bounds")
+        }
         if (dto.applicationId.isBlank() || dto.versionName.isBlank() || dto.versionCode < 1L) {
             throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest metadata incomplete")
         }
@@ -170,9 +194,9 @@ class GitHubReleaseDataSource(
             versionCode = dto.versionCode,
             channel = channel,
             publishedAt = dto.publishedAt?.trim()?.takeIf { it.isNotEmpty() },
-            apkName = dto.apk.name.trim(),
+            apkName = apkName,
             apkUrl = apkUrl,
-            apkSizeBytes = dto.apk.sizeBytes.coerceAtLeast(0L),
+            apkSizeBytes = dto.apk.sizeBytes,
             apkSha256 = normalizedApkSha,
             signingCertificateSha256 = normalizedCertSha
         )
@@ -199,6 +223,16 @@ class GitHubReleaseDataSource(
         val tagName = dto.tagName.trim()
         val version = SemVer.parse(tagName)
             ?: throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Invalid release tag version: $tagName")
+        if (manifest != null) {
+            val manifestSemVer = SemVer.parse(manifest.versionName)
+                ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Invalid manifest versionName: ${manifest.versionName}")
+            if (manifestSemVer != version) {
+                throw AppUpdateException(
+                    AppUpdateErrorKind.COMPATIBILITY,
+                    "Manifest versionName (${manifest.versionName}) does not match release tag ($tagName)"
+                )
+            }
+        }
 
         val validHtmlUrl = dto.htmlUrl.trim().takeIf(::isAllowedUrl)
             ?: "$RELEASES_PAGE_URL/tag/$tagName"
@@ -243,26 +277,26 @@ class GitHubReleaseDataSource(
         )
     }
 
-    private suspend fun fetchManifestSafely(url: String): UpdateManifest? {
-        return try {
-            val raw = executeValidatedGet(
-                url = url,
-                accept = "application/json",
-                extraHeaders = emptyMap(),
-                maxBytes = MAX_JSON_RESPONSE_BYTES
-            ) { response ->
-                if (!response.isSuccessful) {
-                    throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Manifest HTTP ${response.code}")
-                }
-                readBodyBounded(response, MAX_JSON_RESPONSE_BYTES)
+    private suspend fun fetchManifestStrict(url: String): UpdateManifest {
+        val raw = executeValidatedGet(
+            url = url,
+            accept = "application/json",
+            extraHeaders = emptyMap(),
+            maxBytes = MAX_JSON_RESPONSE_BYTES
+        ) { response ->
+            if (!response.isSuccessful) {
+                throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Manifest HTTP ${response.code}")
             }
+            readBodyBounded(response, MAX_JSON_RESPONSE_BYTES)
+        }
+        return try {
             parseManifestJson(raw)
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: AppUpdateException) {
-            null
-        } catch (_: Throwable) {
-            null
+        } catch (aue: AppUpdateException) {
+            throw aue
+        } catch (t: Throwable) {
+            throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Malformed update manifest JSON", t)
         }
     }
 
@@ -270,7 +304,7 @@ class GitHubReleaseDataSource(
         asset: GitHubApkAsset,
         targetFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit
-    ) {
+    ) = withContext(ioDispatcher) {
         if (!isAllowedUrl(asset.downloadUrl)) {
             throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Disallowed download URL or scheme")
         }
@@ -394,13 +428,14 @@ class GitHubReleaseDataSource(
         }
     }
 
-    private fun readBodyBounded(response: Response, maxBytes: Long): String {
+    private suspend fun readBodyBounded(response: Response, maxBytes: Long): String {
         val body = response.body ?: throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty response body")
         val bytes = body.byteStream().use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             var total = 0L
             while (true) {
+                coroutineContext.ensureActive()
                 val read = input.read(buffer)
                 if (read < 0) break
                 total += read

@@ -52,6 +52,7 @@ class UserPreferencesStore(
         val BCC_LAST_MODIFIED = stringPreferencesKey("bcc_last_modified")
         val LAST_WEB_SYNC_ATTEMPT = longPreferencesKey("last_web_sync_attempt")
         val WIDGET_LOADING = booleanPreferencesKey("widget_loading")
+        val WIDGET_LOADING_STARTED_AT = longPreferencesKey("widget_loading_started_at")
         val RATE_ALERTS_ENABLED = booleanPreferencesKey("rate_alerts_enabled")
         val ALERT_TRIGGERED_CODES = stringSetPreferencesKey("alert_triggered_codes")
         val SECONDARY_ALERT_CURRENCY = stringPreferencesKey("secondary_alert_currency")
@@ -144,7 +145,11 @@ class UserPreferencesStore(
     }
 
     val isWidgetLoadingFlow: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[Keys.WIDGET_LOADING] ?: false
+        val loading = prefs[Keys.WIDGET_LOADING] ?: false
+        if (!loading) return@map false
+        val startedAt = prefs[Keys.WIDGET_LOADING_STARTED_AT] ?: return@map true
+        val elapsed = System.currentTimeMillis() - startedAt
+        elapsed in 0L..WIDGET_LOADING_TTL_MILLIS
     }
 
     suspend fun getPreferencesOnce(): UserPreferences {
@@ -396,6 +401,17 @@ class UserPreferencesStore(
     }
 
     suspend fun setWidgetLoading(loading: Boolean) {
-        dataStore.edit { it[Keys.WIDGET_LOADING] = loading }
+        dataStore.edit { prefs ->
+            prefs[Keys.WIDGET_LOADING] = loading
+            if (loading) {
+                prefs[Keys.WIDGET_LOADING_STARTED_AT] = System.currentTimeMillis()
+            } else {
+                prefs.remove(Keys.WIDGET_LOADING_STARTED_AT)
+            }
+        }
+    }
+
+    private companion object {
+        const val WIDGET_LOADING_TTL_MILLIS = 90_000L
     }
 }

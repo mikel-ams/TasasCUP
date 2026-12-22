@@ -1,6 +1,6 @@
 {
   "name": "elCAMBIO",
-  "description": "Monitor de tasas de cambio del mercado informal y formal de Cuba (elTOQUE Web + Telegram) con histórico local, conversor y widget Glance Material 3 Expressive.",
+  "description": "Monitor de tasas de cambio del mercado informal y formal de Cuba (API pública, CubaDivisas y BCC opcional) con histórico local, conversor, widget Glance y minijuego Bolsa Express en Material 3 Expressive.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

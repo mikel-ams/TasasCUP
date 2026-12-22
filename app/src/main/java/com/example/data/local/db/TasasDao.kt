@@ -99,6 +99,22 @@ interface TasasDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBankRates(rates: List<BankRateEntity>)
 
+    @Query(
+        "UPDATE rate_snapshots SET " +
+            "source = :source, " +
+            "fetchedAtEpochMillis = :fetchedAtEpochMillis, " +
+            "informalTimestampEpochMillis = :informalTimestampEpochMillis, " +
+            "isInformalApproximate = :isInformalApproximate " +
+            "WHERE id = :snapshotId"
+    )
+    suspend fun updateInformalSnapshotMetadata(
+        snapshotId: Long,
+        source: String,
+        fetchedAtEpochMillis: Long,
+        informalTimestampEpochMillis: Long,
+        isInformalApproximate: Boolean
+    )
+
     @Transaction
     suspend fun insertFullSnapshot(
         snapshot: RateSnapshotEntity,

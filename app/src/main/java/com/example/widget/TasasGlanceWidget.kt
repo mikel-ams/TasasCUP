@@ -274,7 +274,8 @@ data class WidgetUiData(
     val isLoading: Boolean,
     val useDynamicColor: Boolean = false,
     val accentPalette: AppAccentPalette = AppAccentPalette.CARIBE_TEAL,
-    val historyPoints: List<RateHistoryPoint>
+    val historyPoints: List<RateHistoryPoint>,
+    val isStale: Boolean = false
 )
 
 open class TasasGlanceWidget(
@@ -345,15 +346,26 @@ open class TasasGlanceWidget(
                 isApproximateTimestamp = entity.isApproximateTimestamp
             )
         }
-        val source = latest?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.API
+        val source = latest?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.CACHE
         val zonedTimestamp = latest?.snapshot?.informalTimestampEpochMillis?.let {
-            Instant.ofEpochMilli(it).atZone(HavanaTime.ZONE_ID)
+            val instant = Instant.ofEpochMilli(it)
+            instant.atZone(HavanaTime.displayZoneFor(instant))
         }
-        val microTs = zonedTimestamp?.let(Formatters::formatMicroDateTime) ?: "--"
-        val shortTs = zonedTimestamp?.let(Formatters::formatShort24hDateTime) ?: "--"
-        val fullTs = zonedTimestamp?.let(Formatters::formatCompactDateTime) ?: "--"
+        val freshness = com.example.data.repository.RatesFreshnessPolicy.evaluate(
+            source = source,
+            publicationTimestampMillis = latest?.snapshot?.informalTimestampEpochMillis,
+            nowMillis = System.currentTimeMillis(),
+            apiStatus = prefs.workerStatus,
+            apiReportedStale = prefs.workerStale,
+            isApproximate = latest?.snapshot?.isInformalApproximate ?: false
+        )
+        val isStale = rates.isNotEmpty() && (prefs.workerStale || freshness.isStale)
+        val staleSuffix = if (isStale) " · ant." else ""
+        val microTs = (zonedTimestamp?.let(Formatters::formatMicroDateTime) ?: "--") + staleSuffix
+        val shortTs = (zonedTimestamp?.let(Formatters::formatShort24hDateTime) ?: "--") + staleSuffix
+        val fullTs = (zonedTimestamp?.let(Formatters::formatCompactDateTime) ?: "--") + staleSuffix
 
-        val primaryCode = prefs.primaryCurrency
+        val primaryCode = com.example.domain.model.AlertCurrencies.normalizeCode(prefs.primaryCurrency)
         val history = dao.observeHistoryForCurrency(primaryCode).first().takeLast(14).map {
             RateHistoryPoint(
                 code = it.code,
@@ -374,7 +386,8 @@ open class TasasGlanceWidget(
             isLoading = isLoading,
             useDynamicColor = prefs.useDynamicColor,
             accentPalette = prefs.accentPalette,
-            historyPoints = history
+            historyPoints = history,
+            isStale = isStale
         )
 
         provideContent {

@@ -68,10 +68,16 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --update > /dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
-            "platforms;android-${COMPILE_SDK_API}" \
             "build-tools;${BUILD_TOOLS_VERSION}"
+          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-${COMPILE_SDK_API}"; then
+            echo "::notice::platforms;android-${COMPILE_SDK_API} no disponible en canal estable; intentando canal beta/canary..."
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=1 --install "platforms;android-${COMPILE_SDK_API}" || \
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=2 --install "platforms;android-${COMPILE_SDK_API}" || \
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-${COMPILE_SDK_API}"
+          fi
 
       - name: Configurar Gradle con caché
         uses: gradle/actions/setup-gradle@v4
@@ -80,14 +86,23 @@ jobs:
 
       - name: Asegurar debug.keystore para compilación Debug
         shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+          KEYSTORE_CREATED=0
+          if [[ ! -f debug.keystore && -n "${DEBUG_KEYSTORE_BASE64}" ]]; then
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > debug.keystore
+            chmod 600 debug.keystore
+            KEYSTORE_CREATED=1
+          elif [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
             chmod 600 debug.keystore
+            KEYSTORE_CREATED=1
           fi
+          echo "DEBUG_KEYSTORE_CREATED=${KEYSTORE_CREATED}" >> "$GITHUB_ENV"
           if [[ ! -f debug.keystore ]]; then
-            echo "::error::No se encontró debug.keystore ni debug.keystore.base64."
+            echo "::error::No se encontró debug.keystore, debug.keystore.base64 ni el secreto DEBUG_KEYSTORE_BASE64."
             exit 1
           fi
 
@@ -104,7 +119,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [[ -f debug.keystore.base64 && -f debug.keystore ]]; then
+          if [[ "${DEBUG_KEYSTORE_CREATED:-0}" == "1" && -f debug.keystore ]]; then
             rm -f debug.keystore
           fi
 
@@ -177,6 +192,23 @@ jobs:
             exit 1
           fi
 
+          # Comprobar versionCode ascendente contra el último release estable publicado (si existe)
+          PREV_MANIFEST_URL="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null \
+            | jq -r '.assets[]? | select(.name == "update-manifest.json") | .browser_download_url' | head -n1 || true)"
+          if [[ -n "$PREV_MANIFEST_URL" ]]; then
+            PREV_VERSION_CODE="$(curl -fsSL "$PREV_MANIFEST_URL" | jq -r '.versionCode // empty' || true)"
+            if [[ -n "$PREV_VERSION_CODE" && "$PREV_VERSION_CODE" =~ ^[0-9]+$ ]]; then
+              if [[ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]]; then
+                echo "::error::versionCode ($VERSION_CODE) debe ser estrictamente mayor que el último release estable ($PREV_VERSION_CODE)."
+                exit 1
+              fi
+              echo "Verificación ascendente OK: $VERSION_CODE > $PREV_VERSION_CODE"
+            fi
+          else
+            echo "::notice::No existe un release estable previo con update-manifest.json para comparar versionCode."
+          fi
+
           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
           echo "Validación correcta: appId=$APP_ID_FOUND, tag=$TAG, versionName=$VERSION_NAME, versionCode=$VERSION_CODE"
@@ -224,10 +256,16 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --update > /dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
-            "platforms;android-${COMPILE_SDK_API}" \
             "build-tools;${BUILD_TOOLS_VERSION}"
+          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-${COMPILE_SDK_API}"; then
+            echo "::notice::platforms;android-${COMPILE_SDK_API} no disponible en canal estable; intentando canal beta/canary..."
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=1 --install "platforms;android-${COMPILE_SDK_API}" || \
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=2 --install "platforms;android-${COMPILE_SDK_API}" || \
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-${COMPILE_SDK_API}"
+          fi
 
       - name: Configurar Gradle con caché
         uses: gradle/actions/setup-gradle@v4
@@ -265,6 +303,19 @@ jobs:
           if [[ -z "$APKSIGNER" || ! -x "$APKSIGNER" ]]; then
             echo "::error::No se encontró apksigner en ANDROID_HOME/build-tools."
             exit 1
+          fi
+
+          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n1)"
+          if [[ -n "$AAPT2" && -x "$AAPT2" ]]; then
+            BADGING="$("$AAPT2" dump badging "$APK_SOURCE")"
+            BIN_PKG="$(printf '%s\n' "$BADGING" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -n1)"
+            BIN_VC="$(printf '%s\n' "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -n1)"
+            BIN_VN="$(printf '%s\n' "$BADGING" | sed -nE "s/.*versionName='([^']+)'.*/\1/p" | head -n1)"
+            if [[ "$BIN_PKG" != "$APP_ID" || "$BIN_VC" != "$VERSION_CODE" || "$BIN_VN" != "$VERSION_NAME" ]]; then
+              echo "::error::Metadatos binarios del APK ($BIN_PKG, vc=$BIN_VC, vn=$BIN_VN) no coinciden con ($APP_ID, vc=$VERSION_CODE, vn=$VERSION_NAME)."
+              exit 1
+            fi
+            echo "Metadatos binarios verificados: $BIN_PKG $BIN_VN ($BIN_VC)"
           fi
 
           CERT_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE")"

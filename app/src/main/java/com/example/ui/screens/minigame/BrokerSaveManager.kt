@@ -18,8 +18,6 @@ internal const val KEY_SHOW_SMA = "broker_show_sma"
 internal const val KEY_CANDLE_WINDOW = "broker_candle_window"
 private const val KEY_SAVE_PREFIX = "broker_save_slot_"
 private const val SAVE_SCHEMA_VERSION = 2
-private const val MAX_REASONABLE_PRICE = 1_000_000.0
-private const val MAX_REASONABLE_CASH = 1_000_000_000.0
 private val HAVANA_ZONE: ZoneId = ZoneId.of("America/Havana")
 private val SAVE_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.forLanguageTag("es"))
@@ -127,7 +125,10 @@ internal fun encodeSnapshot(snapshot: GameSnapshot): String {
     root.put("schema", SAVE_SCHEMA_VERSION)
     root.put("savedAtMillis", snapshot.savedAtMillis)
     root.put("selectedTicker", snapshot.selectedTicker)
-    root.put("cash", snapshot.cash.takeIf { it.isFinite() && it >= 0.0 } ?: STARTING_CASH)
+    root.put(
+        "cash",
+        snapshot.cash.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(MAX_REASONABLE_CASH) ?: STARTING_CASH
+    )
     root.put("isPaused", snapshot.isPaused)
     root.put("speed2x", snapshot.speed2x)
     root.put("chartMode", snapshot.chartMode.name)
@@ -137,18 +138,26 @@ internal fun encodeSnapshot(snapshot: GameSnapshot): String {
     root.put("turboEnabled", snapshot.turboEnabled)
     root.put("winStreak", snapshot.winStreak.coerceAtLeast(0))
     root.put("missionStreak", snapshot.missionStreak.coerceAtLeast(0))
-    root.put("cumulativeProfit", snapshot.cumulativeProfit.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
+    root.put(
+        "cumulativeProfit",
+        snapshot.cumulativeProfit.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(MAX_REASONABLE_CASH) ?: 0.0
+    )
     root.put("newsTicker", snapshot.newsTicker)
     root.put("tickCount", snapshot.tickCount.coerceAtLeast(0L))
 
     val progressObj = JSONObject().apply {
-        put("level", snapshot.progress.level.coerceAtLeast(1))
+        put("level", snapshot.progress.level.coerceIn(1, 999))
         put("xp", snapshot.progress.xp.coerceAtLeast(0))
-        put("skillPoints", snapshot.progress.skillPoints.coerceAtLeast(0))
+        put("skillPoints", snapshot.progress.skillPoints.coerceIn(0, 999))
         put("completedMissions", snapshot.progress.completedMissions.coerceAtLeast(0))
         put("totalTrades", snapshot.progress.totalTrades.coerceAtLeast(0))
         put("winningTrades", snapshot.progress.winningTrades.coerceAtLeast(0))
-        put("bestPortfolio", snapshot.progress.bestPortfolio.takeIf { it.isFinite() && it >= STARTING_CASH } ?: STARTING_CASH)
+        put(
+            "bestPortfolio",
+            snapshot.progress.bestPortfolio
+                .takeIf { it.isFinite() && it >= STARTING_CASH }
+                ?.coerceAtMost(MAX_REASONABLE_CASH) ?: STARTING_CASH
+        )
         put("skills", JSONArray(snapshot.progress.unlockedSkills.toList()))
     }
     root.put("progress", progressObj)
@@ -190,8 +199,11 @@ internal fun encodeSnapshot(snapshot: GameSnapshot): String {
         assetsArr.put(
             JSONObject().apply {
                 put("ticker", a.ticker)
-                put("sharesOwned", a.sharesOwned.coerceAtLeast(0))
-                put("avgCost", a.avgCost.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
+                put("sharesOwned", a.sharesOwned.coerceIn(0, MAX_REASONABLE_SHARES))
+                put(
+                    "avgCost",
+                    a.avgCost.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(MAX_REASONABLE_PRICE) ?: 0.0
+                )
                 put("candles", candlesArr)
             }
         )
@@ -205,7 +217,8 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
         if (rawJson.isBlank() || rawJson.length > 250_000) return@runCatching null
         val root = JSONObject(rawJson)
         val schema = root.optInt("schema", 0)
-        if (schema < 1) return@runCatching null
+        // CEO-031: rechazar esquemas futuros que esta versión no sabe interpretar
+        if (schema < 1 || schema > SAVE_SCHEMA_VERSION) return@runCatching null
 
         val cash = root.optDouble("cash", Double.NaN)
         if (!cash.isFinite() || cash < 0.0 || cash > MAX_REASONABLE_CASH) return@runCatching null
@@ -221,7 +234,7 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
             val obj = assetsArr.optJSONObject(i) ?: continue
             val ticker = migrateLegacyTicker(obj.optString("ticker", ""))
             if (ticker !in catalogByTicker) continue
-            val shares = obj.optInt("sharesOwned", 0).coerceIn(0, 1_000_000)
+            val shares = obj.optInt("sharesOwned", 0).coerceIn(0, MAX_REASONABLE_SHARES)
             val avgCost = obj.optDouble("avgCost", 0.0)
                 .takeIf { it.isFinite() && it >= 0.0 && it <= MAX_REASONABLE_PRICE } ?: 0.0
             val candlesJson = obj.optJSONArray("candles")

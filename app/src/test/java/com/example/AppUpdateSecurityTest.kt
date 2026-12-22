@@ -300,7 +300,8 @@ class AppUpdateSecurityTest {
                     expectedSha256: String?,
                     installedVersionCode: Long,
                     requireStrictlyNewerVersionCode: Boolean,
-                    expectedSigningCertSha256FromManifest: String?
+                    expectedSigningCertSha256FromManifest: String?,
+                    expectedVersionCodeFromManifest: Long?
                 ): ApkVerificationResult = ApkVerificationResult.Invalid(
                     AppUpdateErrorKind.SIGNATURE,
                     "Signature mismatch"

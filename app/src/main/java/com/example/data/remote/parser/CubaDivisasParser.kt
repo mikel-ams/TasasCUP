@@ -283,20 +283,21 @@ object CubaDivisasParser {
             var delta: Double? = null
 
             for (cellText in numericCells) {
+                val trimmed = cellText.trim()
+                if (trimmed.contains("%")) continue
                 val match = Regex("""(\d[\d.,]*)\s*(?:CUP)?(?:\s*([+\-−]\s*\d[\d.,]*))?""", RegexOption.IGNORE_CASE)
-                    .find(cellText) ?: continue
-                if (cup == null) {
+                    .find(trimmed) ?: continue
+                val isSignedOnlyDelta = trimmed.startsWith("+") || trimmed.startsWith("-") || trimmed.startsWith("−")
+                if (cup == null && !isSignedOnlyDelta) {
                     val candidate = parseFlexibleNumber(match.groupValues[1])
-                    if (candidate != null && candidate > 1.0) {
+                    if (candidate != null && candidate > 0.0) {
                         cup = candidate
                     }
                 }
                 if (delta == null && match.groupValues[2].isNotBlank()) {
                     delta = parseFlexibleNumber(match.groupValues[2])
-                } else if (delta == null && cellText.trim().startsWith("+") || cellText.trim().startsWith("-") || cellText.trim().startsWith("−")) {
-                    if (!cellText.contains("%")) {
-                        delta = parseFlexibleNumber(cellText)
-                    }
+                } else if (delta == null && isSignedOnlyDelta) {
+                    delta = parseFlexibleNumber(trimmed)
                 }
             }
 

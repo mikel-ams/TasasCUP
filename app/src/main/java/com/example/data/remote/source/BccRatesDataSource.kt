@@ -30,6 +30,7 @@ class BccRatesDataSource @Inject constructor(
 ) : RatesDataSource {
 
     override val sourceType: DataSourceType = DataSourceType.BCC
+    @Volatile private var lastHistoryFetchMillis: Long = 0L
 
     override suspend fun fetchLatest(forceRefresh: Boolean): FetchOutcome = withContext(Dispatchers.IO) {
         val prefs = preferencesStore.getPreferencesOnce()
@@ -67,7 +68,17 @@ class BccRatesDataSource @Inject constructor(
                 val body = readBodyBounded(response).takeIf { it.isNotBlank() } ?: return null
                 val etag = response.header("ETag")
                 val lastModified = response.header("Last-Modified")
-                val historyPoints = fetchApiHistoryMultiCurrencySafely(nowHavana)
+                val nowMs = nowHavana.toInstant().toEpochMilli()
+                val shouldFetchHistory = forceRefresh ||
+                    lastHistoryFetchMillis == 0L ||
+                    (nowMs - lastHistoryFetchMillis) >= HISTORY_COOLDOWN_MILLIS
+                val historyPoints = if (shouldFetchHistory) {
+                    val fetched = fetchApiHistoryMultiCurrencySafely(nowHavana)
+                    if (fetched.isNotEmpty()) lastHistoryFetchMillis = nowMs
+                    fetched
+                } else {
+                    emptyList()
+                }
                 val snapshot = BccRatesParser.parseJson(
                     jsonRaw = body,
                     fetchedAt = nowHavana,
@@ -130,7 +141,8 @@ class BccRatesDataSource @Inject constructor(
             url = URL_BCC_RATES,
             accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             prefs = prefs,
-            forceRefresh = forceRefresh
+            forceRefresh = true,
+            includeConditionalHeaders = false
         )
 
         return okHttpClient.newCall(request).awaitResponse().use { response ->
@@ -189,7 +201,8 @@ class BccRatesDataSource @Inject constructor(
         url: String,
         accept: String,
         prefs: UserPreferences,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        includeConditionalHeaders: Boolean = true
     ): Request {
         val builder = Request.Builder()
             .url(url)
@@ -197,8 +210,10 @@ class BccRatesDataSource @Inject constructor(
             .header("Accept", accept)
             .header("Accept-Language", "es-CU,es;q=0.9,en;q=0.5")
 
-        if (forceRefresh) {
-            builder.cacheControl(CacheControl.FORCE_NETWORK)
+        if (forceRefresh || !includeConditionalHeaders) {
+            if (forceRefresh) {
+                builder.cacheControl(CacheControl.FORCE_NETWORK)
+            }
         } else {
             prefs.bccEtag?.takeIf { it.isNotBlank() }?.let {
                 builder.header("If-None-Match", it)
@@ -215,6 +230,7 @@ class BccRatesDataSource @Inject constructor(
         const val URL_BCC_WIDGET = "https://www.bc.gob.cu/widget/tasas-de-cambio"
         const val URL_BCC_API_ACTIVE = "https://api.bc.gob.cu/v1/tasas-de-cambio/activas"
         const val URL_BCC_API_HISTORY = "https://api.bc.gob.cu/v1/tasas-de-cambio/historico"
+        private const val HISTORY_COOLDOWN_MILLIS = 6L * 60L * 60L * 1_000L
         private val HISTORY_CURRENCIES = listOf("USD", "EUR", "CAD", "GBP", "MXN", "CHF", "RUB")
     }
 }

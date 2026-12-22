@@ -1,6 +1,8 @@
 package com.example.util
 
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 
@@ -29,4 +31,15 @@ object HavanaTime {
         }
         return ZONE_ID
     }
+
+    /** Convierte una fecha-hora local de Cuba a [Instant] aplicando la regla unificada. */
+    fun localDateTimeToInstant(localDateTime: LocalDateTime): Instant {
+        val candidate = localDateTime.atZone(ZONE_ID).toInstant()
+        val effectiveZone = displayZoneFor(candidate)
+        return localDateTime.atZone(effectiveZone).toInstant()
+    }
+
+    /** Devuelve el día calendario de Cuba correspondiente a un [Instant]. */
+    fun localDateFor(instant: Instant): LocalDate =
+        instant.atZone(displayZoneFor(instant)).toLocalDate()
 }

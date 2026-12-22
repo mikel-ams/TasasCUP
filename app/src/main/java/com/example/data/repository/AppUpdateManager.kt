@@ -86,7 +86,7 @@ class AppUpdateManager(
             try {
                 val release = releaseDataSource.fetchLatestRelease(expectedChannel = expectedChannel)
                 val manifest = release.manifest
-                if (manifest != null && manifest.applicationId != expectedPackageName) {
+                if (manifest == null || manifest.applicationId != expectedPackageName) {
                     _state.value = AppUpdateState.Error(
                         message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
                         release = null,
@@ -177,8 +177,9 @@ class AppUpdateManager(
                         expectedSizeBytes = asset.sizeBytes,
                         expectedSha256 = asset.sha256,
                         installedVersionCode = installedCode,
-                        requireStrictlyNewerVersionCode = release.versionCode != null,
-                        expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256
+                        requireStrictlyNewerVersionCode = true,
+                        expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+                        expectedVersionCodeFromManifest = release.manifest?.versionCode
                     )
                 }
                 if (verification is ApkVerificationResult.Invalid) {
@@ -291,8 +292,9 @@ class AppUpdateManager(
             expectedSizeBytes = asset.sizeBytes,
             expectedSha256 = asset.sha256,
             installedVersionCode = installedVersionCode,
-            requireStrictlyNewerVersionCode = release.versionCode != null,
-            expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256
+            requireStrictlyNewerVersionCode = true,
+            expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+            expectedVersionCodeFromManifest = release.manifest?.versionCode
         )
         if (result is ApkVerificationResult.Valid) {
             file

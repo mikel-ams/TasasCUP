@@ -417,6 +417,55 @@ private fun ConverterDisplayPanel(
             )
         }
 
+        val sourceForMeta = uiState.informalSource
+        val tsForMeta = uiState.informalTimestamp
+        if (sourceForMeta != null && tsForMeta != null) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val sourceLabel = Formatters.sourceShortLabel(context, sourceForMeta)
+            val tsText = Formatters.formatCompactDateTime(tsForMeta)
+            if (uiState.isStale) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("converter_stale_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.converter_stale_banner, sourceLabel, tsText),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.converter_source_meta, sourceLabel, tsText),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .testTag("converter_source_meta")
+                )
+            }
+        }
+
         // Barra compacta para ajuste callejero (± CUP) sobre la tasa base
         if (uiState.baseRateCup != null && uiState.baseRateCup > 0.0) {
             ConverterOffsetBar(

@@ -1,6 +1,7 @@
 package com.example.data.remote.source
 
 import com.example.data.remote.parser.HtmlExtractionUtils
+import com.example.domain.model.AlertCurrencies
 import com.example.domain.model.ApiDataStatus
 import com.example.domain.model.BankRate
 import com.example.domain.model.DataSourceType
@@ -214,8 +215,14 @@ open class TasasCupApiDataSource(
 
             val instDate = parseLocalDate(inst.fecha)
             val instTs = when {
-                instDate != null -> instDate.atStartOfDay(HavanaTime.ZONE_ID)
-                queryDate != null -> queryDate.atStartOfDay(HavanaTime.ZONE_ID)
+                instDate != null -> {
+                    val instant = HavanaTime.localDateTimeToInstant(instDate.atStartOfDay())
+                    instant.atZone(HavanaTime.displayZoneFor(instant))
+                }
+                queryDate != null -> {
+                    val instant = HavanaTime.localDateTimeToInstant(queryDate.atStartOfDay())
+                    instant.atZone(HavanaTime.displayZoneFor(instant))
+                }
                 else -> fetchedAt
             }
             val instApprox = instDate == null
@@ -225,7 +232,7 @@ open class TasasCupApiDataSource(
             }
 
             for ((rawCode, pair) in inst.tasas) {
-                val code = rawCode.trim().uppercase()
+                val code = AlertCurrencies.normalizeCode(rawCode)
                 if (code.isEmpty()) continue
                 val buy = pair.compra
                 val sell = pair.venta
@@ -246,7 +253,10 @@ open class TasasCupApiDataSource(
 
         WorkerFormalPayload(
             rates = bankRates,
-            timestamp = latestInstitutionTs ?: queryDate?.atStartOfDay(HavanaTime.ZONE_ID),
+            timestamp = latestInstitutionTs ?: queryDate?.let {
+                val instant = HavanaTime.localDateTimeToInstant(it.atStartOfDay())
+                instant.atZone(HavanaTime.displayZoneFor(instant))
+            },
             isApproximate = anyApproximate || latestInstitutionTs == null
         )
     }
@@ -292,7 +302,7 @@ open class TasasCupApiDataSource(
 
         val entries = mutableListOf<RateEntry>()
         for (currencyDto in dto.currencies) {
-            val code = currencyDto.moneda?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: continue
+            val code = currencyDto.moneda?.let(AlertCurrencies::normalizeCode)?.takeIf { it.isNotEmpty() } ?: continue
             val displayName = currencyDto.nombre?.trim()?.takeIf { it.isNotEmpty() }
                 ?: HtmlExtractionUtils.DEFAULT_CURRENCY_NAMES[code]
                 ?: code
@@ -314,12 +324,13 @@ open class TasasCupApiDataSource(
                 } else {
                     null
                 }
+                val entryInstant = HavanaTime.localDateTimeToInstant(date.atTime(DAILY_SNAPSHOT_TIME))
                 entries += RateEntry(
                     code = code,
                     name = displayName,
                     cup = value,
                     delta24h = delta,
-                    timestamp = date.atTime(DAILY_SNAPSHOT_TIME).atZone(HavanaTime.ZONE_ID),
+                    timestamp = entryInstant.atZone(HavanaTime.displayZoneFor(entryInstant)),
                     source = DataSourceType.API.id,
                     isApproximateTimestamp = true,
                     tipo = tipo,
@@ -330,7 +341,7 @@ open class TasasCupApiDataSource(
 
         val requested = dto.days ?: days
         val available = dto.availableDays
-            ?: entries.map { it.timestamp.withZoneSameInstant(HavanaTime.ZONE_ID).toLocalDate() }
+            ?: entries.map { HavanaTime.localDateFor(it.timestamp.toInstant()) }
                 .distinct()
                 .size
                 .takeIf { it > 0 }
@@ -351,7 +362,7 @@ open class TasasCupApiDataSource(
         fetchedAt: ZonedDateTime
     ): WebSnapshot {
         val (publicationTs, isApproximate) = resolvePublicationTimestamp(dto, fetchedAt)
-        val currentLocalDate = publicationTs.withZoneSameInstant(HavanaTime.ZONE_ID).toLocalDate()
+        val currentLocalDate = HavanaTime.localDateFor(publicationTs.toInstant())
         val prevDayDate = currentLocalDate.minusDays(1)
 
         // Índice de valores válidos del día anterior (en America/Havana) para calcular delta24h real.
@@ -359,23 +370,23 @@ open class TasasCupApiDataSource(
             .filter { entry ->
                 entry.cup.isFinite() &&
                     entry.cup > 0.0 &&
-                    entry.timestamp.withZoneSameInstant(HavanaTime.ZONE_ID).toLocalDate() == prevDayDate
+                    HavanaTime.localDateFor(entry.timestamp.toInstant()) == prevDayDate
             }
-            .associate { it.code.uppercase() to it.cup }
+            .associate { AlertCurrencies.normalizeCode(it.code) to it.cup }
 
         val detailsByCode = dto.details
             .mapNotNull { detail ->
-                val code = detail.moneda?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val code = detail.moneda?.let(AlertCurrencies::normalizeCode)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                 code to detail
             }
             .toMap()
 
         val orderedCodes = buildList {
             for (detail in dto.details) {
-                detail.moneda?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }?.let(::add)
+                detail.moneda?.let(AlertCurrencies::normalizeCode)?.takeIf { it.isNotEmpty() }?.let(::add)
             }
             for (rawKey in dto.rates.keys) {
-                val code = rawKey.trim().uppercase()
+                val code = AlertCurrencies.normalizeCode(rawKey)
                 if (code.isNotEmpty()) add(code)
             }
         }.distinct()
@@ -384,7 +395,7 @@ open class TasasCupApiDataSource(
         for (code in orderedCodes) {
             val detail = detailsByCode[code]
             val value = dto.rates[code]
-                ?: dto.rates.entries.firstOrNull { it.key.trim().equals(code, ignoreCase = true) }?.value
+                ?: dto.rates.entries.firstOrNull { AlertCurrencies.normalizeCode(it.key) == code }?.value
                 ?: detail?.valor
             if (value == null || !value.isFinite() || value <= 0.0) continue
 
@@ -512,11 +523,11 @@ open class TasasCupApiDataSource(
                     return lastFetchInstant.atZone(HavanaTime.displayZoneFor(lastFetchInstant)) to false
                 }
             }
-            val parsed = ZonedDateTime.of(providerDate, providerTime, HavanaTime.ZONE_ID)
-            if (parsed.toInstant().isAfter(maxAllowedInstant)) {
+            val instant = HavanaTime.localDateTimeToInstant(LocalDateTime.of(providerDate, providerTime))
+            if (instant.isAfter(maxAllowedInstant)) {
                 return fetchedAt to true
             }
-            return parsed.withZoneSameInstant(HavanaTime.displayZoneFor(parsed.toInstant())) to false
+            return instant.atZone(HavanaTime.displayZoneFor(instant)) to false
         }
         val windowHasta = dto.provider?.ventana?.hasta?.let(::parseSpaceDateTime)
         if (windowHasta != null) {
@@ -526,8 +537,9 @@ open class TasasCupApiDataSource(
             return windowHasta.withZoneSameInstant(HavanaTime.displayZoneFor(windowHasta.toInstant())) to false
         }
         if (providerDate != null) {
-            val dateTs = providerDate.atTime(DAILY_SNAPSHOT_TIME).atZone(HavanaTime.ZONE_ID)
-            return if (dateTs.toInstant().isAfter(maxAllowedInstant)) fetchedAt to true else dateTs to true
+            val dateInstant = HavanaTime.localDateTimeToInstant(providerDate.atTime(DAILY_SNAPSHOT_TIME))
+            val dateTs = dateInstant.atZone(HavanaTime.displayZoneFor(dateInstant))
+            return if (dateInstant.isAfter(maxAllowedInstant)) fetchedAt to true else dateTs to true
         }
         if (lastFetchInstant != null && !lastFetchInstant.isAfter(maxAllowedInstant)) {
             return lastFetchInstant.atZone(HavanaTime.displayZoneFor(lastFetchInstant)) to true
@@ -593,10 +605,12 @@ open class TasasCupApiDataSource(
     private fun parseSpaceDateTime(raw: String): ZonedDateTime? {
         val cleaned = raw.trim().takeIf { it.isNotEmpty() } ?: return null
         return try {
-            LocalDateTime.parse(cleaned, SPACE_DATE_TIME_FORMATTER).atZone(HavanaTime.ZONE_ID)
+            val instant = HavanaTime.localDateTimeToInstant(LocalDateTime.parse(cleaned, SPACE_DATE_TIME_FORMATTER))
+            instant.atZone(HavanaTime.displayZoneFor(instant))
         } catch (_: DateTimeParseException) {
             try {
-                LocalDateTime.parse(cleaned, DateTimeFormatter.ISO_LOCAL_DATE_TIME).atZone(HavanaTime.ZONE_ID)
+                val instant = HavanaTime.localDateTimeToInstant(LocalDateTime.parse(cleaned, DateTimeFormatter.ISO_LOCAL_DATE_TIME))
+                instant.atZone(HavanaTime.displayZoneFor(instant))
             } catch (_: DateTimeParseException) {
                 null
             }

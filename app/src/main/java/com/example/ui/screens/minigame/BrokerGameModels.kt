@@ -9,6 +9,9 @@ import kotlin.random.Random
 
 internal const val STARTING_CASH = 1_000.0
 internal const val MAX_CANDLE_HISTORY = 48
+internal const val MAX_REASONABLE_PRICE = 1_000_000.0
+internal const val MAX_REASONABLE_CASH = 1_000_000_000.0
+internal const val MAX_REASONABLE_SHARES = 1_000_000
 internal const val DEFAULT_TICKER = "HAB"
 internal val ORDER_QTY_OPTIONS = listOf(1, 3, 5, 10, 20, 50, 100, 0)
 internal const val GAME_PREFS_NAME = "elcambio_game_prefs"
@@ -67,6 +70,36 @@ internal data class SimAsset(
     val sessionLow: Double get() = candles.minOfOrNull { it.low } ?: currentPrice
     val prices: List<Double> get() = candles.map { it.close }
     val avgVolume: Float get() = if (candles.isEmpty()) 0f else candles.map { it.volume }.average().toFloat()
+}
+
+internal fun maxAffordableShares(cash: Double, asset: SimAsset): Int {
+    val ask = asset.askPrice
+    if (!cash.isFinite() || cash <= 0.0 || !ask.isFinite() || ask <= 0.0) return 0
+    val headroom = (MAX_REASONABLE_SHARES - asset.sharesOwned).coerceAtLeast(0)
+    return kotlin.math.floor(cash / ask).toInt().coerceIn(0, headroom)
+}
+
+internal fun computeBuyCost(asset: SimAsset, count: Int): Double =
+    if (count <= 0) 0.0 else asset.askPrice * count
+
+internal data class SellExecution(
+    val realizedPnl: Double,
+    val finalProceeds: Double
+)
+
+internal fun computeSellExecution(
+    asset: SimAsset,
+    count: Int,
+    turboActive: Boolean,
+    profitBoostActive: Boolean
+): SellExecution {
+    val costBasis = asset.avgCost * count
+    val rawProceeds = asset.bidPrice * count
+    var realizedPnl = rawProceeds - costBasis
+    if (turboActive) realizedPnl *= 1.5
+    if (realizedPnl > 0.0 && profitBoostActive) realizedPnl *= 1.15
+    val finalProceeds = (costBasis + realizedPnl).coerceAtLeast(0.0)
+    return SellExecution(realizedPnl = realizedPnl, finalProceeds = finalProceeds)
 }
 
 internal fun computeSma(candles: List<CandlePoint>, period: Int = 5): List<Double?> {

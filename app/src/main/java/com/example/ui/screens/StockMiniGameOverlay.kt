@@ -40,6 +40,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -63,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,8 +73,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
@@ -101,7 +108,11 @@ import com.example.ui.screens.minigame.BrokerSkill
 import com.example.ui.screens.minigame.BrokerSkillsView
 import com.example.ui.screens.minigame.BrokerTab
 import com.example.ui.screens.minigame.BrokerTabSelector
+import com.example.ui.screens.minigame.BrokerGuidedTourOverlay
 import com.example.ui.screens.minigame.BrokerTutorialOverlay
+import com.example.ui.screens.minigame.GUIDED_TOUR_STEPS
+import com.example.ui.screens.minigame.GuidedTourTarget
+import com.example.ui.screens.minigame.tourTarget
 import com.example.ui.screens.minigame.ChartMode
 import com.example.ui.screens.minigame.DEFAULT_TICKER
 import com.example.ui.screens.minigame.GAME_PREFS_NAME
@@ -130,9 +141,20 @@ import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.LocalTrendColors
 import com.example.ui.theme.LocalUseGranateIcon
 import com.example.ui.theme.TabularNumericStyle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ui.screens.minigame.MAX_REASONABLE_CASH
+import com.example.ui.screens.minigame.computeBuyCost
+import com.example.ui.screens.minigame.computeSellExecution
+import com.example.ui.screens.minigame.maxAffordableShares
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.random.Random
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -174,6 +196,22 @@ fun StockMiniGameOverlay(
     val haptics = rememberBrokerHaptics(enabled = hapticsEnabled)
 
     var showTutorial by remember { mutableStateOf(!gamePrefs.getBoolean(KEY_SEEN_TUTORIAL, false)) }
+    var showGuidedTour by remember { mutableStateOf(false) }
+    var guidedTourStep by remember { mutableIntStateOf(0) }
+    var tabBeforeTour by remember { mutableStateOf(BrokerTab.MARKET) }
+    var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val tourTargets = remember { mutableStateMapOf<GuidedTourTarget, Rect>() }
+    val registerTourTarget: (GuidedTourTarget, Rect) -> Unit = remember {
+        { target, rect -> tourTargets[target] = rect }
+    }
+    val assetBringIntoView = remember { BringIntoViewRequester() }
+    val chartBringIntoView = remember { BringIntoViewRequester() }
+    val portfolioBringIntoView = remember { BringIntoViewRequester() }
+    val newsBringIntoView = remember { BringIntoViewRequester() }
+    val orderBringIntoView = remember { BringIntoViewRequester() }
+    val tabsBringIntoView = remember { BringIntoViewRequester() }
+    val headerBringIntoView = remember { BringIntoViewRequester() }
+
     var showSavesDialog by remember { mutableStateOf(false) }
     var saveSummaries by remember { mutableStateOf(BrokerSaveManager.listAllSummaries(gamePrefs)) }
     var activeTab by remember { mutableStateOf(BrokerTab.MARKET) }
@@ -247,8 +285,37 @@ fun StockMiniGameOverlay(
         savedAtMillis = System.currentTimeMillis()
     )
 
-    fun persistAutosave() {
-        BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, captureSnapshot())
+    val autosaveScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    var pendingAutosaveSeq by remember { mutableLongStateOf(0L) }
+    var isLifecycleResumed by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        isLifecycleResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val observer = LifecycleEventObserver { _, _ ->
+            isLifecycleResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun persistAutosave(immediate: Boolean = false) {
+        if (immediate) {
+            val snapshot = captureSnapshot()
+            autosaveScope.launch {
+                BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, snapshot)
+            }
+        } else {
+            pendingAutosaveSeq += 1L
+        }
+    }
+
+    LaunchedEffect(pendingAutosaveSeq) {
+        if (pendingAutosaveSeq == 0L) return@LaunchedEffect
+        delay(350L)
+        val snapshot = captureSnapshot()
+        withContext(Dispatchers.IO) {
+            BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, snapshot)
+        }
     }
 
     fun applySnapshot(snap: GameSnapshot) {
@@ -284,7 +351,7 @@ fun StockMiniGameOverlay(
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
             if (activity.requestedOrientation != target) {
-                persistAutosave()
+                persistAutosave(immediate = true)
                 activity.requestedOrientation = target
             }
         }
@@ -294,7 +361,7 @@ fun StockMiniGameOverlay(
 
     DisposableEffect(activity, dialogWindow) {
         onDispose {
-            persistAutosave()
+            persistAutosave(immediate = true)
             if (activity != null && !activity.isChangingConfigurations) {
                 setSystemBarsHidden(activity.window, false)
                 setSystemBarsHidden(dialogWindow, false)
@@ -304,7 +371,7 @@ fun StockMiniGameOverlay(
     }
 
     fun closeOverlay() {
-        persistAutosave()
+        persistAutosave(immediate = true)
         setSystemBarsHidden(activity?.window, false)
         setSystemBarsHidden(dialogWindow, false)
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -316,9 +383,48 @@ fun StockMiniGameOverlay(
         showTutorial = false
     }
 
+    fun startGuidedTour() {
+        haptics.trigger(BrokerHapticEvent.TICK)
+        if (showTutorial) dismissTutorial()
+        showSavesDialog = false
+        tabBeforeTour = activeTab
+        guidedTourStep = 0
+        showGuidedTour = true
+    }
+
+    fun closeGuidedTour() {
+        showGuidedTour = false
+        activeTab = tabBeforeTour
+    }
+
+    LaunchedEffect(showGuidedTour, guidedTourStep) {
+        if (!showGuidedTour) return@LaunchedEffect
+        val step = GUIDED_TOUR_STEPS[guidedTourStep.coerceIn(0, GUIDED_TOUR_STEPS.lastIndex)]
+        if (activeTab != step.requiredTab) {
+            activeTab = step.requiredTab
+        }
+        delay(120L)
+        when (step.target) {
+            GuidedTourTarget.ASSET_SELECTOR -> assetBringIntoView.bringIntoView()
+            GuidedTourTarget.CHART_CONTROLS,
+            GuidedTourTarget.ORDER_BOOK,
+            GuidedTourTarget.CHART_PLOT -> chartBringIntoView.bringIntoView()
+            GuidedTourTarget.PORTFOLIO_CARD,
+            GuidedTourTarget.SPEED_PAUSE,
+            GuidedTourTarget.HAPTICS_RESET -> portfolioBringIntoView.bringIntoView()
+            GuidedTourTarget.NEWS_STRIP -> newsBringIntoView.bringIntoView()
+            GuidedTourTarget.ORDER_QTY,
+            GuidedTourTarget.ORDER_ACTIONS -> orderBringIntoView.bringIntoView()
+            GuidedTourTarget.TAB_MISSIONS,
+            GuidedTourTarget.TAB_SKILLS -> tabsBringIntoView.bringIntoView()
+            GuidedTourTarget.HEADER_ACTIONS -> headerBringIntoView.bringIntoView()
+        }
+    }
+
     BackHandler {
         when {
             showSavesDialog -> showSavesDialog = false
+            showGuidedTour -> closeGuidedTour()
             showTutorial -> dismissTutorial()
             activeTab != BrokerTab.MARKET -> activeTab = BrokerTab.MARKET
             else -> closeOverlay()
@@ -412,8 +518,9 @@ fun StockMiniGameOverlay(
         }
     }
 
-    LaunchedEffect(isPaused, showTutorial, showSavesDialog, speed2x) {
-        if (isPaused || showTutorial || showSavesDialog) return@LaunchedEffect
+    // CEO-033: pausar la simulación fuera de primer plano (Lifecycle.RESUMED)
+    LaunchedEffect(isPaused, showTutorial, showGuidedTour, showSavesDialog, speed2x, isLifecycleResumed) {
+        if (isPaused || showTutorial || showGuidedTour || showSavesDialog || !isLifecycleResumed) return@LaunchedEffect
         val rng = Random(System.currentTimeMillis())
         var ticksUntilEvent = 4
         var queuedEventIdx = -1
@@ -482,9 +589,7 @@ fun StockMiniGameOverlay(
     val totalPortfolio = cash + investedValue
     val totalPnl = totalPortfolio - STARTING_CASH
     val totalPnlPct = (totalPnl / STARTING_CASH) * 100.0
-    val maxBuyShares = if (selectedAsset.currentPrice > 0.0) {
-        floor(cash / selectedAsset.currentPrice).toInt().coerceAtLeast(0)
-    } else 0
+    val maxBuyShares = maxAffordableShares(cash, selectedAsset)
     val effectiveBuyQty = when (orderQtyMode) {
         0 -> maxBuyShares
         else -> orderQtyMode.coerceAtMost(maxBuyShares)
@@ -495,19 +600,21 @@ fun StockMiniGameOverlay(
     }
 
     fun buyShares(count: Int) {
-        if (count <= 0) {
+        if (count <= 0 || count > maxBuyShares) {
             haptics.trigger(BrokerHapticEvent.ERROR)
             emitFeedback(errFundsText, false)
             return
         }
-        val cost = selectedAsset.currentPrice * count
-        if (cost > cash + 0.0001) {
+        // CEO-032: compra ejecutada al precio ask real del libro de órdenes
+        val executionPrice = selectedAsset.askPrice
+        val cost = computeBuyCost(selectedAsset, count)
+        if (!cost.isFinite() || cost > cash + 0.0001) {
             haptics.trigger(BrokerHapticEvent.ERROR)
             emitFeedback(errFundsText, false)
             return
         }
         haptics.trigger(BrokerHapticEvent.BUY)
-        cash = (cash - cost).coerceAtLeast(0.0)
+        cash = (cash - cost).coerceIn(0.0, MAX_REASONABLE_CASH)
         val nextAssets = assets.map { asset ->
             if (asset.ticker == selectedAsset.ticker) {
                 val newQty = asset.sharesOwned + count
@@ -518,7 +625,7 @@ fun StockMiniGameOverlay(
         assets = nextAssets
         val nextBase = progress.copy(totalTrades = progress.totalTrades + 1)
         grantXp(10, nextBase)
-        emitFeedback(String.format(boughtTemplate, count, selectedAsset.ticker, fmtMoney(selectedAsset.currentPrice)), true)
+        emitFeedback(String.format(boughtTemplate, count, selectedAsset.ticker, fmtMoney(executionPrice)), true)
         evaluateMissions(
             didTrade = true,
             didNewsTrade = newsActiveTicks > 0,
@@ -534,13 +641,15 @@ fun StockMiniGameOverlay(
             emitFeedback(errSharesText, false)
             return
         }
-        val costBasis = selectedAsset.avgCost * count
-        val rawProceeds = selectedAsset.currentPrice * count
-        var realizedPnl = rawProceeds - costBasis
-        if (turboEnabled && progress.hasSkill(BrokerSkill.TURBO_15X)) realizedPnl *= 1.5
-        if (realizedPnl > 0.0 && progress.hasSkill(BrokerSkill.PROFIT_BOOST)) realizedPnl *= 1.15
-        val finalProceeds = (costBasis + realizedPnl).coerceAtLeast(0.0)
-        cash += finalProceeds
+        // CEO-032: venta ejecutada al precio bid real del libro de órdenes
+        val execution = computeSellExecution(
+            asset = selectedAsset,
+            count = count,
+            turboActive = turboEnabled && progress.hasSkill(BrokerSkill.TURBO_15X),
+            profitBoostActive = progress.hasSkill(BrokerSkill.PROFIT_BOOST)
+        )
+        val realizedPnl = execution.realizedPnl
+        cash = (cash + execution.finalProceeds).coerceIn(0.0, MAX_REASONABLE_CASH)
 
         val nextAssets = assets.map { asset ->
             if (asset.ticker == selectedAsset.ticker) {
@@ -554,11 +663,11 @@ fun StockMiniGameOverlay(
         haptics.trigger(if (isWin) BrokerHapticEvent.SELL_WIN else BrokerHapticEvent.SELL_LOSS)
         val nextStreak = if (isWin) winStreak + 1 else 0
         winStreak = nextStreak
-        val nextCumProfit = if (isWin) cumulativeProfit + realizedPnl else cumulativeProfit
+        val nextCumProfit = if (isWin) (cumulativeProfit + realizedPnl).coerceAtMost(MAX_REASONABLE_CASH) else cumulativeProfit
         cumulativeProfit = nextCumProfit
 
         val nextPortfolio = cash + nextAssets.sumOf { it.sharesOwned * it.currentPrice }
-        val nextBest = maxOf(progress.bestPortfolio, nextPortfolio)
+        val nextBest = maxOf(progress.bestPortfolio, nextPortfolio).coerceAtMost(MAX_REASONABLE_CASH)
         val nextBase = progress.copy(
             totalTrades = progress.totalTrades + 1,
             winningTrades = progress.winningTrades + if (isWin) 1 else 0,
@@ -648,6 +757,7 @@ fun StockMiniGameOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .onGloballyPositioned { coords -> overlayOriginInRoot = coords.positionInRoot() }
             .testTag("stock_minigame_overlay")
     ) {
         val isLandscapeLayout = maxWidth >= 560.dp && maxWidth > maxHeight
@@ -682,7 +792,10 @@ fun StockMiniGameOverlay(
         val actionButtons: @Composable (btnSizeDp: Int) -> Unit = { btnSz ->
             Row(
                 horizontalArrangement = Arrangement.spacedBy(if (btnSz < 46) 2.dp else 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .bringIntoViewRequester(headerBringIntoView)
+                    .tourTarget(GuidedTourTarget.HEADER_ACTIONS, registerTourTarget)
             ) {
                 FilledTonalIconButton(
                     onClick = {
@@ -872,6 +985,11 @@ fun StockMiniGameOverlay(
                                 BrokerTab.MISSIONS -> R.string.game_tab_missions
                                 BrokerTab.SKILLS -> R.string.game_tab_skills
                             }
+                            val tabTourMod = when (tab) {
+                                BrokerTab.MISSIONS -> Modifier.tourTarget(GuidedTourTarget.TAB_MISSIONS, registerTourTarget)
+                                BrokerTab.SKILLS -> Modifier.tourTarget(GuidedTourTarget.TAB_SKILLS, registerTourTarget)
+                                BrokerTab.MARKET -> Modifier
+                            }
                             Surface(
                                 onClick = {
                                     haptics.trigger(BrokerHapticEvent.TICK)
@@ -880,7 +998,9 @@ fun StockMiniGameOverlay(
                                 shape = RoundedCornerShape(50),
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("game_tab_${tab.name.lowercase()}")
+                                modifier = Modifier
+                                    .then(tabTourMod)
+                                    .testTag("game_tab_${tab.name.lowercase()}")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -935,7 +1055,10 @@ fun StockMiniGameOverlay(
                             onSelect = {
                                 haptics.trigger(BrokerHapticEvent.TICK)
                                 selectedTicker = it
-                            }
+                            },
+                            modifier = Modifier
+                                .bringIntoViewRequester(assetBringIntoView)
+                                .tourTarget(GuidedTourTarget.ASSET_SELECTOR, registerTourTarget)
                         )
                         BrokerChartCard(
                             selectedAsset = selectedAsset,
@@ -960,7 +1083,9 @@ fun StockMiniGameOverlay(
                                 BrokerSaveManager.saveCandleWindow(gamePrefs, candleWindow)
                             },
                             onInspectCandle = { haptics.trigger(BrokerHapticEvent.CHART_SCRUB) },
-                            modifier = if (isUltraShortLandscape) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().weight(1f)
+                            onRegisterTourTarget = registerTourTarget,
+                            modifier = (if (isUltraShortLandscape) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().weight(1f))
+                                .bringIntoViewRequester(chartBringIntoView)
                         )
                     }
 
@@ -989,12 +1114,20 @@ fun StockMiniGameOverlay(
                                     onTogglePause = { haptics.trigger(BrokerHapticEvent.TICK); isPaused = !isPaused },
                                     onReset = ::resetGame,
                                     onToggleHaptics = { toggleHaptics(!hapticsEnabled) },
-                                    onShowTutorial = { haptics.trigger(BrokerHapticEvent.TICK); showTutorial = true }
+                                    onShowTutorial = { haptics.trigger(BrokerHapticEvent.TICK); showTutorial = true },
+                                    onStartGuidedTour = ::startGuidedTour,
+                                    onRegisterTourTarget = registerTourTarget,
+                                    modifier = Modifier
+                                        .bringIntoViewRequester(portfolioBringIntoView)
+                                        .tourTarget(GuidedTourTarget.PORTFOLIO_CARD, registerTourTarget)
                                 )
                                 BrokerNewsStrip(
                                     displayText = displayNews,
                                     isRadar = radarForecast != null,
-                                    compact = true
+                                    compact = true,
+                                    modifier = Modifier
+                                        .bringIntoViewRequester(newsBringIntoView)
+                                        .tourTarget(GuidedTourTarget.NEWS_STRIP, registerTourTarget)
                                 )
                                 BrokerOrderPanel(
                                     selectedAsset = selectedAsset,
@@ -1007,7 +1140,9 @@ fun StockMiniGameOverlay(
                                     onSelectQty = { haptics.trigger(BrokerHapticEvent.TICK); orderQtyMode = it },
                                     onToggleTurbo = { haptics.trigger(BrokerHapticEvent.TICK); turboEnabled = !turboEnabled },
                                     onBuy = ::buyShares,
-                                    onSell = ::sellShares
+                                    onSell = ::sellShares,
+                                    onRegisterTourTarget = registerTourTarget,
+                                    modifier = Modifier.bringIntoViewRequester(orderBringIntoView)
                                 )
                             }
                             BrokerTab.MISSIONS -> {
@@ -1059,7 +1194,9 @@ fun StockMiniGameOverlay(
                     onSelect = {
                         haptics.trigger(BrokerHapticEvent.TICK)
                         activeTab = it
-                    }
+                    },
+                    onRegisterTourTarget = registerTourTarget,
+                    modifier = Modifier.bringIntoViewRequester(tabsBringIntoView)
                 )
 
                 AnimatedContent(
@@ -1097,16 +1234,30 @@ fun StockMiniGameOverlay(
                                 onTogglePause = { haptics.trigger(BrokerHapticEvent.TICK); isPaused = !isPaused },
                                 onReset = ::resetGame,
                                 onToggleHaptics = { toggleHaptics(!hapticsEnabled) },
-                                onShowTutorial = { haptics.trigger(BrokerHapticEvent.TICK); showTutorial = true }
+                                onShowTutorial = { haptics.trigger(BrokerHapticEvent.TICK); showTutorial = true },
+                                onStartGuidedTour = ::startGuidedTour,
+                                onRegisterTourTarget = registerTourTarget,
+                                modifier = Modifier
+                                    .bringIntoViewRequester(portfolioBringIntoView)
+                                    .tourTarget(GuidedTourTarget.PORTFOLIO_CARD, registerTourTarget)
                             )
-                            BrokerNewsStrip(displayText = displayNews, isRadar = radarForecast != null)
+                            BrokerNewsStrip(
+                                displayText = displayNews,
+                                isRadar = radarForecast != null,
+                                modifier = Modifier
+                                    .bringIntoViewRequester(newsBringIntoView)
+                                    .tourTarget(GuidedTourTarget.NEWS_STRIP, registerTourTarget)
+                            )
                             BrokerAssetSelector(
                                 assets = assets,
                                 selectedTicker = selectedAsset.ticker,
                                 onSelect = {
                                     haptics.trigger(BrokerHapticEvent.TICK)
                                     selectedTicker = it
-                                }
+                                },
+                                modifier = Modifier
+                                    .bringIntoViewRequester(assetBringIntoView)
+                                    .tourTarget(GuidedTourTarget.ASSET_SELECTOR, registerTourTarget)
                             )
                             BrokerChartCard(
                                 selectedAsset = selectedAsset,
@@ -1129,7 +1280,9 @@ fun StockMiniGameOverlay(
                                     candleWindow = when (candleWindow) { 16 -> 28; 28 -> 40; else -> 16 }
                                     BrokerSaveManager.saveCandleWindow(gamePrefs, candleWindow)
                                 },
-                                onInspectCandle = { haptics.trigger(BrokerHapticEvent.CHART_SCRUB) }
+                                onInspectCandle = { haptics.trigger(BrokerHapticEvent.CHART_SCRUB) },
+                                onRegisterTourTarget = registerTourTarget,
+                                modifier = Modifier.bringIntoViewRequester(chartBringIntoView)
                             )
                             BrokerOrderPanel(
                                 selectedAsset = selectedAsset,
@@ -1141,7 +1294,9 @@ fun StockMiniGameOverlay(
                                 onSelectQty = { haptics.trigger(BrokerHapticEvent.TICK); orderQtyMode = it },
                                 onToggleTurbo = { haptics.trigger(BrokerHapticEvent.TICK); turboEnabled = !turboEnabled },
                                 onBuy = ::buyShares,
-                                onSell = ::sellShares
+                                onSell = ::sellShares,
+                                onRegisterTourTarget = registerTourTarget,
+                                modifier = Modifier.bringIntoViewRequester(orderBringIntoView)
                             )
                         }
                     }
@@ -1240,7 +1395,27 @@ fun StockMiniGameOverlay(
                 haptics.trigger(BrokerHapticEvent.SKILL_UNLOCK)
                 dismissTutorial()
             },
-            onStepChanged = { haptics.trigger(BrokerHapticEvent.TICK) }
+            onStepChanged = { haptics.trigger(BrokerHapticEvent.TICK) },
+            onLaunchGuidedTour = ::startGuidedTour
+        )
+
+        BrokerGuidedTourOverlay(
+            visible = showGuidedTour,
+            stepIndex = guidedTourStep,
+            targetsInRoot = tourTargets,
+            overlayOriginInRoot = overlayOriginInRoot,
+            onStepChange = { next ->
+                haptics.trigger(BrokerHapticEvent.TICK)
+                guidedTourStep = next.coerceIn(0, GUIDED_TOUR_STEPS.lastIndex)
+            },
+            onDismiss = {
+                haptics.trigger(BrokerHapticEvent.TICK)
+                closeGuidedTour()
+            },
+            onFinish = {
+                haptics.trigger(BrokerHapticEvent.SKILL_UNLOCK)
+                closeGuidedTour()
+            }
         )
     }
 }

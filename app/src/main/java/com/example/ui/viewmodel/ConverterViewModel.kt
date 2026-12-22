@@ -4,8 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.prefs.UserPreferencesStore
 import com.example.data.repository.RatesRepository
+import com.example.domain.model.AlertCurrencies
+import com.example.domain.model.DataSourceType
 import com.example.domain.model.RateEntry
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.ZonedDateTime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,7 +38,11 @@ data class ConverterUiState(
     val convertedResult: Double? = null,
     val isInputEmpty: Boolean = false,
     val isInputValid: Boolean = true,
-    val limitAlert: ConverterLimitAlert? = null
+    val limitAlert: ConverterLimitAlert? = null,
+    val informalSource: DataSourceType? = null,
+    val informalTimestamp: ZonedDateTime? = null,
+    val isInformalApproximate: Boolean = false,
+    val isStale: Boolean = false
 ) {
     val isRateAvailable: Boolean
         get() = baseRateCup != null && baseRateCup.isFinite() && baseRateCup > 0.0 &&
@@ -59,7 +66,7 @@ class ConverterViewModel @Inject constructor(
         viewModelScope.launch {
             val primary = preferencesStore.preferencesFlow.first().primaryCurrency
             if (!userSelectedExplicitly && primary.isNotBlank()) {
-                selectedCurrency.value = primary.uppercase()
+                selectedCurrency.value = AlertCurrencies.normalizeCode(primary)
             }
         }
     }
@@ -77,9 +84,9 @@ class ConverterViewModel @Inject constructor(
         repository.observeLatestRates()
     ) { params, bundle ->
         val rates = bundle?.informal.orEmpty()
-        val normalizedCurrency = params.currency.trim().uppercase()
+        val normalizedCurrency = AlertCurrencies.normalizeCode(params.currency)
         // Nunca cambiar silenciosamente de moneda cuando falta cotización para la moneda elegida.
-        val chosen = rates.firstOrNull { it.code.equals(normalizedCurrency, ignoreCase = true) }
+        val chosen = rates.firstOrNull { AlertCurrencies.normalizeCode(it.code) == normalizedCurrency }
         val baseRate = chosen?.cup?.takeIf { it.isFinite() && it > 0.0 }
 
         val parsedOffset = parseSignedOffset(params.rawOffset.trim())
@@ -130,7 +137,11 @@ class ConverterViewModel @Inject constructor(
             convertedResult = finalResult,
             isInputEmpty = isEmpty,
             isInputValid = isValid,
-            limitAlert = alert
+            limitAlert = alert,
+            informalSource = bundle?.informalSource,
+            informalTimestamp = bundle?.informalTimestamp,
+            isInformalApproximate = bundle?.isInformalApproximate ?: false,
+            isStale = bundle?.isStale ?: false
         )
     }.stateIn(
         scope = viewModelScope,
@@ -139,7 +150,7 @@ class ConverterViewModel @Inject constructor(
     )
 
     fun selectCurrency(code: String) {
-        val normalized = code.trim().uppercase()
+        val normalized = AlertCurrencies.normalizeCode(code)
         if (normalized.isNotEmpty()) {
             userSelectedExplicitly = true
             selectedCurrency.value = normalized

@@ -50,10 +50,11 @@ class AppUpdateAndSemVerTest {
             expectedSha256: String?,
             installedVersionCode: Long,
             requireStrictlyNewerVersionCode: Boolean,
-            expectedSigningCertSha256FromManifest: String?
+            expectedSigningCertSha256FromManifest: String?,
+            expectedVersionCodeFromManifest: Long?
         ): ApkVerificationResult = ApkVerificationResult.Valid(
             packageName = expectedPackageName,
-            versionCode = installedVersionCode + 1L,
+            versionCode = expectedVersionCodeFromManifest ?: (installedVersionCode + 1L),
             signingCertSha256s = setOf("a".repeat(64))
         )
     }
@@ -136,6 +137,7 @@ class AppUpdateAndSemVerTest {
         try {
             val port = server.address.port
             val baseUrl = "http://127.0.0.1:$port"
+            val apkSha = com.example.data.repository.UpdateDigestUtils.sha256Hex(apkBytes)
             server.createContext("/repos/mikel-ams/TasasCUP/releases/latest") { exchange ->
                 val payload = """
                     {
@@ -151,12 +153,38 @@ class AppUpdateAndSemVerTest {
                           "browser_download_url": "$baseUrl/download/TasasCUP-v1.5.0-release.apk",
                           "size": ${apkBytes.size},
                           "content_type": "application/vnd.android.package-archive"
+                        },
+                        {
+                          "name": "update-manifest.json",
+                          "browser_download_url": "$baseUrl/download/update-manifest.json",
+                          "size": 320,
+                          "content_type": "application/json"
                         }
                       ]
                     }
                 """.trimIndent().toByteArray()
                 exchange.sendResponseHeaders(200, payload.size.toLong())
                 exchange.responseBody.use { it.write(payload) }
+            }
+            server.createContext("/download/update-manifest.json") { exchange ->
+                val manifest = """
+                    {
+                      "schemaVersion": 1,
+                      "applicationId": "com.ams.elcambio",
+                      "channel": "stable",
+                      "versionName": "1.5.0",
+                      "versionCode": 5,
+                      "signingCertificateSha256": "${"a".repeat(64)}",
+                      "apk": {
+                        "name": "TasasCUP-v1.5.0-release.apk",
+                        "url": "$baseUrl/download/TasasCUP-v1.5.0-release.apk",
+                        "sizeBytes": ${apkBytes.size},
+                        "sha256": "$apkSha"
+                      }
+                    }
+                """.trimIndent().toByteArray()
+                exchange.sendResponseHeaders(200, manifest.size.toLong())
+                exchange.responseBody.use { it.write(manifest) }
             }
             server.createContext("/download/TasasCUP-v1.5.0-release.apk") { exchange ->
                 exchange.sendResponseHeaders(200, apkBytes.size.toLong())
@@ -176,6 +204,8 @@ class AppUpdateAndSemVerTest {
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.5.0" },
+                currentVersionCodeProvider = { 5L },
+                expectedPackageName = "com.ams.elcambio",
                 installPermissionChecker = { true },
                 apkVerifier = passThroughVerifier
             )
@@ -188,6 +218,8 @@ class AppUpdateAndSemVerTest {
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.0" },
+                currentVersionCodeProvider = { 1L },
+                expectedPackageName = "com.ams.elcambio",
                 installPermissionChecker = { permissionGranted },
                 apkVerifier = passThroughVerifier
             )
@@ -216,6 +248,8 @@ class AppUpdateAndSemVerTest {
                 context = context,
                 releaseDataSource = dataSource,
                 currentVersionProvider = { "1.0" },
+                currentVersionCodeProvider = { 1L },
+                expectedPackageName = "com.ams.elcambio",
                 installPermissionChecker = { permissionGranted },
                 apkVerifier = passThroughVerifier
             )
@@ -273,9 +307,45 @@ class AppUpdateAndSemVerTest {
             // HTTP 500 throws before currentVersionProvider, so use valid JSON server for cancellation test
             server.removeContext("/repos/mikel-ams/TasasCUP/releases/latest")
             server.createContext("/repos/mikel-ams/TasasCUP/releases/latest") { exchange ->
-                val payload = """{"tag_name":"v2.0.0","assets":[]}""".toByteArray()
+                val payload = """
+                    {
+                      "tag_name": "v2.0.0",
+                      "assets": [
+                        {
+                          "name": "elCAMBIO-v2.0.0-release.apk",
+                          "browser_download_url": "$baseUrl/download/elCAMBIO-v2.0.0-release.apk",
+                          "size": 100
+                        },
+                        {
+                          "name": "update-manifest.json",
+                          "browser_download_url": "$baseUrl/download/update-manifest-v2.json",
+                          "size": 320
+                        }
+                      ]
+                    }
+                """.trimIndent().toByteArray()
                 exchange.sendResponseHeaders(200, payload.size.toLong())
                 exchange.responseBody.use { it.write(payload) }
+            }
+            server.createContext("/download/update-manifest-v2.json") { exchange ->
+                val manifest = """
+                    {
+                      "schemaVersion": 1,
+                      "applicationId": "com.ams.elcambio",
+                      "channel": "stable",
+                      "versionName": "2.0.0",
+                      "versionCode": 9,
+                      "signingCertificateSha256": "${"a".repeat(64)}",
+                      "apk": {
+                        "name": "elCAMBIO-v2.0.0-release.apk",
+                        "url": "$baseUrl/download/elCAMBIO-v2.0.0-release.apk",
+                        "sizeBytes": 100,
+                        "sha256": "${"b".repeat(64)}"
+                      }
+                    }
+                """.trimIndent().toByteArray()
+                exchange.sendResponseHeaders(200, manifest.size.toLong())
+                exchange.responseBody.use { it.write(manifest) }
             }
             try {
                 cancellingManager.checkForUpdates()

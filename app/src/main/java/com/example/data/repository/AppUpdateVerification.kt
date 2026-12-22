@@ -57,7 +57,8 @@ interface ApkVerifier {
         expectedSha256: String?,
         installedVersionCode: Long,
         requireStrictlyNewerVersionCode: Boolean,
-        expectedSigningCertSha256FromManifest: String?
+        expectedSigningCertSha256FromManifest: String?,
+        expectedVersionCodeFromManifest: Long? = null
     ): ApkVerificationResult
 }
 
@@ -73,7 +74,8 @@ class AndroidApkVerifier(
         expectedSha256: String?,
         installedVersionCode: Long,
         requireStrictlyNewerVersionCode: Boolean,
-        expectedSigningCertSha256FromManifest: String?
+        expectedSigningCertSha256FromManifest: String?,
+        expectedVersionCodeFromManifest: Long?
     ): ApkVerificationResult {
         if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
             return ApkVerificationResult.Invalid(AppUpdateErrorKind.INTEGRITY, "APK file missing or empty")
@@ -105,6 +107,12 @@ class AndroidApkVerifier(
         }
 
         val archiveVersionCode = extractVersionCode(archiveInfo)
+        if (expectedVersionCodeFromManifest != null && archiveVersionCode != expectedVersionCodeFromManifest) {
+            return ApkVerificationResult.Invalid(
+                AppUpdateErrorKind.COMPATIBILITY,
+                "APK versionCode $archiveVersionCode does not match manifest $expectedVersionCodeFromManifest"
+            )
+        }
         val versionValid = if (requireStrictlyNewerVersionCode) {
             archiveVersionCode > installedVersionCode
         } else {
@@ -117,26 +125,41 @@ class AndroidApkVerifier(
             )
         }
 
-        val archiveCerts = extractSigningCertSha256s(archiveInfo)
-        if (archiveCerts.isEmpty()) {
+        val archiveSigning = extractSigningDetails(archiveInfo)
+        if (archiveSigning.currentSigners.isEmpty()) {
             return ApkVerificationResult.Invalid(AppUpdateErrorKind.SIGNATURE, "APK has no readable signing certificates")
         }
 
-        // Referencia confiable principal: la firma de la aplicación instalada en el dispositivo
+        // Referencia confiable principal: la firma de la aplicación instalada (fallo cerrado si es indeterminada)
         val installedCerts = installedCertSha256Provider()
-        if (installedCerts.isNotEmpty() && archiveCerts.intersect(installedCerts).isEmpty()) {
+        if (installedCerts.isEmpty()) {
+            return ApkVerificationResult.Invalid(
+                AppUpdateErrorKind.SIGNATURE,
+                "Installed app signing certificates could not be determined"
+            )
+        }
+
+        val signerMatches = if (archiveSigning.hasMultipleSigners || installedCerts.size > 1) {
+            // Para múltiples firmantes se exige igualdad exacta del conjunto actual.
+            archiveSigning.currentSigners == installedCerts
+        } else {
+            // Para firmante único se acepta coincidencia actual o presencia en su linaje autorizado.
+            val installedSigner = installedCerts.single()
+            installedSigner in archiveSigning.currentSigners || installedSigner in archiveSigning.historySigners
+        }
+        if (!signerMatches) {
             return ApkVerificationResult.Invalid(AppUpdateErrorKind.SIGNATURE, "APK signature does not match installed app")
         }
 
         val manifestCert = UpdateDigestUtils.normalizeSha256(expectedSigningCertSha256FromManifest)
-        if (manifestCert != null && manifestCert !in archiveCerts) {
+        if (manifestCert != null && manifestCert !in archiveSigning.currentSigners) {
             return ApkVerificationResult.Invalid(AppUpdateErrorKind.SIGNATURE, "APK signature does not match manifest digest")
         }
 
         return ApkVerificationResult.Valid(
             packageName = archiveInfo.packageName,
             versionCode = archiveVersionCode,
-            signingCertSha256s = archiveCerts
+            signingCertSha256s = archiveSigning.currentSigners
         )
     }
 
@@ -172,22 +195,46 @@ class AndroidApkVerifier(
             extractSigningCertSha256s(info)
         }.getOrDefault(emptySet())
 
+        internal data class SigningDetails(
+            val currentSigners: Set<String>,
+            val historySigners: Set<String>,
+            val hasMultipleSigners: Boolean
+        )
+
         @Suppress("DEPRECATION")
-        fun extractSigningCertSha256s(info: PackageInfo): Set<String> {
-            val rawSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val signingInfo = info.signingInfo
-                when {
-                    signingInfo == null -> null
-                    signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
-                    else -> signingInfo.signingCertificateHistory
+        internal fun extractSigningDetails(info: PackageInfo): SigningDetails {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo ?: return SigningDetails(emptySet(), emptySet(), false)
+                val current = signingInfo.apkContentsSigners.orEmpty()
+                    .map { UpdateDigestUtils.sha256Hex(it.toByteArray()) }
+                    .toSet()
+                val history = if (signingInfo.hasMultipleSigners()) {
+                    current
+                } else {
+                    signingInfo.signingCertificateHistory.orEmpty()
+                        .map { UpdateDigestUtils.sha256Hex(it.toByteArray()) }
+                        .toSet()
                 }
+                SigningDetails(
+                    currentSigners = current,
+                    historySigners = history,
+                    hasMultipleSigners = signingInfo.hasMultipleSigners()
+                )
             } else {
-                info.signatures
+                val legacy = info.signatures.orEmpty()
+                    .map { UpdateDigestUtils.sha256Hex(it.toByteArray()) }
+                    .toSet()
+                SigningDetails(
+                    currentSigners = legacy,
+                    historySigners = legacy,
+                    hasMultipleSigners = legacy.size > 1
+                )
             }
-            return rawSignatures.orEmpty()
-                .map { UpdateDigestUtils.sha256Hex(it.toByteArray()) }
-                .toSet()
         }
+
+        @Suppress("DEPRECATION")
+        fun extractSigningCertSha256s(info: PackageInfo): Set<String> =
+            extractSigningDetails(info).currentSigners
 
         @Suppress("DEPRECATION")
         fun extractVersionCode(info: PackageInfo): Long =

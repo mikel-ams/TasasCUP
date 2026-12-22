@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -167,6 +168,7 @@ internal fun BrokerTabSelector(
     skillPoints: Int,
     missionsAlmostDone: Boolean,
     onSelect: (BrokerTab) -> Unit,
+    onRegisterTourTarget: ((GuidedTourTarget, Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val trendColors = LocalTrendColors.current
@@ -188,6 +190,11 @@ internal fun BrokerTabSelector(
                     BrokerTab.MISSIONS -> R.string.game_tab_missions
                     BrokerTab.SKILLS -> R.string.game_tab_skills
                 }
+                val tourModifier = when (tab) {
+                    BrokerTab.MISSIONS -> Modifier.tourTarget(GuidedTourTarget.TAB_MISSIONS, onRegisterTourTarget)
+                    BrokerTab.SKILLS -> Modifier.tourTarget(GuidedTourTarget.TAB_SKILLS, onRegisterTourTarget)
+                    BrokerTab.MARKET -> Modifier
+                }
                 Surface(
                     onClick = { onSelect(tab) },
                     shape = RoundedCornerShape(16.dp),
@@ -196,6 +203,7 @@ internal fun BrokerTabSelector(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .then(tourModifier)
                         .testTag("game_tab_${tab.name.lowercase()}")
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {

@@ -157,15 +157,22 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             val normalized = AlertCurrencies.normalizeCode(code)
             if (normalized.isBlank()) return@launch
-            preferencesStore.setPrimaryCurrency(normalized)
-            val currentPrefs = preferencesStore.getPreferencesOnce()
-            if (AlertCurrencies.normalizeCode(currentPrefs.secondaryAlertCurrency) == normalized) {
-                val available = uiState.value.bundle?.informal.orEmpty()
-                    .map { AlertCurrencies.normalizeCode(it.code) }
-                val fallbackSecondary = available.firstOrNull { it != normalized }
-                    ?: AlertCurrencies.SUPPORTED.firstOrNull { it != normalized }
-                    ?: if (normalized == "EUR") "USD" else "EUR"
-                preferencesStore.setSecondaryAlertCurrency(fallbackSecondary)
+            try {
+                preferencesStore.setPrimaryCurrency(normalized)
+                val currentPrefs = preferencesStore.getPreferencesOnce()
+                if (AlertCurrencies.normalizeCode(currentPrefs.secondaryAlertCurrency) == normalized) {
+                    val available = uiState.value.bundle?.informal.orEmpty()
+                        .map { AlertCurrencies.normalizeCode(it.code) }
+                    val fallbackSecondary = available.firstOrNull { it != normalized }
+                        ?: AlertCurrencies.SUPPORTED.firstOrNull { it != normalized }
+                        ?: if (normalized == "EUR") "USD" else "EUR"
+                    preferencesStore.setSecondaryAlertCurrency(fallbackSecondary)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                errorMessage.value = "No se pudo guardar la divisa principal"
+                return@launch
             }
             try {
                 widgetUpdater.updateAllWidgets()
@@ -202,6 +209,11 @@ class HomeViewModel @Inject constructor(
                         syncStatus.value = SyncStatus.FAILED
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                errorMessage.value = "No se pudo completar la actualización"
+                syncStatus.value = SyncStatus.FAILED
             } finally {
                 isRefreshing.value = false
                 hasAttemptedInitialSync.value = true

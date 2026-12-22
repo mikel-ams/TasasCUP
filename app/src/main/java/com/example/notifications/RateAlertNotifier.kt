@@ -44,7 +44,8 @@ data class TriggeredRateAlert(
 data class AlertDeliveryResult(
     val deliveredTokens: Set<String>,
     val failedTokens: Set<String> = emptySet(),
-    val permissionDenied: Boolean = false
+    val permissionDenied: Boolean = false,
+    val channelBlocked: Boolean = false
 )
 
 data class AlertEvaluationResult(
@@ -216,7 +217,15 @@ class AndroidRateAlertNotifier @Inject constructor(
             )
         }
 
-        ensureChannel()
+        val channelBlocked = ensureChannelAndCheckBlocked()
+        if (channelBlocked) {
+            return AlertDeliveryResult(
+                deliveredTokens = emptySet(),
+                failedTokens = alerts.mapTo(mutableSetOf()) { it.triggerToken() },
+                permissionDenied = false,
+                channelBlocked = true
+            )
+        }
         val deliveredTokens = mutableSetOf<String>()
         val failedTokens = mutableSetOf<String>()
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
@@ -296,21 +305,23 @@ class AndroidRateAlertNotifier @Inject constructor(
         )
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannelAndCheckBlocked(): Boolean {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            ?: return
+            ?: return false
         val existing = manager.getNotificationChannel(CHANNEL_ID)
-        if (existing == null) {
-            val channel = NotificationChannel(
+        val channel = if (existing == null) {
+            NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.alert_channel_name),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = context.getString(R.string.alert_channel_description)
                 enableVibration(true)
-            }
-            manager.createNotificationChannel(channel)
+            }.also { manager.createNotificationChannel(it) }
+        } else {
+            existing
         }
+        return channel.importance == NotificationManager.IMPORTANCE_NONE
     }
 
     companion object {

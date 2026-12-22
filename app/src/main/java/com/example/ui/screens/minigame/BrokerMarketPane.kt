@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
@@ -59,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -111,6 +113,8 @@ internal fun BrokerPortfolioCard(
     onReset: () -> Unit,
     onToggleHaptics: () -> Unit,
     onShowTutorial: () -> Unit,
+    onStartGuidedTour: (() -> Unit)? = null,
+    onRegisterTourTarget: ((GuidedTourTarget, Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val trendColors = LocalTrendColors.current
@@ -210,81 +214,111 @@ internal fun BrokerPortfolioCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val btnSize = if (compact) 36.dp else 48.dp
-                FilledTonalIconButton(
-                    onClick = onToggleSpeed,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (speed2x) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                        contentColor = if (speed2x) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                    ),
-                    modifier = Modifier
-                        .size(btnSize)
-                        .testTag("game_speed_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.tourTarget(GuidedTourTarget.SPEED_PAUSE, onRegisterTourTarget)
                 ) {
-                    Text(
-                        text = stringResource(if (speed2x) R.string.game_speed_2x else R.string.game_speed_1x),
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    FilledTonalIconButton(
+                        onClick = onToggleSpeed,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (speed2x) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            contentColor = if (speed2x) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .size(btnSize)
+                            .testTag("game_speed_button")
+                    ) {
+                        Text(
+                            text = stringResource(if (speed2x) R.string.game_speed_2x else R.string.game_speed_1x),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onTogglePause,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                        ),
+                        modifier = Modifier
+                            .size(btnSize)
+                            .testTag("game_pause_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = stringResource(if (isPaused) R.string.game_play_cd else R.string.game_pause_cd),
+                            modifier = Modifier.size(if (compact) 19.dp else 22.dp)
+                        )
+                    }
                 }
-                FilledTonalIconButton(
-                    onClick = onTogglePause,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                    ),
-                    modifier = Modifier
-                        .size(btnSize)
-                        .testTag("game_pause_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.tourTarget(GuidedTourTarget.HAPTICS_RESET, onRegisterTourTarget)
                 ) {
-                    Icon(
-                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = stringResource(if (isPaused) R.string.game_play_cd else R.string.game_pause_cd),
-                        modifier = Modifier.size(if (compact) 19.dp else 22.dp)
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = onToggleHaptics,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (hapticsEnabled) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                        contentColor = if (hapticsEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
-                    modifier = Modifier
-                        .size(btnSize)
-                        .testTag("game_haptics_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Vibration,
-                        contentDescription = stringResource(R.string.game_haptics_cd),
-                        modifier = Modifier.size(if (compact) 18.dp else 21.dp)
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = onReset,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                    ),
-                    modifier = Modifier
-                        .size(btnSize)
-                        .testTag("game_reset_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.game_reset_cd),
-                        modifier = Modifier.size(if (compact) 19.dp else 22.dp)
-                    )
-                }
-                FilledTonalIconButton(
-                    onClick = onShowTutorial,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                    ),
-                    modifier = Modifier
-                        .size(btnSize)
-                        .testTag("game_tutorial_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                        contentDescription = stringResource(R.string.game_tutorial_help_cd),
-                        modifier = Modifier.size(if (compact) 19.dp else 22.dp)
-                    )
+                    FilledTonalIconButton(
+                        onClick = onToggleHaptics,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (hapticsEnabled) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            contentColor = if (hapticsEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        modifier = Modifier
+                            .size(btnSize)
+                            .testTag("game_haptics_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Vibration,
+                            contentDescription = stringResource(R.string.game_haptics_cd),
+                            modifier = Modifier.size(if (compact) 18.dp else 21.dp)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onReset,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                        ),
+                        modifier = Modifier
+                            .size(btnSize)
+                            .testTag("game_reset_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.game_reset_cd),
+                            modifier = Modifier.size(if (compact) 19.dp else 22.dp)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onShowTutorial,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                        ),
+                        modifier = Modifier
+                            .size(btnSize)
+                            .testTag("game_tutorial_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = stringResource(R.string.game_tutorial_help_cd),
+                            modifier = Modifier.size(if (compact) 19.dp else 22.dp)
+                        )
+                    }
+                    if (onStartGuidedTour != null) {
+                        FilledTonalIconButton(
+                            onClick = onStartGuidedTour,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier
+                                .size(btnSize)
+                                .testTag("game_guided_tour_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Explore,
+                                contentDescription = stringResource(R.string.game_guided_tour_cd),
+                                modifier = Modifier.size(if (compact) 18.dp else 21.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -444,6 +478,7 @@ internal fun BrokerChartCard(
     onToggleSma: () -> Unit,
     onCycleWindow: () -> Unit,
     onInspectCandle: () -> Unit,
+    onRegisterTourTarget: ((GuidedTourTarget, Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalReduceMotion.current
@@ -520,7 +555,9 @@ internal fun BrokerChartCard(
 
             // Controles de gráfico + navegación accesible < > en modo compacto
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tourTarget(GuidedTourTarget.CHART_CONTROLS, onRegisterTourTarget),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -629,7 +666,9 @@ internal fun BrokerChartCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tourTarget(GuidedTourTarget.ORDER_BOOK, onRegisterTourTarget),
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
             ) {
                 OrderBookMini(stringResource(R.string.game_bid_label), fmtMoney(selectedAsset.bidPrice), trendColors.upAccent, compact, Modifier.weight(1f))
@@ -649,7 +688,7 @@ internal fun BrokerChartCard(
                     .weight(1f)
                     .heightIn(min = if (compact) 110.dp else 180.dp)
             }
-            Box(modifier = chartModifier) {
+            Box(modifier = chartModifier.tourTarget(GuidedTourTarget.CHART_PLOT, onRegisterTourTarget)) {
                 BrokerCandleChart(
                     candles = visibleCandles,
                     chartMode = chartMode,
@@ -713,6 +752,7 @@ internal fun BrokerOrderPanel(
     onToggleTurbo: () -> Unit,
     onBuy: (Int) -> Unit,
     onSell: (Int) -> Unit,
+    onRegisterTourTarget: ((GuidedTourTarget, Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val trendColors = LocalTrendColors.current
@@ -784,7 +824,10 @@ internal fun BrokerOrderPanel(
             }
 
             // Cuadrícula compacta 2x4: 1, 3, 5, 10 / 20, 50, 100, Máx (todos visibles a la vez)
-            Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+            Column(
+                modifier = Modifier.tourTarget(GuidedTourTarget.ORDER_QTY, onRegisterTourTarget),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+            ) {
                 listOf(row1, row2).forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -829,7 +872,9 @@ internal fun BrokerOrderPanel(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tourTarget(GuidedTourTarget.ORDER_ACTIONS, onRegisterTourTarget),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val buyInteraction = remember { MutableInteractionSource() }

@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.prefs.UserPreferencesStore
 import com.example.data.remote.parser.BccRatesParser
 import com.example.data.repository.RatesRepository
+import com.example.domain.model.AlertCurrencies
 import com.example.domain.model.RateHistoryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -57,7 +60,8 @@ data class HistoryUiState(
     val availableHistoryDays: Int? = null,
     val requestedHistoryDays: Int? = null,
     val isIncompleteHistory: Boolean = false,
-    val isLoadingRange: Boolean = false
+    val isLoadingRange: Boolean = false,
+    val rangeErrorMessage: String? = null
 ) {
     companion object {
         val MAJOR_COMPARISON_CURRENCIES: List<String> = listOf("USD", "EUR", "MLC")
@@ -82,12 +86,16 @@ class HistoryViewModel @Inject constructor(
         MutableStateFlow(HistoryUiState.MAJOR_COMPARISON_CURRENCIES.toSet())
     private val visibleOfficialComparison =
         MutableStateFlow<Set<String>>(emptySet())
-    private val isLoadingRange = MutableStateFlow(false)
+    private val activeRangeSyncCount = MutableStateFlow(0)
+    private val rangeErrorMessage = MutableStateFlow<String?>(null)
     private val syncedRangeDays = mutableSetOf<Int>()
+    private val inFlightRangeDays = mutableSetOf<Int>()
 
     init {
         viewModelScope.launch {
-            selectedInformalCurrency.value = preferencesStore.preferencesFlow.first().primaryCurrency
+            selectedInformalCurrency.value = AlertCurrencies.normalizeCode(
+                preferencesStore.preferencesFlow.first().primaryCurrency
+            )
         }
     }
 
@@ -143,11 +151,12 @@ class HistoryViewModel @Inject constructor(
     ) { mode, code, segment ->
         Triple(mode, code, segment)
     }.flatMapLatest { (mode, code, segment) ->
-        if (mode == HistoryMarketMode.INFORMAL) {
+        val flow = if (mode == HistoryMarketMode.INFORMAL) {
             repository.observeHistoryForCurrency(code)
         } else {
             repository.observeOfficialHistoryForCurrency(code, segment)
         }
+        flow.map { points -> TaggedSingleHistory(mode, code, segment, points) }
     }
 
     private val comparisonHistoryFlow = combine(
@@ -158,11 +167,12 @@ class HistoryViewModel @Inject constructor(
     ) { mode, segment, informalCodes, officialCodes ->
         Triple(mode, segment, if (mode == HistoryMarketMode.INFORMAL) informalCodes else officialCodes)
     }.flatMapLatest { (mode, segment, codes) ->
-        if (mode == HistoryMarketMode.INFORMAL) {
+        val flow = if (mode == HistoryMarketMode.INFORMAL) {
             repository.observeMultiCurrencyHistory(codes)
         } else {
             repository.observeOfficialMultiCurrencyHistory(codes, segment)
         }
+        flow.map { series -> TaggedComparisonHistory(mode, segment, series) }
     }
 
     private val filtersFlow = combine(
@@ -193,9 +203,15 @@ class HistoryViewModel @Inject constructor(
 
     private val workerHistoryMetaFlow = combine(
         preferencesStore.preferencesFlow,
-        isLoadingRange
-    ) { prefs, loading ->
-        Triple(prefs.workerAvailableHistoryDays, prefs.workerRequestedHistoryDays, loading)
+        activeRangeSyncCount,
+        rangeErrorMessage
+    ) { prefs, activeCount, error ->
+        WorkerHistoryMetaState(
+            availableDays = prefs.workerAvailableHistoryDays,
+            requestedDays = prefs.workerRequestedHistoryDays,
+            isLoading = activeCount > 0,
+            errorMessage = error
+        )
     }
 
     val uiState: StateFlow<HistoryUiState> = combine(
@@ -204,9 +220,18 @@ class HistoryViewModel @Inject constructor(
         singleHistoryFlow,
         comparisonHistoryFlow,
         workerHistoryMetaFlow
-    ) { filters, meta, rawPoints, rawComparison, workerHistoryMeta ->
+    ) { filters, meta, taggedSingle, taggedComparison, workerHistoryMeta ->
         val cutoff = filters.range.days?.let { days ->
             System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
+        }
+        val rawPoints = if (
+            taggedSingle.mode == filters.marketMode &&
+            taggedSingle.code == filters.currency &&
+            (filters.marketMode == HistoryMarketMode.INFORMAL || taggedSingle.segment == filters.bccSegment)
+        ) {
+            taggedSingle.points
+        } else {
+            emptyList()
         }
         val filtered = filterByCutoff(rawPoints, cutoff)
 
@@ -214,6 +239,14 @@ class HistoryViewModel @Inject constructor(
             meta.availableInformal
         } else {
             meta.availableOfficial
+        }
+        val rawComparison = if (
+            taggedComparison.mode == filters.marketMode &&
+            (filters.marketMode == HistoryMarketMode.INFORMAL || taggedComparison.segment == filters.bccSegment)
+        ) {
+            taggedComparison.series
+        } else {
+            emptyMap()
         }
         val filteredComparison = compareCodes.associateWith { code ->
             filterByCutoff(rawComparison[code].orEmpty(), cutoff)
@@ -238,7 +271,7 @@ class HistoryViewModel @Inject constructor(
             ((deltaCup / firstCup) * 100.0).takeIf { it.isFinite() }
         } else null
 
-        val availableDays = workerHistoryMeta.first
+        val availableDays = workerHistoryMeta.availableDays
         val requestedDays = filters.range.days?.toInt()
         val isIncomplete = filters.marketMode == HistoryMarketMode.INFORMAL &&
             requestedDays != null &&
@@ -265,7 +298,8 @@ class HistoryViewModel @Inject constructor(
             availableHistoryDays = availableDays,
             requestedHistoryDays = requestedDays,
             isIncompleteHistory = isIncomplete,
-            isLoadingRange = workerHistoryMeta.third
+            isLoadingRange = workerHistoryMeta.isLoading,
+            rangeErrorMessage = workerHistoryMeta.errorMessage
         )
     }.stateIn(
         scope = viewModelScope,
@@ -282,7 +316,7 @@ class HistoryViewModel @Inject constructor(
     }
 
     fun selectCurrency(code: String) {
-        val normalized = code.trim().uppercase()
+        val normalized = AlertCurrencies.normalizeCode(code)
         if (marketMode.value == HistoryMarketMode.INFORMAL) {
             selectedInformalCurrency.value = normalized
         } else {
@@ -293,24 +327,32 @@ class HistoryViewModel @Inject constructor(
 
     fun selectInformalCurrencyFromHome(code: String) {
         marketMode.value = HistoryMarketMode.INFORMAL
-        selectedInformalCurrency.value = code.trim().uppercase()
+        selectedInformalCurrency.value = AlertCurrencies.normalizeCode(code)
         chartMode.value = HistoryChartMode.SINGLE
     }
 
     fun selectRange(range: HistoryRange) {
         selectedRange.value = range
+        rangeErrorMessage.value = null
         val days = range.days?.toInt() ?: return
-        if (marketMode.value == HistoryMarketMode.INFORMAL && days >= 90 && days !in syncedRangeDays) {
-            syncedRangeDays.add(days)
+        if (marketMode.value == HistoryMarketMode.INFORMAL && days >= 90 &&
+            days !in syncedRangeDays && days !in inFlightRangeDays
+        ) {
+            inFlightRangeDays.add(days)
+            activeRangeSyncCount.update { it + 1 }
             viewModelScope.launch {
-                isLoadingRange.value = true
                 try {
                     val result = repository.syncHistoryForRange(days)
-                    if (result.isFailure) {
-                        syncedRangeDays.remove(days)
+                    if (result.isSuccess) {
+                        syncedRangeDays.add(days)
+                    } else {
+                        rangeErrorMessage.value = "No se pudo ampliar el historial para $days días"
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } finally {
-                    isLoadingRange.value = false
+                    inFlightRangeDays.remove(days)
+                    activeRangeSyncCount.update { (it - 1).coerceAtLeast(0) }
                 }
             }
         }
@@ -363,5 +405,25 @@ class HistoryViewModel @Inject constructor(
         val availableSegments: List<String>,
         val visibleInformal: Set<String>,
         val visibleOfficial: Set<String>
+    )
+
+    private data class TaggedSingleHistory(
+        val mode: HistoryMarketMode,
+        val code: String,
+        val segment: String,
+        val points: List<RateHistoryPoint>
+    )
+
+    private data class TaggedComparisonHistory(
+        val mode: HistoryMarketMode,
+        val segment: String,
+        val series: Map<String, List<RateHistoryPoint>>
+    )
+
+    private data class WorkerHistoryMetaState(
+        val availableDays: Int?,
+        val requestedDays: Int?,
+        val isLoading: Boolean,
+        val errorMessage: String?
     )
 }
