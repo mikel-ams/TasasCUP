@@ -61,14 +61,14 @@ interface TasasDao {
 
     @Query(
         "SELECT * FROM rate_entries " +
-            "WHERE code = :code " +
+            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) = :code " +
             "ORDER BY timestampEpochMillis ASC, id ASC"
     )
     fun observeHistoryForCurrency(code: String): Flow<List<RateEntryEntity>>
 
     @Query(
         "SELECT * FROM rate_entries " +
-            "WHERE code IN (:codes) " +
+            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) IN (:codes) " +
             "ORDER BY timestampEpochMillis ASC, id ASC"
     )
     fun observeHistoryForCurrencies(codes: List<String>): Flow<List<RateEntryEntity>>
@@ -98,6 +98,9 @@ interface TasasDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBankRates(rates: List<BankRateEntity>)
+
+    @Query("UPDATE rate_entries SET delta24h = :delta WHERE id = :id AND delta24h IS NULL")
+    suspend fun fillMissingDelta(id: Long, delta: Double)
 
     @Query(
         "UPDATE rate_snapshots SET " +

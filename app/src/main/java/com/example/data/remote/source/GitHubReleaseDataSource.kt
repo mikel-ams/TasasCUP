@@ -12,6 +12,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -133,6 +137,9 @@ class GitHubReleaseDataSource(
         val manifestAssets = dto.assets.filter { asset ->
             asset.name.trim().equals(MANIFEST_FILE_NAME, ignoreCase = true)
         }
+        if (manifestAssets.size > 1) {
+            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Ambiguous update manifest")
+        }
         val manifestAsset = manifestAssets.firstOrNull()
             ?: throw AppUpdateException(
                 AppUpdateErrorKind.COMPATIBILITY,
@@ -146,6 +153,14 @@ class GitHubReleaseDataSource(
             )
         }
         val manifest = fetchManifestStrict(manifestUrl)
+        val matchingAsset = dto.assets.singleOrNull { asset ->
+            asset.name.trim() == manifest.apkName &&
+                asset.browserDownloadUrl.trim() == manifest.apkUrl &&
+                asset.size == manifest.apkSizeBytes
+        }
+        if (matchingAsset == null) {
+            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest APK does not match published asset")
+        }
 
         buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
     }
@@ -400,7 +415,8 @@ class GitHubReleaseDataSource(
                 .get()
             extraHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
 
-            val response = noRedirectClient.newCall(requestBuilder.build()).awaitResponse()
+            val call = noRedirectClient.newCall(requestBuilder.build())
+            val response = call.awaitResponse()
             val code = response.code
             if (code in 300..399) {
                 val location = response.header("Location")
@@ -419,11 +435,29 @@ class GitHubReleaseDataSource(
                 continue
             }
 
-            return response.use { resp ->
-                if (resp.body?.contentLength()?.let { it > maxBytes } == true) {
-                    throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response body exceeds size limit")
+            return coroutineScope {
+                // The response has already delivered headers. Keep cancellation attached to the call
+                // while the blocking body read is in progress, on a different dispatcher.
+                val cancelWatcher = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        call.cancel()
+                    }
                 }
-                consumer(resp)
+                try {
+                    response.use { resp ->
+                        if (resp.body?.contentLength()?.let { it > maxBytes } == true) {
+                            throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response body exceeds size limit")
+                        }
+                        consumer(resp)
+                    }
+                } catch (e: IOException) {
+                    coroutineContext.ensureActive()
+                    throw e
+                } finally {
+                    cancelWatcher.cancel()
+                }
             }
         }
     }

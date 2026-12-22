@@ -12,6 +12,7 @@ import com.example.domain.model.DataSourceType
 import com.example.domain.model.FetchOutcome
 import com.example.domain.model.RateEntry
 import com.example.util.HavanaTime
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -124,18 +125,12 @@ class RoomMigrationAndConcurrencyTest {
             ratesHandler = { includeHistory, _, _ ->
                 includeHistoryCalls += includeHistory
                 sampleWorkerResult(
-                    snapshot = sampleSnapshot(
-                        usdCup = 360.0,
-                        timestamp = refNow,
-                        formalRates = emptyList()
-                    ).copy(historicalInformal = if (includeHistory) historyEntries else emptyList()),
-                    historyPayload = if (includeHistory) {
-                        WorkerHistoryPayload(historyEntries, 90, 2, refNow.toLocalDate(), ApiDataStatus.OK, false)
-                    } else {
-                        null
-                    },
+                    snapshot = sampleSnapshot(usdCup = 360.0, timestamp = refNow, formalRates = emptyList()),
                     lastSuccessfulFetchMillis = nowMillis
                 )
+            },
+            historyHandler = { days, _ ->
+                WorkerHistoryPayload(historyEntries, days, 2, refNow.toLocalDate(), ApiDataStatus.OK, false)
             }
         )
         val repo = RatesRepository(
@@ -152,6 +147,47 @@ class RoomMigrationAndConcurrencyTest {
         nowMillis += 60_000L
         repo.syncRates(forceRefresh = true)
 
-        assertEquals(listOf(true, false), includeHistoryCalls)
+        assertEquals(listOf(false, false), includeHistoryCalls)
+        assertEquals(1, apiSource.historyCalls)
+        assertEquals(3, repo.observeHistoryForCurrency("USD").first().size)
     }
+
+    @Test
+    fun `current rates are persisted before a slow history response completes`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "history_gate")
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, HavanaTime.ZONE_ID)
+        val entered = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val api = FakeTasasCupApiDataSource(
+            ratesHandler = { includeHistory, _, _ ->
+                assertTrue(!includeHistory)
+                sampleWorkerResult(snapshot = sampleSnapshot(timestamp = now, formalRates = emptyList()))
+            },
+            historyHandler = { days, _ ->
+                entered.complete(Unit)
+                releaseHistory.await()
+                WorkerHistoryPayload(emptyList(), days, 0, null, ApiDataStatus.OK, false)
+            }
+        )
+        val repo = RatesRepository(
+            dao = database.tasasDao(),
+            preferencesStore = harness.preferencesStore,
+            apiDataSource = api,
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
+            bccDataSource = null,
+            widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
+            clockMillis = { now.toInstant().toEpochMilli() }
+        )
+        val sync = async { repo.syncRates(forceRefresh = true) }
+        try {
+            entered.await()
+            assertEquals(360.0, repo.observeLatestRates().first()!!.informal.first { it.code == "USD" }.cup, 0.001)
+            assertTrue(!sync.isCompleted)
+        } finally {
+            releaseHistory.complete(Unit)
+        }
+        assertTrue(sync.await() is com.example.data.repository.SyncResult.Updated)
+    }
+
 }

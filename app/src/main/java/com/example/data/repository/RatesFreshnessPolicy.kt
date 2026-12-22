@@ -57,7 +57,7 @@ object RatesFreshnessPolicy {
             else -> if (isApproximate) APPROXIMATE_STALE_AGE_MILLIS else PRIMARY_STALE_AGE_MILLIS
         }
         val expiredByAge = ageMillis > ageThreshold
-        val stale = apiReportedStale || apiStatus == ApiDataStatus.STALE || expiredByAge || future
+        val stale = apiReportedStale || apiStatus == ApiDataStatus.STALE || apiStatus == ApiDataStatus.UNAVAILABLE || expiredByAge || future
 
         val state = when {
             apiStatus == ApiDataStatus.UNAVAILABLE -> FreshnessState.UNAVAILABLE

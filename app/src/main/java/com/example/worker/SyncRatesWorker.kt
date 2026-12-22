@@ -11,6 +11,7 @@ import com.example.data.repository.SyncResult
 import com.example.data.repository.WidgetUpdater
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -48,10 +49,8 @@ class SyncRatesWorker @AssistedInject constructor(
             val wasWidgetLoading = runCatching {
                 preferencesStore.isWidgetLoadingFlow.first()
             }.getOrDefault(false)
-            var syncResult: SyncResult? = null
             return try {
                 val result = ratesRepository.syncRates(forceRefresh = forceRefresh)
-                syncResult = result
                 when (result) {
                     is SyncResult.Updated, is SyncResult.UpToDate -> ListenableWorker.Result.success()
                     is SyncResult.Failure -> {
@@ -62,17 +61,16 @@ class SyncRatesWorker @AssistedInject constructor(
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                if (runAttemptCount < MAX_RETRY_ATTEMPTS) ListenableWorker.Result.retry() else ListenableWorker.Result.failure()
             } finally {
                 withContext(NonCancellable) {
-                    if (wasWidgetLoading) {
+                    if (wasWidgetLoading && forceRefresh) {
                         runCatching { preferencesStore.setWidgetLoading(false) }
                     }
-                    val needsWidgetRefresh = wasWidgetLoading ||
-                        syncResult == null ||
-                        syncResult is SyncResult.Failure
-                    if (needsWidgetRefresh) {
-                        runCatching { widgetUpdater.updateAllWidgets() }
-                    }
+                    runCatching { widgetUpdater.updateAllWidgets() }
                 }
             }
         }

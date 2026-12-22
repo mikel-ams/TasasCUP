@@ -58,7 +58,8 @@ interface ApkVerifier {
         installedVersionCode: Long,
         requireStrictlyNewerVersionCode: Boolean,
         expectedSigningCertSha256FromManifest: String?,
-        expectedVersionCodeFromManifest: Long? = null
+        expectedVersionCodeFromManifest: Long? = null,
+        expectedVersionNameFromManifest: String? = null
     ): ApkVerificationResult
 }
 
@@ -75,7 +76,8 @@ class AndroidApkVerifier(
         installedVersionCode: Long,
         requireStrictlyNewerVersionCode: Boolean,
         expectedSigningCertSha256FromManifest: String?,
-        expectedVersionCodeFromManifest: Long?
+        expectedVersionCodeFromManifest: Long?,
+        expectedVersionNameFromManifest: String?
     ): ApkVerificationResult {
         if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
             return ApkVerificationResult.Invalid(AppUpdateErrorKind.INTEGRITY, "APK file missing or empty")
@@ -106,6 +108,9 @@ class AndroidApkVerifier(
             )
         }
 
+        if (expectedVersionNameFromManifest != null && archiveInfo.versionName != expectedVersionNameFromManifest) {
+            return ApkVerificationResult.Invalid(AppUpdateErrorKind.COMPATIBILITY, "APK versionName does not match manifest")
+        }
         val archiveVersionCode = extractVersionCode(archiveInfo)
         if (expectedVersionCodeFromManifest != null && archiveVersionCode != expectedVersionCodeFromManifest) {
             return ApkVerificationResult.Invalid(

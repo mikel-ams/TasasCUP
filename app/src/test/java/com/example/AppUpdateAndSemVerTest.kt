@@ -51,7 +51,8 @@ class AppUpdateAndSemVerTest {
             installedVersionCode: Long,
             requireStrictlyNewerVersionCode: Boolean,
             expectedSigningCertSha256FromManifest: String?,
-            expectedVersionCodeFromManifest: Long?
+            expectedVersionCodeFromManifest: Long?,
+            expectedVersionNameFromManifest: String?
         ): ApkVerificationResult = ApkVerificationResult.Valid(
             packageName = expectedPackageName,
             versionCode = expectedVersionCodeFromManifest ?: (installedVersionCode + 1L),

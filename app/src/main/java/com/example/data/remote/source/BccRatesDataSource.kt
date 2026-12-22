@@ -69,8 +69,7 @@ class BccRatesDataSource @Inject constructor(
                 val etag = response.header("ETag")
                 val lastModified = response.header("Last-Modified")
                 val nowMs = nowHavana.toInstant().toEpochMilli()
-                val shouldFetchHistory = forceRefresh ||
-                    lastHistoryFetchMillis == 0L ||
+                val shouldFetchHistory = lastHistoryFetchMillis == 0L ||
                     (nowMs - lastHistoryFetchMillis) >= HISTORY_COOLDOWN_MILLIS
                 val historyPoints = if (shouldFetchHistory) {
                     val fetched = fetchApiHistoryMultiCurrencySafely(nowHavana)
@@ -169,8 +168,8 @@ class BccRatesDataSource @Inject constructor(
 
             FetchOutcome.Success(
                 snapshot = parsedDirect,
-                etag = etag,
-                lastModified = lastModified
+                etag = null,
+                lastModified = null
             )
         }
     }

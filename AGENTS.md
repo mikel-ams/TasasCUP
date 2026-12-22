@@ -97,7 +97,7 @@ app/src/main/java/com/example/
 ./gradlew --no-daemon :app:assembleDebug
 ```
 
-> Pruebas Robolectric: fijar `@Config(sdk = [36])` mientras Robolectric `4.16.1` no soporte API 37 directamente.
+> CI y Robolectric usan API 36. Verificar compatibilidad real de dependencias antes de volver a subir compileSdk/targetSdk; no ocultar errores del SDK. El secreto DEBUG_KEYSTORE_BASE64 debe contener la clave Debug aprobada ya existente, sin regenerarla.
 
 ## 7. Procedimiento de release
 

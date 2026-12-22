@@ -163,11 +163,17 @@ class RefreshWidgetAction : ActionCallback {
     ) {
         val entryPoint = EntryPointAccessors.fromApplication(context, WidgetEntryPoint::class.java)
         val prefs = entryPoint.preferencesStore()
-        WidgetRefreshCoordinator.runRefresh(
-            setWidgetLoading = { loading -> prefs.setWidgetLoading(loading) },
-            updateWidgets = { updateAllTasasWidgets(context) },
-            syncAction = { entryPoint.ratesRepository().syncRates(forceRefresh = true) }
-        )
+        prefs.setWidgetLoading(true)
+        try {
+            updateAllTasasWidgets(context)
+            entryPoint.syncScheduler().triggerImmediateSync(forceRefresh = true)
+        } catch (ce: CancellationException) {
+            withContext(NonCancellable) { prefs.setWidgetLoading(false) }
+            throw ce
+        } catch (_: Exception) {
+            prefs.setWidgetLoading(false)
+            updateAllTasasWidgets(context)
+        }
     }
 }
 
@@ -336,14 +342,14 @@ open class TasasGlanceWidget(
 
         val rates = latest?.informalRates.orEmpty().map { entity ->
             RateEntry(
-                code = entity.code,
+                code = com.example.domain.model.AlertCurrencies.normalizeCode(entity.code),
                 name = entity.name,
                 cup = entity.cup,
                 delta24h = entity.delta24h,
-                timestamp = Instant.ofEpochMilli(entity.timestampEpochMillis)
-                    .atZone(HavanaTime.ZONE_ID),
-                source = entity.source,
-                isApproximateTimestamp = entity.isApproximateTimestamp
+                timestamp = Instant.ofEpochMilli(checkNotNull(latest).snapshot.informalTimestampEpochMillis)
+                    .let { it.atZone(HavanaTime.displayZoneFor(it)) },
+                source = checkNotNull(latest).snapshot.source,
+                isApproximateTimestamp = checkNotNull(latest).snapshot.isInformalApproximate
             )
         }
         val source = latest?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.CACHE

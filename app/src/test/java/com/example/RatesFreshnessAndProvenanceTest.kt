@@ -151,6 +151,7 @@ class RatesFreshnessAndProvenanceTest {
         repo.syncRates(forceRefresh = true)
         val latest = repo.observeLatestRates().first()!!
         assertTrue(latest.isInformalApproximate)
+        assertTrue(latest.isStale)
         assertEquals(now.toInstant().toEpochMilli(), latest.informalTimestamp!!.toInstant().toEpochMilli())
     }
 

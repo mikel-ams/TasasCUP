@@ -179,7 +179,8 @@ class AppUpdateManager(
                         installedVersionCode = installedCode,
                         requireStrictlyNewerVersionCode = true,
                         expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
-                        expectedVersionCodeFromManifest = release.manifest?.versionCode
+                        expectedVersionCodeFromManifest = release.manifest?.versionCode,
+                        expectedVersionNameFromManifest = release.manifest?.versionName
                     )
                 }
                 if (verification is ApkVerificationResult.Invalid) {
@@ -294,7 +295,8 @@ class AppUpdateManager(
             installedVersionCode = installedVersionCode,
             requireStrictlyNewerVersionCode = true,
             expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
-            expectedVersionCodeFromManifest = release.manifest?.versionCode
+            expectedVersionCodeFromManifest = release.manifest?.versionCode,
+            expectedVersionNameFromManifest = release.manifest?.versionName
         )
         if (result is ApkVerificationResult.Valid) {
             file

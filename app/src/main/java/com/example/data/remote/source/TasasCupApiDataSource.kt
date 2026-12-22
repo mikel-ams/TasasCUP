@@ -525,21 +525,22 @@ open class TasasCupApiDataSource(
             }
             val instant = HavanaTime.localDateTimeToInstant(LocalDateTime.of(providerDate, providerTime))
             if (instant.isAfter(maxAllowedInstant)) {
-                return fetchedAt to true
+                throw java.io.IOException("Future publication timestamp")
             }
             return instant.atZone(HavanaTime.displayZoneFor(instant)) to false
         }
         val windowHasta = dto.provider?.ventana?.hasta?.let(::parseSpaceDateTime)
         if (windowHasta != null) {
             if (windowHasta.toInstant().isAfter(maxAllowedInstant)) {
-                return fetchedAt to true
+                throw java.io.IOException("Future publication timestamp")
             }
             return windowHasta.withZoneSameInstant(HavanaTime.displayZoneFor(windowHasta.toInstant())) to false
         }
         if (providerDate != null) {
             val dateInstant = HavanaTime.localDateTimeToInstant(providerDate.atTime(DAILY_SNAPSHOT_TIME))
             val dateTs = dateInstant.atZone(HavanaTime.displayZoneFor(dateInstant))
-            return if (dateInstant.isAfter(maxAllowedInstant)) fetchedAt to true else dateTs to true
+            if (dateInstant.isAfter(maxAllowedInstant)) throw java.io.IOException("Future publication date")
+            return dateTs to true
         }
         if (lastFetchInstant != null && !lastFetchInstant.isAfter(maxAllowedInstant)) {
             return lastFetchInstant.atZone(HavanaTime.displayZoneFor(lastFetchInstant)) to true

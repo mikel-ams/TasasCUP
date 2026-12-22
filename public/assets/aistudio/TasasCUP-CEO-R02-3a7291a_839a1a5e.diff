@@ -1,0 +1,1326 @@
+diff --git a/.github/workflows/android.yml b/.github/workflows/android.yml
+index 24c1919b7f590255602faeb6827d179a951d4289..21e28ab594fbd30d5eb413aa36d481a8b23ea353 100644
+--- a/.github/workflows/android.yml
++++ b/.github/workflows/android.yml
+@@ -17,7 +17,7 @@ concurrency:
+ 
+ env:
+   JAVA_VERSION: '17'
+-  COMPILE_SDK_API: '37'
++  COMPILE_SDK_API: '36'
+   BUILD_TOOLS_VERSION: '36.0.0'
+   APP_ID: 'com.ams.elcambio'
+   APP_NAME_PREFIX: 'elCAMBIO'
+@@ -192,22 +192,24 @@ jobs:
+             exit 1
+           fi
+ 
+-          # Comprobar versionCode ascendente contra el último release estable publicado (si existe)
+-          PREV_MANIFEST_URL="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null \
+-            | jq -r '.assets[]? | select(.name == "update-manifest.json") | .browser_download_url' | head -n1 || true)"
+-          if [[ -n "$PREV_MANIFEST_URL" ]]; then
+-            PREV_VERSION_CODE="$(curl -fsSL "$PREV_MANIFEST_URL" | jq -r '.versionCode // empty' || true)"
+-            if [[ -n "$PREV_VERSION_CODE" && "$PREV_VERSION_CODE" =~ ^[0-9]+$ ]]; then
++          # Solo un 404 confirmado permite una primera publicación.
++          PREV_RELEASE_JSON="$(mktemp)"
++          trap 'rm -f "$PREV_RELEASE_JSON"' EXIT
++          HTTP_STATUS="$(curl -sSL --retry 2 --max-time 30 -o "$PREV_RELEASE_JSON" -w '%{http_code}' \
++            -H 'Accept: application/vnd.github+json' \
++            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest")"
++          case "$HTTP_STATUS" in
++            404) echo "::notice::No existe release estable previo." ;;
++            200)
++              PREV_MANIFEST_URL="$(jq -er '[.assets[] | select(.name == "update-manifest.json")] | if length == 1 then .[0].browser_download_url else error("manifest ausente o ambiguo") end' "$PREV_RELEASE_JSON")"
++              PREV_VERSION_CODE="$(curl -fsSL --retry 2 --max-time 30 "$PREV_MANIFEST_URL" | jq -er '.versionCode | select(type == "number" and . > 0 and . == floor)')"
+               if [[ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]]; then
+-                echo "::error::versionCode ($VERSION_CODE) debe ser estrictamente mayor que el último release estable ($PREV_VERSION_CODE)."
++                echo "::error::versionCode debe superar al último release estable."
+                 exit 1
+               fi
+-              echo "Verificación ascendente OK: $VERSION_CODE > $PREV_VERSION_CODE"
+-            fi
+-          else
+-            echo "::notice::No existe un release estable previo con update-manifest.json para comparar versionCode."
+-          fi
++              ;;
++            *) echo "::error::No se pudo comprobar el release previo (HTTP $HTTP_STATUS)."; exit 1 ;;
++          esac
+ 
+           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+@@ -306,7 +308,11 @@ jobs:
+           fi
+ 
+           AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n1)"
+-          if [[ -n "$AAPT2" && -x "$AAPT2" ]]; then
++          if [[ -z "$AAPT2" || ! -x "$AAPT2" ]]; then
++            echo "::error::aapt2 no disponible; no se puede verificar el APK."
++            exit 1
++          fi
++          if [[ -x "$AAPT2" ]]; then
+             BADGING="$("$AAPT2" dump badging "$APK_SOURCE")"
+             BIN_PKG="$(printf '%s\n' "$BADGING" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -n1)"
+             BIN_VC="$(printf '%s\n' "$BADGING" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -n1)"
+diff --git a/AGENTS.md b/AGENTS.md
+index 2446198f766de7d0e44b6c5c597ea440c3065730..196500f2c182e46d34b8da06a0042fcfe67c7311 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -97,7 +97,7 @@ app/src/main/java/com/example/
+ ./gradlew --no-daemon :app:assembleDebug
+ ```
+ 
+-> Pruebas Robolectric: fijar `@Config(sdk = [36])` mientras Robolectric `4.16.1` no soporte API 37 directamente.
++> CI y Robolectric usan API 36. Verificar compatibilidad real de dependencias antes de volver a subir compileSdk/targetSdk; no ocultar errores del SDK. El secreto DEBUG_KEYSTORE_BASE64 debe contener la clave Debug aprobada ya existente, sin regenerarla.
+ 
+ ## 7. Procedimiento de release
+ 
+diff --git a/README.md b/README.md
+index 04134d6186e02561ea8492caa159d72417dc7f91..8ecd4510780ad4694503a7f2c744038d0211226e 100644
+--- a/README.md
++++ b/README.md
+@@ -34,7 +34,7 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
+ ## Requisitos y comandos
+ 
+ - **JDK:** 17 (bytecode Java 11).
+-- **Android SDK:** `compileSdk 37`, `targetSdk 37`, `minSdk 26`.
++- **Android SDK:** `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
+ - **Stack:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.4.21`, KSP `2.3.14`, Compose BOM `2026.12.00`, Material 3 `1.5.0`.
+ 
+ ```bash
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 6832e36623375c76343ebab4b5540bcfb9b6603d..ab05fce37d2683ab50e9fbd8f17960c9617c75b0 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -12,12 +12,12 @@ plugins {
+ 
+ android {
+   namespace = "com.example"
+-  compileSdk = 37
++  compileSdk = 36
+ 
+   defaultConfig {
+     applicationId = "com.ams.elcambio"
+     minSdk = 26
+-    targetSdk = 37
++    targetSdk = 36
+     versionCode = 1
+     versionName = "1.0.0"
+ 
+diff --git a/app/src/main/java/com/example/data/local/db/TasasDao.kt b/app/src/main/java/com/example/data/local/db/TasasDao.kt
+index 75522820ec324bfddddbde22ae8909042ae6edc8..dde665717dc2f339ec447dd36746c7174f595267 100644
+--- a/app/src/main/java/com/example/data/local/db/TasasDao.kt
++++ b/app/src/main/java/com/example/data/local/db/TasasDao.kt
+@@ -61,14 +61,14 @@ interface TasasDao {
+ 
+     @Query(
+         "SELECT * FROM rate_entries " +
+-            "WHERE code = :code " +
++            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) = :code " +
+             "ORDER BY timestampEpochMillis ASC, id ASC"
+     )
+     fun observeHistoryForCurrency(code: String): Flow<List<RateEntryEntity>>
+ 
+     @Query(
+         "SELECT * FROM rate_entries " +
+-            "WHERE code IN (:codes) " +
++            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) IN (:codes) " +
+             "ORDER BY timestampEpochMillis ASC, id ASC"
+     )
+     fun observeHistoryForCurrencies(codes: List<String>): Flow<List<RateEntryEntity>>
+@@ -99,6 +99,9 @@ interface TasasDao {
+     @Insert(onConflict = OnConflictStrategy.REPLACE)
+     suspend fun insertBankRates(rates: List<BankRateEntity>)
+ 
++    @Query("UPDATE rate_entries SET delta24h = :delta WHERE id = :id AND delta24h IS NULL")
++    suspend fun fillMissingDelta(id: Long, delta: Double)
++
+     @Query(
+         "UPDATE rate_snapshots SET " +
+             "source = :source, " +
+diff --git a/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt b/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt
+index 42b71bfc1c3187f9763a2aecbfb00d167e3b5c83..872e3cfcc3c84291161c8b641f44bbf8ed1bed7a 100644
+--- a/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt
++++ b/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt
+@@ -147,7 +147,7 @@ class UserPreferencesStore(
+     val isWidgetLoadingFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+         val loading = prefs[Keys.WIDGET_LOADING] ?: false
+         if (!loading) return@map false
+-        val startedAt = prefs[Keys.WIDGET_LOADING_STARTED_AT] ?: return@map true
++        val startedAt = prefs[Keys.WIDGET_LOADING_STARTED_AT] ?: return@map false
+         val elapsed = System.currentTimeMillis() - startedAt
+         elapsed in 0L..WIDGET_LOADING_TTL_MILLIS
+     }
+diff --git a/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt b/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt
+index 245ee1462119601b0fc5dbdce268066c0fb8e154..0991785e0faa2602d020a60cbbd3ea9a6f54891c 100644
+--- a/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt
+@@ -69,8 +69,7 @@ class BccRatesDataSource @Inject constructor(
+                 val etag = response.header("ETag")
+                 val lastModified = response.header("Last-Modified")
+                 val nowMs = nowHavana.toInstant().toEpochMilli()
+-                val shouldFetchHistory = forceRefresh ||
+-                    lastHistoryFetchMillis == 0L ||
++                val shouldFetchHistory = lastHistoryFetchMillis == 0L ||
+                     (nowMs - lastHistoryFetchMillis) >= HISTORY_COOLDOWN_MILLIS
+                 val historyPoints = if (shouldFetchHistory) {
+                     val fetched = fetchApiHistoryMultiCurrencySafely(nowHavana)
+@@ -169,8 +168,8 @@ class BccRatesDataSource @Inject constructor(
+ 
+             FetchOutcome.Success(
+                 snapshot = parsedDirect,
+-                etag = etag,
+-                lastModified = lastModified
++                etag = null,
++                lastModified = null
+             )
+         }
+     }
+diff --git a/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt b/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
+index fb4b7c80e418835a047b99038161fa5b0df93ccb..83c40f0cb5684ade6f11da3de74144c0d38e4290 100644
+--- a/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
+@@ -12,6 +12,10 @@ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.awaitCancellation
++import kotlinx.coroutines.CoroutineStart
+ import kotlinx.coroutines.withContext
+ import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
+@@ -133,6 +137,9 @@ class GitHubReleaseDataSource(
+         val manifestAssets = dto.assets.filter { asset ->
+             asset.name.trim().equals(MANIFEST_FILE_NAME, ignoreCase = true)
+         }
++        if (manifestAssets.size > 1) {
++            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Ambiguous update manifest")
++        }
+         val manifestAsset = manifestAssets.firstOrNull()
+             ?: throw AppUpdateException(
+                 AppUpdateErrorKind.COMPATIBILITY,
+@@ -146,6 +153,14 @@ class GitHubReleaseDataSource(
+             )
+         }
+         val manifest = fetchManifestStrict(manifestUrl)
++        val matchingAsset = dto.assets.singleOrNull { asset ->
++            asset.name.trim() == manifest.apkName &&
++                asset.browserDownloadUrl.trim() == manifest.apkUrl &&
++                asset.size == manifest.apkSizeBytes
++        }
++        if (matchingAsset == null) {
++            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest APK does not match published asset")
++        }
+ 
+         buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
+     }
+@@ -400,7 +415,8 @@ class GitHubReleaseDataSource(
+                 .get()
+             extraHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
+ 
+-            val response = noRedirectClient.newCall(requestBuilder.build()).awaitResponse()
++            val call = noRedirectClient.newCall(requestBuilder.build())
++            val response = call.awaitResponse()
+             val code = response.code
+             if (code in 300..399) {
+                 val location = response.header("Location")
+@@ -419,11 +435,29 @@ class GitHubReleaseDataSource(
+                 continue
+             }
+ 
+-            return response.use { resp ->
+-                if (resp.body?.contentLength()?.let { it > maxBytes } == true) {
+-                    throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response body exceeds size limit")
++            return coroutineScope {
++                // The response has already delivered headers. Keep cancellation attached to the call
++                // while the blocking body read is in progress, on a different dispatcher.
++                val cancelWatcher = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
++                    try {
++                        awaitCancellation()
++                    } finally {
++                        call.cancel()
++                    }
++                }
++                try {
++                    response.use { resp ->
++                        if (resp.body?.contentLength()?.let { it > maxBytes } == true) {
++                            throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response body exceeds size limit")
++                        }
++                        consumer(resp)
++                    }
++                } catch (e: IOException) {
++                    coroutineContext.ensureActive()
++                    throw e
++                } finally {
++                    cancelWatcher.cancel()
+                 }
+-                consumer(resp)
+             }
+         }
+     }
+diff --git a/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt b/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
+index 243757041e7c8069405df5a2fc191e94c3ec3787..f6ac7f85b569b7a8f0daa8babf6b37a617fd80e9 100644
+--- a/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
+@@ -525,21 +525,22 @@ open class TasasCupApiDataSource(
+             }
+             val instant = HavanaTime.localDateTimeToInstant(LocalDateTime.of(providerDate, providerTime))
+             if (instant.isAfter(maxAllowedInstant)) {
+-                return fetchedAt to true
++                throw java.io.IOException("Future publication timestamp")
+             }
+             return instant.atZone(HavanaTime.displayZoneFor(instant)) to false
+         }
+         val windowHasta = dto.provider?.ventana?.hasta?.let(::parseSpaceDateTime)
+         if (windowHasta != null) {
+             if (windowHasta.toInstant().isAfter(maxAllowedInstant)) {
+-                return fetchedAt to true
++                throw java.io.IOException("Future publication timestamp")
+             }
+             return windowHasta.withZoneSameInstant(HavanaTime.displayZoneFor(windowHasta.toInstant())) to false
+         }
+         if (providerDate != null) {
+             val dateInstant = HavanaTime.localDateTimeToInstant(providerDate.atTime(DAILY_SNAPSHOT_TIME))
+             val dateTs = dateInstant.atZone(HavanaTime.displayZoneFor(dateInstant))
+-            return if (dateInstant.isAfter(maxAllowedInstant)) fetchedAt to true else dateTs to true
++            if (dateInstant.isAfter(maxAllowedInstant)) throw java.io.IOException("Future publication date")
++            return dateTs to true
+         }
+         if (lastFetchInstant != null && !lastFetchInstant.isAfter(maxAllowedInstant)) {
+             return lastFetchInstant.atZone(HavanaTime.displayZoneFor(lastFetchInstant)) to true
+diff --git a/app/src/main/java/com/example/data/repository/AppUpdateManager.kt b/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
+index c1734b37e41f9358da73a90e643ae7df779004c6..de5be241843b21286f55a9bf844fb5f75907ae93 100644
+--- a/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
++++ b/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
+@@ -179,7 +179,8 @@ class AppUpdateManager(
+                         installedVersionCode = installedCode,
+                         requireStrictlyNewerVersionCode = true,
+                         expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+-                        expectedVersionCodeFromManifest = release.manifest?.versionCode
++                        expectedVersionCodeFromManifest = release.manifest?.versionCode,
++                        expectedVersionNameFromManifest = release.manifest?.versionName
+                     )
+                 }
+                 if (verification is ApkVerificationResult.Invalid) {
+@@ -294,7 +295,8 @@ class AppUpdateManager(
+             installedVersionCode = installedVersionCode,
+             requireStrictlyNewerVersionCode = true,
+             expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+-            expectedVersionCodeFromManifest = release.manifest?.versionCode
++            expectedVersionCodeFromManifest = release.manifest?.versionCode,
++            expectedVersionNameFromManifest = release.manifest?.versionName
+         )
+         if (result is ApkVerificationResult.Valid) {
+             file
+diff --git a/app/src/main/java/com/example/data/repository/AppUpdateVerification.kt b/app/src/main/java/com/example/data/repository/AppUpdateVerification.kt
+index 8444523b92fabd8d649de98da3922f5d919171d6..228bb4c8e51bf43ad66995d47ddb8e8686852a3c 100644
+--- a/app/src/main/java/com/example/data/repository/AppUpdateVerification.kt
++++ b/app/src/main/java/com/example/data/repository/AppUpdateVerification.kt
+@@ -58,7 +58,8 @@ interface ApkVerifier {
+         installedVersionCode: Long,
+         requireStrictlyNewerVersionCode: Boolean,
+         expectedSigningCertSha256FromManifest: String?,
+-        expectedVersionCodeFromManifest: Long? = null
++        expectedVersionCodeFromManifest: Long? = null,
++        expectedVersionNameFromManifest: String? = null
+     ): ApkVerificationResult
+ }
+ 
+@@ -75,7 +76,8 @@ class AndroidApkVerifier(
+         installedVersionCode: Long,
+         requireStrictlyNewerVersionCode: Boolean,
+         expectedSigningCertSha256FromManifest: String?,
+-        expectedVersionCodeFromManifest: Long?
++        expectedVersionCodeFromManifest: Long?,
++        expectedVersionNameFromManifest: String?
+     ): ApkVerificationResult {
+         if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
+             return ApkVerificationResult.Invalid(AppUpdateErrorKind.INTEGRITY, "APK file missing or empty")
+@@ -106,6 +108,9 @@ class AndroidApkVerifier(
+             )
+         }
+ 
++        if (expectedVersionNameFromManifest != null && archiveInfo.versionName != expectedVersionNameFromManifest) {
++            return ApkVerificationResult.Invalid(AppUpdateErrorKind.COMPATIBILITY, "APK versionName does not match manifest")
++        }
+         val archiveVersionCode = extractVersionCode(archiveInfo)
+         if (expectedVersionCodeFromManifest != null && archiveVersionCode != expectedVersionCodeFromManifest) {
+             return ApkVerificationResult.Invalid(
+diff --git a/app/src/main/java/com/example/data/repository/RatesFreshnessPolicy.kt b/app/src/main/java/com/example/data/repository/RatesFreshnessPolicy.kt
+index 970a688fb71e42744e58ae9d9cf14b3d22352117..16f739049a6f594bc6a6d56e018b855f7248ee71 100644
+--- a/app/src/main/java/com/example/data/repository/RatesFreshnessPolicy.kt
++++ b/app/src/main/java/com/example/data/repository/RatesFreshnessPolicy.kt
+@@ -57,7 +57,7 @@ object RatesFreshnessPolicy {
+             else -> if (isApproximate) APPROXIMATE_STALE_AGE_MILLIS else PRIMARY_STALE_AGE_MILLIS
+         }
+         val expiredByAge = ageMillis > ageThreshold
+-        val stale = apiReportedStale || apiStatus == ApiDataStatus.STALE || expiredByAge || future
++        val stale = apiReportedStale || apiStatus == ApiDataStatus.STALE || apiStatus == ApiDataStatus.UNAVAILABLE || expiredByAge || future
+ 
+         val state = when {
+             apiStatus == ApiDataStatus.UNAVAILABLE -> FreshnessState.UNAVAILABLE
+diff --git a/app/src/main/java/com/example/data/repository/RatesRepository.kt b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+index f50985cbc10798c973c7083fc74ad16f76b2442c..083e4c7c8da023f58213cf39d68a085629e03be7 100644
+--- a/app/src/main/java/com/example/data/repository/RatesRepository.kt
++++ b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+@@ -153,18 +153,19 @@ class RatesRepository(
+             val informalList = informalSnap?.informalRates.orEmpty().map { entity ->
+                 val normalizedCode = AlertCurrencies.normalizeCode(entity.code)
+                 val historicalRange = rangesByCode[normalizedCode]
+-                val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
++                val currentSnapshot = checkNotNull(informalSnap).snapshot
++                val instant = Instant.ofEpochMilli(currentSnapshot.informalTimestampEpochMillis)
+                 RateEntry(
+                     code = normalizedCode,
+                     name = entity.name,
+                     cup = entity.cup,
+                     delta24h = entity.delta24h,
+                     timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
+-                    source = entity.source,
++                    source = currentSnapshot.source,
+                     historicalMinCup = historicalRange?.first,
+                     historicalMaxCup = historicalRange?.second,
+                     historicalRangeDays = HISTORICAL_RANGE_DAYS,
+-                    isApproximateTimestamp = entity.isApproximateTimestamp
++                    isApproximateTimestamp = currentSnapshot.isInformalApproximate
+                 )
+             }
+ 
+@@ -194,10 +195,7 @@ class RatesRepository(
+                 val instant = Instant.ofEpochMilli(it)
+                 instant.atZone(HavanaTime.displayZoneFor(instant))
+             }
+-            val formalTs = formalSnap?.snapshot?.formalTimestampEpochMillis?.let {
+-                val instant = Instant.ofEpochMilli(it)
+-                instant.atZone(HavanaTime.displayZoneFor(instant))
+-            }
++            val formalTs = formalList.maxByOrNull { it.timestamp.toInstant() }?.timestamp
+             // CEO-019: separar hora de actualización exitosa de último intento (que puede fallar).
+             val latestFetchedMillis = listOfNotNull(
+                 informalSnap?.snapshot?.fetchedAtEpochMillis,
+@@ -230,7 +228,7 @@ class RatesRepository(
+                 informalTimestamp = informalTs,
+                 formalTimestamp = formalTs,
+                 isInformalApproximate = informalSnap?.snapshot?.isInformalApproximate ?: false,
+-                isFormalApproximate = formalSnap?.snapshot?.isFormalApproximate ?: false,
++                isFormalApproximate = formalList.any { it.isApproximateTimestamp },
+                 lastFetchedAt = lastFetchedAt,
+                 lastSyncAttemptAt = lastSyncAttemptAt,
+                 apiStatus = prefs.workerStatus,
+@@ -277,7 +275,9 @@ class RatesRepository(
+         }
+     }
+ 
+-    fun observeKnownCurrencyCodes(): Flow<List<String>> = dao.observeKnownCurrencyCodes()
++    fun observeKnownCurrencyCodes(): Flow<List<String>> = dao.observeKnownCurrencyCodes().map { codes ->
++        codes.map(AlertCurrencies::normalizeCode).distinct()
++    }
+ 
+     fun observeOfficialHistoryForCurrency(
+         currency: String,
+@@ -329,7 +329,7 @@ class RatesRepository(
+ 
+         // Respetar el intervalo de actualización del servidor en sincronizaciones automáticas
+         if (!forceRefresh && hasCached) {
+-            val lastSuccess = prefs.workerLastSuccessfulFetchMillis
++            val lastSuccess = prefs.lastSyncAttemptEpochMillis
+             val refreshMs = prefs.workerRefreshIntervalSeconds.coerceAtLeast(60).toLong() * 1_000L
+             if (lastSuccess != null && now - lastSuccess in 0L until refreshMs && !prefs.workerStale) {
+                 return@withLock SyncResult.UpToDate
+@@ -356,7 +356,7 @@ class RatesRepository(
+             }
+             val primaryResult = runSuspendCatching {
+                 apiDataSource.fetchRatesAndHistory(
+-                    includeHistory = shouldFetchHistory,
++                    includeHistory = false,
+                     historyDays = TasasCupApiDataSource.DEFAULT_HISTORY_DAYS,
+                     forceRefresh = forceRefresh
+                 )
+@@ -386,7 +386,9 @@ class RatesRepository(
+                     isInformalApproximate = result.snapshot.isInformalApproximate || wasFuture,
+                     formal = emptyList(),
+                     formalTimestamp = null,
+-                    isFormalApproximate = false
++                    isFormalApproximate = false,
++                    historicalInformal = emptyList(),
++                    historicalOfficial = emptyList()
+                 )
+ 
+                 // CEO-011: persistir primero la tasa informal sin esperar por fuentes secundarias lentas
+@@ -413,25 +415,36 @@ class RatesRepository(
+                 if (informalOutcome.acceptedInformal) {
+                     preferencesStore.updateWorkerMetadata(
+                         status = result.meta.status,
+-                        stale = result.meta.stale,
++                        stale = result.meta.stale || effectiveFreshness.isStale || wasFuture,
+                         lastError = result.meta.lastError,
+                         lastSuccessfulFetchMillis = result.meta.lastSuccessfulFetchMillis ?: saveNow,
+                         refreshIntervalSeconds = result.meta.refreshIntervalSeconds,
+-                        attemptMillis = saveNow,
+-                        historySyncMillis = if (result.historyPayload != null) saveNow else null,
+-                        availableHistoryDays = result.meta.availableHistoryDays,
+-                        requestedHistoryDays = result.meta.requestedHistoryDays
++                        attemptMillis = saveNow
+                     )
+                     evaluateAndNotifyAlertsSafely(
+                         informalRates = enrichedInformal,
+                         publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
+-                        isStale = result.meta.stale || effectiveFreshness.isStale
++                        isStale = result.meta.stale || effectiveFreshness.isStale || wasFuture || informalOnlySnapshot.isInformalApproximate || enrichedInformal.any { it.isApproximateTimestamp }
+                     )
+                 } else {
+                     preferencesStore.recordSyncAttempt(saveNow)
+                 }
+-                if (informalOutcome.changed || informalOutcome.metadataUpdated) {
+-                    updateWidgetsSafely()
++                updateWidgetsSafely()
++
++                // Histórico independiente: nunca bloquea la primera persistencia ni invalida la tasa actual.
++                val historyDeferred = async {
++                    if (shouldFetchHistory && informalOutcome.acceptedInformal) {
++                        runSuspendCatching {
++                            // El mutex comparte coordinación con ampliaciones de rango de la pantalla Historial.
++                            syncHistoryForRange(TasasCupApiDataSource.DEFAULT_HISTORY_DAYS).getOrThrow()
++                        }
++                    }
++                    if (result.snapshot.historicalInformal.isNotEmpty()) {
++                        runSuspendCatching {
++                            saveInformalHistoryBackfill(result.snapshot.historicalInformal, sanitizedTs)
++                        }
++                    }
++                    Unit
+                 }
+ 
+                 // 2. Completar fuentes secundarias (formal API / BCC) de forma aislada sin bloquear lo informal
+@@ -453,13 +466,34 @@ class RatesRepository(
+                     false
+                 }
+ 
++                historyDeferred.await()
++                if (informalOutcome.acceptedInformal && enrichedInformal.any { it.delta24h == null }) {
++                    runSuspendCatching {
++                        persistenceMutex.withLock {
++                            transactionRunner {
++                                val current = dao.getLatestInformalSnapshotOnce()
++                                if (current != null && current.snapshot.informalTimestampEpochMillis == sanitizedTs.toInstant().toEpochMilli()) {
++                                    val deltas = enrichMissingDeltasFromRoom(enrichedInformal, sanitizedTs)
++                                        .associateBy { AlertCurrencies.normalizeCode(it.code) }
++                                    current.informalRates.forEach { row ->
++                                        val delta = deltas[AlertCurrencies.normalizeCode(row.code)]?.delta24h
++                                        if (row.delta24h == null && delta != null && delta.isFinite()) {
++                                            dao.fillMissingDelta(row.id, delta)
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                        updateWidgetsSafely()
++                    }
++                }
+                 val anyChanged = informalOutcome.changed || formalChanged
+-                return@coroutineScope if (anyChanged) {
++                return@coroutineScope if (anyChanged && informalOutcome.acceptedInformal) {
+                     SyncResult.Updated(
+                         source = DataSourceType.API,
+                         usedFallback = false,
+                         apiStatus = result.meta.status,
+-                        isStale = result.meta.stale
++                        isStale = result.meta.stale || effectiveFreshness.isStale || wasFuture
+                     )
+                 } else {
+                     SyncResult.UpToDate
+@@ -509,29 +543,29 @@ class RatesRepository(
+                             apiReportedStale = false,
+                             isApproximate = sanitizedSnapshot.isInformalApproximate
+                         )
+-                        preferencesStore.updateCubaDivisasCacheHeaders(
+-                            etag = outcome.etag,
+-                            lastModified = outcome.lastModified,
+-                            attemptMillis = saveNow
+-                        )
+-                        preferencesStore.updateWorkerMetadata(
+-                            status = ApiDataStatus.DEGRADED,
+-                            stale = fallbackFreshness.isStale,
+-                            lastError = "primary_unavailable",
+-                            lastSuccessfulFetchMillis = null,
+-                            refreshIntervalSeconds = null,
+-                            attemptMillis = saveNow
+-                        )
+                         if (fallbackSave.acceptedInformal) {
++                            preferencesStore.updateCubaDivisasCacheHeaders(
++                                etag = outcome.etag,
++                                lastModified = outcome.lastModified,
++                                attemptMillis = saveNow
++                            )
++                            preferencesStore.updateWorkerMetadata(
++                                status = ApiDataStatus.DEGRADED,
++                                stale = fallbackFreshness.isStale || wasFuture,
++                                lastError = "primary_unavailable",
++                                lastSuccessfulFetchMillis = null,
++                                refreshIntervalSeconds = null,
++                                attemptMillis = saveNow
++                            )
+                             evaluateAndNotifyAlertsSafely(
+                                 informalRates = sanitizedEntries,
+                                 publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
+-                                isStale = fallbackFreshness.isStale
++                                isStale = fallbackFreshness.isStale || wasFuture || sanitizedSnapshot.isInformalApproximate || sanitizedEntries.any { it.isApproximateTimestamp }
+                             )
++                        } else {
++                            preferencesStore.recordSyncAttempt(saveNow)
+                         }
+-                        if (fallbackSave.changed || fallbackSave.metadataUpdated) {
+-                            updateWidgetsSafely()
+-                        }
++                        updateWidgetsSafely()
+ 
+                         val workerFormal = formalDeferred.await()
+                         val bccState = bccDeferred.await()
+@@ -548,12 +582,12 @@ class RatesRepository(
+                             }
+                         }
+ 
+-                        return@coroutineScope if (fallbackSave.changed) {
++                        return@coroutineScope if (fallbackSave.changed && fallbackSave.acceptedInformal) {
+                             SyncResult.Updated(
+                                 source = DataSourceType.CUBADIVISAS,
+                                 usedFallback = true,
+                                 apiStatus = ApiDataStatus.DEGRADED,
+-                                isStale = fallbackFreshness.isStale
++                                isStale = fallbackFreshness.isStale || wasFuture
+                             )
+                         } else {
+                             SyncResult.UpToDate
+@@ -651,11 +685,15 @@ class RatesRepository(
+             return@withLock Result.failure(saveResult.exceptionOrNull()!!)
+         }
+         preferencesStore.updateWorkerHistoryMetadata(
+-            historySyncMillis = clockMillis(),
++            historySyncMillis = if (payload.entries.isNotEmpty()) clockMillis() else preferencesStore.getPreferencesOnce().workerLastHistorySyncMillis ?: 0L,
+             requestedDays = payload.requestedDays,
+             availableDays = payload.availableDays
+         )
+-        Result.success(Unit)
++        if (payload.entries.isEmpty()) {
++            Result.failure(IOException("Historial vacío"))
++        } else {
++            Result.success(Unit)
++        }
+     }
+ 
+     private suspend fun hasSufficientInformalHistory(nowMillis: Long): Boolean {
+@@ -682,6 +720,8 @@ class RatesRepository(
+                     entity.cup > 0.0 &&
+                     HavanaTime.localDateFor(Instant.ofEpochMilli(entity.timestampEpochMillis)) == prevDay
+             }
++            .sortedWith(compareByDescending<RateEntryEntity> { sourcePrecedence(it.source) }
++                .thenBy { it.timestampEpochMillis })
+             .associateBy({ AlertCurrencies.normalizeCode(it.code) }, { it.cup })
+ 
+         if (prevByCode.isEmpty()) return incoming
+@@ -749,57 +789,34 @@ class RatesRepository(
+     ): Boolean {
+         val bccSnapshot = (bccState as? BccFetchState.Success)?.outcome?.snapshot
+         val existingFormal = dao.getLatestFormalSnapshotOnce()?.formalRates.orEmpty()
+-        val commercial = if (!workerFormal?.rates.isNullOrEmpty()) {
+-            workerFormal.rates
+-        } else {
+-            existingFormal
+-                .filterNot { it.entity.startsWith(BccRatesParser.BCC_ENTITY_PREFIX) }
+-                .map { entity ->
+-                    val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
+-                    BankRate(
+-                        entity = entity.entity,
+-                        currency = entity.currency,
+-                        buy = entity.buy,
+-                        buyDelta = entity.buyDelta,
+-                        sell = entity.sell,
+-                        sellDelta = entity.sellDelta,
+-                        timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
+-                        isApproximateTimestamp = entity.isApproximateTimestamp
+-                    )
+-                }
++        val nowInstant = Instant.ofEpochMilli(clockMillis())
++        val combined = linkedMapOf<Pair<String, String>, BankRate>()
++        fun accept(rate: BankRate) {
++            if (!rate.buy.isFinite() || rate.buy <= 0 || !rate.sell.isFinite() || rate.sell <= 0) return
++            if (RatesFreshnessPolicy.isFutureTimestamp(rate.timestamp.toInstant().toEpochMilli(), nowInstant.toEpochMilli())) return
++            val key = rate.entity.uppercase() to AlertCurrencies.normalizeCode(rate.currency)
++            val previous = combined[key]
++            if (previous == null || !rate.timestamp.toInstant().isBefore(previous.timestamp.toInstant())) {
++                combined[key] = rate.copy(currency = key.second)
++            }
+         }
+-        val bccRates = when {
+-            !includeBcc -> emptyList()
+-            bccSnapshot != null -> bccSnapshot.formal
+-            else -> existingFormal
+-                .filter { it.entity.startsWith(BccRatesParser.BCC_ENTITY_PREFIX) }
+-                .map { entity ->
+-                    val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
+-                    BankRate(
+-                        entity = entity.entity,
+-                        currency = entity.currency,
+-                        buy = entity.buy,
+-                        buyDelta = entity.buyDelta,
+-                        sell = entity.sell,
+-                        sellDelta = entity.sellDelta,
+-                        timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
+-                        isApproximateTimestamp = entity.isApproximateTimestamp
+-                    )
+-                }
++        existingFormal.forEach { row ->
++            val instant = Instant.ofEpochMilli(row.timestampEpochMillis)
++            accept(BankRate(row.entity, row.currency, row.buy, row.buyDelta, row.sell, row.sellDelta,
++                instant.atZone(HavanaTime.displayZoneFor(instant)), row.isApproximateTimestamp))
+         }
+-        val combined = bccRates + commercial
++        workerFormal?.rates.orEmpty().forEach(::accept)
++        if (includeBcc) bccSnapshot?.formal.orEmpty().forEach(::accept)
+         if (combined.isEmpty()) return false
+-        val nowInstant = Instant.ofEpochMilli(clockMillis())
+-        val formalTs = bccSnapshot?.formalTimestamp
+-            ?: workerFormal?.timestamp
+-            ?: nowInstant.atZone(HavanaTime.displayZoneFor(nowInstant))
++        val rates = combined.values.toList()
++        val formalTs = rates.maxByOrNull { it.timestamp.toInstant() }!!.timestamp
+         val snapshotToSave = WebSnapshot(
+             informal = emptyList(),
+-            formal = combined,
++            formal = rates,
+             source = if (bccSnapshot != null) DataSourceType.BCC else DataSourceType.API,
+             informalTimestamp = formalTs,
+             formalTimestamp = formalTs,
+-            isFormalApproximate = bccSnapshot?.isFormalApproximate ?: (workerFormal?.isApproximate ?: true),
++            isFormalApproximate = rates.any { it.isApproximateTimestamp },
+             fetchedAt = nowInstant.atZone(HavanaTime.displayZoneFor(nowInstant))
+         )
+         var changed = false
+@@ -856,10 +873,9 @@ class RatesRepository(
+         val currentMillis = currentInformalTimestamp.toInstant().toEpochMilli()
+         val cutoffMillis = (currentMillis - INFORMAL_HISTORY_RETENTION_DAYS * MILLIS_PER_DAY).coerceAtLeast(0L)
+         val existingEntries = dao.getRecentEntriesOnce(cutoffMillis)
+-        val existingKeys = existingEntries.mapTo(mutableSetOf()) { entry ->
+-            val date = HavanaTime.localDateFor(Instant.ofEpochMilli(entry.timestampEpochMillis))
+-            AlertCurrencies.normalizeCode(entry.code) to date
+-        }
++        val bestExistingSources = existingEntries.groupBy { entry ->
++            AlertCurrencies.normalizeCode(entry.code) to HavanaTime.localDateFor(Instant.ofEpochMilli(entry.timestampEpochMillis))
++        }.mapValues { (_, entries) -> entries.minOf { sourcePrecedence(it.source) } }
+ 
+         val currentLocalDate = HavanaTime.localDateFor(currentInformalTimestamp.toInstant())
+         val candidates = points
+@@ -882,7 +898,9 @@ class RatesRepository(
+             }
+             .filter {
+                 val key = AlertCurrencies.normalizeCode(it.code) to HavanaTime.localDateFor(it.timestamp.toInstant())
+-                key !in existingKeys
++                // Keep old observations intact but allow corrected data from a better source.
++                val previousRank = bestExistingSources[key]
++                previousRank == null || sourcePrecedence(it.source) < previousRank
+             }
+ 
+         if (candidates.isEmpty()) return
+@@ -927,10 +945,9 @@ class RatesRepository(
+         val refMillis = referenceTime.toInstant().toEpochMilli()
+         val cutoffMillis = (refMillis - HISTORICAL_RANGE_DAYS * MILLIS_PER_DAY).coerceAtLeast(0L)
+         val existing = dao.getOfficialHistorySinceOnce(cutoffMillis)
+-        val existingKeys = existing.mapTo(mutableSetOf()) { pt ->
+-            val day = HavanaTime.localDateFor(Instant.ofEpochMilli(pt.timestampEpochMillis))
+-            Triple(AlertCurrencies.normalizeCode(pt.currency), pt.segment, day)
+-        }
++        val bestExisting = existing.groupBy { pt ->
++            Triple(AlertCurrencies.normalizeCode(pt.currency), pt.segment, HavanaTime.localDateFor(Instant.ofEpochMilli(pt.timestampEpochMillis)))
++        }.mapValues { (_, rows) -> rows.minByOrNull { sourcePrecedence(it.source) }!! }
+ 
+         val toInsert = points
+             .filter {
+@@ -950,9 +967,10 @@ class RatesRepository(
+                 val code = AlertCurrencies.normalizeCode(pt.currency)
+                 val day = HavanaTime.localDateFor(Instant.ofEpochMilli(pt.timestampEpochMillis))
+                 val key = Triple(code, pt.segment, day)
+-                if (key in existingKeys) return@mapNotNull null
+-                existingKeys.add(key)
++                val previous = bestExisting[key]
++                if (previous != null && sourcePrecedence(pt.source) >= sourcePrecedence(previous.source)) return@mapNotNull null
+                 OfficialHistoryEntity(
++                    id = previous?.id ?: 0L,
+                     currency = code,
+                     segment = pt.segment,
+                     cup = pt.cup,
+@@ -1033,8 +1051,10 @@ class RatesRepository(
+ 
+     private suspend fun saveSnapshotIfChangedInternal(snapshot: WebSnapshot): SaveOutcome {
+         val validInformal = snapshot.informal.filter { it.cup.isFinite() && it.cup > 0.0 }
++            .distinctBy { AlertCurrencies.normalizeCode(it.code) }
+         val validFormal = snapshot.formal.filter {
+-            it.buy.isFinite() && it.buy > 0.0 && it.sell.isFinite() && it.sell > 0.0
++            it.buy.isFinite() && it.buy > 0.0 && it.sell.isFinite() && it.sell > 0.0 &&
++                !RatesFreshnessPolicy.isFutureTimestamp(it.timestamp.toInstant().toEpochMilli(), clockMillis())
+         }
+ 
+         val latestInformal = dao.getLatestInformalSnapshotOnce()
+@@ -1048,6 +1068,7 @@ class RatesRepository(
+         val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis
+         val formalOlderThanStored = formalMillis != null &&
+             latestFormalMillis != null &&
++            !RatesFreshnessPolicy.isFutureTimestamp(latestFormalMillis, clockMillis()) &&
+             formalMillis < latestFormalMillis
+ 
+         val informalChanged = validInformal.isNotEmpty() && !informalOlderThanStored && hasInformalChanged(
+@@ -1068,7 +1089,8 @@ class RatesRepository(
+             val sameTsSourceChanged = informalMillis == stored.informalTimestampEpochMillis &&
+                 stored.source != snapshot.source.id
+             val precisionImproved = stored.isInformalApproximate && !snapshot.isInformalApproximate
+-            if (newerTimestamp || sameTsSourceChanged || precisionImproved) {
++            if (newerTimestamp || sameTsSourceChanged || precisionImproved ||
++                snapshot.fetchedAt.toInstant().toEpochMilli() > stored.fetchedAtEpochMillis) {
+                 dao.updateInformalSnapshotMetadata(
+                     snapshotId = stored.id,
+                     source = snapshot.source.id,
+@@ -1194,7 +1216,9 @@ class RatesRepository(
+                 )
+             }
+ 
+-        return latestSig != incomingSig
++        return latestSig != incomingSig ||
++            latest.formalRates.associate { (it.entity to it.currency) to (it.timestampEpochMillis to it.isApproximateTimestamp) } !=
++            incoming.associate { (it.entity to it.currency) to (it.timestamp.toInstant().toEpochMilli() to it.isApproximateTimestamp) }
+     }
+ 
+     private fun norm(value: Double): Long = round(value * 10_000.0).toLong()
+diff --git a/app/src/main/java/com/example/notifications/RateAlertNotifier.kt b/app/src/main/java/com/example/notifications/RateAlertNotifier.kt
+index cad5677953249eeaa3016ee83a4eb6bf57dda47c..171813d5d58df0035614dc9c0677d683a7b991cf 100644
+--- a/app/src/main/java/com/example/notifications/RateAlertNotifier.kt
++++ b/app/src/main/java/com/example/notifications/RateAlertNotifier.kt
+@@ -42,6 +42,7 @@ data class TriggeredRateAlert(
+ }
+ 
+ data class AlertDeliveryResult(
++    /** Tokens accepted for posting by the OS; not proof that the user viewed them. */
+     val deliveredTokens: Set<String>,
+     val failedTokens: Set<String> = emptySet(),
+     val permissionDenied: Boolean = false,
+@@ -307,7 +308,7 @@ class AndroidRateAlertNotifier @Inject constructor(
+ 
+     private fun ensureChannelAndCheckBlocked(): Boolean {
+         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+-            ?: return false
++            ?: return true
+         val existing = manager.getNotificationChannel(CHANNEL_ID)
+         val channel = if (existing == null) {
+             NotificationChannel(
+@@ -321,7 +322,10 @@ class AndroidRateAlertNotifier @Inject constructor(
+         } else {
+             existing
+         }
+-        return channel.importance == NotificationManager.IMPORTANCE_NONE
++        val actual = manager.getNotificationChannel(CHANNEL_ID) ?: return true
++        if (actual.importance == NotificationManager.IMPORTANCE_NONE) return true
++        return android.os.Build.VERSION.SDK_INT >= 28 &&
++            actual.group?.let { manager.getNotificationChannelGroup(it)?.isBlocked } == true
+     }
+ 
+     companion object {
+diff --git a/app/src/main/java/com/example/ui/screens/HistoryScreen.kt b/app/src/main/java/com/example/ui/screens/HistoryScreen.kt
+index 41caa422a1e6907bdd0f79468648647fe9121b06..e85f5c1d97bdb400cdb708dd1db084d000d8550f 100644
+--- a/app/src/main/java/com/example/ui/screens/HistoryScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/HistoryScreen.kt
+@@ -414,6 +414,14 @@ fun HistoryScreen(
+             }
+         }
+ 
++        uiState.rangeErrorMessage?.let { message ->
++            Text(
++                text = message,
++                style = MaterialTheme.typography.labelMedium,
++                color = MaterialTheme.colorScheme.error,
++                modifier = Modifier.fillMaxWidth().testTag("history_range_error")
++            )
++        }
+         AnimatedVisibility(visible = uiState.isLoadingRange) {
+             Row(
+                 modifier = Modifier.fillMaxWidth(),
+diff --git a/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt b/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt
+index 22e88c6300139258c4c26b5ff859b68f2ad2d57c..ec0c3ba88a4261ec30454987907bd95a560270a7 100644
+--- a/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt
++++ b/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt
+@@ -148,12 +148,7 @@ import com.example.ui.screens.minigame.MAX_REASONABLE_CASH
+ import com.example.ui.screens.minigame.computeBuyCost
+ import com.example.ui.screens.minigame.computeSellExecution
+ import com.example.ui.screens.minigame.maxAffordableShares
+-import kotlinx.coroutines.CoroutineScope
+-import kotlinx.coroutines.Dispatchers
+-import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.delay
+-import kotlinx.coroutines.launch
+-import kotlinx.coroutines.withContext
+ import kotlin.math.abs
+ import kotlin.random.Random
+ 
+@@ -285,7 +280,15 @@ fun StockMiniGameOverlay(
+         savedAtMillis = System.currentTimeMillis()
+     )
+ 
+-    val autosaveScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
++    val autosaveErrorText = resources.getString(R.string.game_saves_save_error)
++    val autosaveHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
++    fun enqueueAutosave(snapshot: GameSnapshot) {
++        BrokerSaveManager.enqueueAutosave(gamePrefs, snapshot) {
++            autosaveHandler.post {
++                android.widget.Toast.makeText(context.applicationContext, autosaveErrorText, android.widget.Toast.LENGTH_SHORT).show()
++            }
++        }
++    }
+     var pendingAutosaveSeq by remember { mutableLongStateOf(0L) }
+     var isLifecycleResumed by remember { mutableStateOf(true) }
+     val lifecycleOwner = LocalLifecycleOwner.current
+@@ -300,10 +303,8 @@ fun StockMiniGameOverlay(
+ 
+     fun persistAutosave(immediate: Boolean = false) {
+         if (immediate) {
+-            val snapshot = captureSnapshot()
+-            autosaveScope.launch {
+-                BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, snapshot)
+-            }
++            pendingAutosaveSeq = 0L
++            enqueueAutosave(captureSnapshot())
+         } else {
+             pendingAutosaveSeq += 1L
+         }
+@@ -312,10 +313,7 @@ fun StockMiniGameOverlay(
+     LaunchedEffect(pendingAutosaveSeq) {
+         if (pendingAutosaveSeq == 0L) return@LaunchedEffect
+         delay(350L)
+-        val snapshot = captureSnapshot()
+-        withContext(Dispatchers.IO) {
+-            BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, snapshot)
+-        }
++        enqueueAutosave(captureSnapshot())
+     }
+ 
+     fun applySnapshot(snap: GameSnapshot) {
+@@ -494,7 +492,7 @@ fun StockMiniGameOverlay(
+         if (completedCount > 0) {
+             missionRounds = newRounds
+             missionStreak += completedCount
+-            cash += bonusCash
++            cash = (cash + bonusCash).coerceAtMost(MAX_REASONABLE_CASH)
+             celebrationSeq += 1L
+             haptics.trigger(BrokerHapticEvent.MISSION_COMPLETE)
+             val nextBase = progress.copy(completedMissions = progress.completedMissions + completedCount)
+@@ -1360,6 +1358,8 @@ fun StockMiniGameOverlay(
+                 haptics.trigger(if (ok) BrokerHapticEvent.SAVE_OK else BrokerHapticEvent.ERROR)
+                 if (ok) {
+                     emitFeedback(resources.getString(R.string.game_saves_saved_feedback, slotId), true)
++                } else {
++                    emitFeedback(autosaveErrorText, false)
+                 }
+             },
+             onLoadSlot = { slotId ->
+@@ -1381,6 +1381,7 @@ fun StockMiniGameOverlay(
+                 }
+             },
+             onDeleteSlot = { slotId ->
++                if (slotId == SAVE_SLOT_AUTO) pendingAutosaveSeq = 0L
+                 BrokerSaveManager.deleteSlot(gamePrefs, slotId)
+                 saveSummaries = BrokerSaveManager.listAllSummaries(gamePrefs)
+                 haptics.trigger(BrokerHapticEvent.TICK)
+diff --git a/app/src/main/java/com/example/ui/screens/minigame/BrokerGuidedTourOverlay.kt b/app/src/main/java/com/example/ui/screens/minigame/BrokerGuidedTourOverlay.kt
+index 80127b4f4eb5a84afc5abaa0fec52da406bea669..257ac5f7e4354bc5f66583c2ab9bf47937361134 100644
+--- a/app/src/main/java/com/example/ui/screens/minigame/BrokerGuidedTourOverlay.kt
++++ b/app/src/main/java/com/example/ui/screens/minigame/BrokerGuidedTourOverlay.kt
+@@ -607,7 +607,7 @@ internal fun BrokerGuidedTourOverlay(
+                         }
+ 
+                         // Botones de navegación
+-                        val navMinHeight = if (isCompactHeight) 38.dp else 48.dp
++                        val navMinHeight = 48.dp
+                         Row(
+                             modifier = Modifier.fillMaxWidth(),
+                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+diff --git a/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt b/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
+index 57762ba8a70a7dfe37b7152104a8e00956bd551f..bc461ca38ace974e5d851bb0e77f91fadac20681 100644
+--- a/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
++++ b/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
+@@ -38,7 +38,7 @@ internal data class SaveSlotSummary(
+     val formattedTimestamp: String
+         get() = if (savedAtMillis > 0L) {
+             runCatching {
+-                Instant.ofEpochMilli(savedAtMillis).atZone(HAVANA_ZONE).format(SAVE_TIME_FORMATTER)
++                Instant.ofEpochMilli(savedAtMillis).let { it.atZone(com.example.util.HavanaTime.displayZoneFor(it)) }.format(SAVE_TIME_FORMATTER)
+             }.getOrDefault("--/-- --:--")
+         } else {
+             "--/-- --:--"
+@@ -46,6 +46,22 @@ internal data class SaveSlotSummary(
+ }
+ 
+ internal object BrokerSaveManager {
++    private val saveLock = Any()
++    private val autoWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
++    private val autoGeneration = java.util.concurrent.atomic.AtomicLong()
++
++    /** Queue captures in submission order; stale pending generations never overwrite newer state. */
++    fun enqueueAutosave(prefs: SharedPreferences, snapshot: GameSnapshot, onFailure: () -> Unit) {
++        val generation = autoGeneration.incrementAndGet()
++        autoWriter.execute {
++            val success = synchronized(saveLock) {
++                if (generation != autoGeneration.get()) true
++                else saveSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
++            }
++            if (!success) onFailure()
++        }
++    }
++
+ 
+     private fun slotKey(slotId: Int): String = "$KEY_SAVE_PREFIX$slotId"
+ 
+@@ -78,8 +94,8 @@ internal object BrokerSaveManager {
+         prefs.edit().putInt(KEY_CANDLE_WINDOW, safe).apply()
+     }
+ 
+-    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean {
+-        return runCatching {
++    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean = synchronized(saveLock) {
++        runCatching {
+             val encoded = encodeSnapshot(snapshot)
+             prefs.edit().putString(slotKey(slotId), encoded).commit()
+         }.getOrDefault(false)
+@@ -90,7 +106,8 @@ internal object BrokerSaveManager {
+         return decodeSnapshot(raw)
+     }
+ 
+-    fun deleteSlot(prefs: SharedPreferences, slotId: Int) {
++    fun deleteSlot(prefs: SharedPreferences, slotId: Int) = synchronized(saveLock) {
++        if (slotId == SAVE_SLOT_AUTO) autoGeneration.incrementAndGet()
+         prefs.edit().remove(slotKey(slotId)).apply()
+     }
+ 
+@@ -266,8 +283,8 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
+                     }
+                 }
+             }
+-            val prevShares = parsedPositions[ticker]?.first ?: 0
+-            parsedPositions[ticker] = (prevShares + shares) to avgCost
++            if (ticker in parsedPositions) return@runCatching null
++            parsedPositions[ticker] = shares to avgCost
+             if (validCandles.size >= 2) {
+                 parsedCandles[ticker] = validCandles.takeLast(MAX_CANDLE_HISTORY)
+             }
+diff --git a/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
+index 1c5b564a0ec715f71ab50719683195fa211deb26..d39e83e2d9a5187c9665aabd6ff52abe7b9db940 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
+@@ -343,13 +343,15 @@ class HistoryViewModel @Inject constructor(
+             viewModelScope.launch {
+                 try {
+                     val result = repository.syncHistoryForRange(days)
+-                    if (result.isSuccess) {
++                    if (result.isSuccess && (preferencesStore.getPreferencesOnce().workerAvailableHistoryDays ?: 0) >= days) {
+                         syncedRangeDays.add(days)
+-                    } else {
+-                        rangeErrorMessage.value = "No se pudo ampliar el historial para $days días"
++                    } else if (selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) {
++                        rangeErrorMessage.value = "Historial incompleto o no disponible para $days días. Intenta otra vez."
+                     }
+                 } catch (ce: CancellationException) {
+                     throw ce
++                } catch (_: Exception) {
++                    if (selectedRange.value == range) rangeErrorMessage.value = "No se pudo ampliar el historial. Intenta otra vez."
+                 } finally {
+                     inFlightRangeDays.remove(days)
+                     activeRangeSyncCount.update { (it - 1).coerceAtLeast(0) }
+diff --git a/app/src/main/java/com/example/widget/TasasGlanceWidget.kt b/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
+index 7d58074b8161848c09548db6b74baa9f8796920b..9d0befbda7a250141cd87ea597e8a5e07efe324b 100644
+--- a/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
++++ b/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
+@@ -163,11 +163,17 @@ class RefreshWidgetAction : ActionCallback {
+     ) {
+         val entryPoint = EntryPointAccessors.fromApplication(context, WidgetEntryPoint::class.java)
+         val prefs = entryPoint.preferencesStore()
+-        WidgetRefreshCoordinator.runRefresh(
+-            setWidgetLoading = { loading -> prefs.setWidgetLoading(loading) },
+-            updateWidgets = { updateAllTasasWidgets(context) },
+-            syncAction = { entryPoint.ratesRepository().syncRates(forceRefresh = true) }
+-        )
++        prefs.setWidgetLoading(true)
++        try {
++            updateAllTasasWidgets(context)
++            entryPoint.syncScheduler().triggerImmediateSync(forceRefresh = true)
++        } catch (ce: CancellationException) {
++            withContext(NonCancellable) { prefs.setWidgetLoading(false) }
++            throw ce
++        } catch (_: Exception) {
++            prefs.setWidgetLoading(false)
++            updateAllTasasWidgets(context)
++        }
+     }
+ }
+ 
+@@ -336,14 +342,14 @@ open class TasasGlanceWidget(
+ 
+         val rates = latest?.informalRates.orEmpty().map { entity ->
+             RateEntry(
+-                code = entity.code,
++                code = com.example.domain.model.AlertCurrencies.normalizeCode(entity.code),
+                 name = entity.name,
+                 cup = entity.cup,
+                 delta24h = entity.delta24h,
+-                timestamp = Instant.ofEpochMilli(entity.timestampEpochMillis)
+-                    .atZone(HavanaTime.ZONE_ID),
+-                source = entity.source,
+-                isApproximateTimestamp = entity.isApproximateTimestamp
++                timestamp = Instant.ofEpochMilli(checkNotNull(latest).snapshot.informalTimestampEpochMillis)
++                    .let { it.atZone(HavanaTime.displayZoneFor(it)) },
++                source = checkNotNull(latest).snapshot.source,
++                isApproximateTimestamp = checkNotNull(latest).snapshot.isInformalApproximate
+             )
+         }
+         val source = latest?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.CACHE
+diff --git a/app/src/main/java/com/example/worker/SyncRatesWorker.kt b/app/src/main/java/com/example/worker/SyncRatesWorker.kt
+index cd4ef50e91dd926514a07c68690a5edbea2aa4b4..fc97cb9416b15cab7a7efff59c5438c6e489be50 100644
+--- a/app/src/main/java/com/example/worker/SyncRatesWorker.kt
++++ b/app/src/main/java/com/example/worker/SyncRatesWorker.kt
+@@ -11,6 +11,7 @@ import com.example.data.repository.SyncResult
+ import com.example.data.repository.WidgetUpdater
+ import dagger.assisted.Assisted
+ import dagger.assisted.AssistedInject
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.NonCancellable
+ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.withContext
+@@ -48,10 +49,8 @@ class SyncRatesWorker @AssistedInject constructor(
+             val wasWidgetLoading = runCatching {
+                 preferencesStore.isWidgetLoadingFlow.first()
+             }.getOrDefault(false)
+-            var syncResult: SyncResult? = null
+             return try {
+                 val result = ratesRepository.syncRates(forceRefresh = forceRefresh)
+-                syncResult = result
+                 when (result) {
+                     is SyncResult.Updated, is SyncResult.UpToDate -> ListenableWorker.Result.success()
+                     is SyncResult.Failure -> {
+@@ -62,17 +61,16 @@ class SyncRatesWorker @AssistedInject constructor(
+                         }
+                     }
+                 }
++            } catch (ce: CancellationException) {
++                throw ce
++            } catch (_: Exception) {
++                if (runAttemptCount < MAX_RETRY_ATTEMPTS) ListenableWorker.Result.retry() else ListenableWorker.Result.failure()
+             } finally {
+                 withContext(NonCancellable) {
+-                    if (wasWidgetLoading) {
++                    if (wasWidgetLoading && forceRefresh) {
+                         runCatching { preferencesStore.setWidgetLoading(false) }
+                     }
+-                    val needsWidgetRefresh = wasWidgetLoading ||
+-                        syncResult == null ||
+-                        syncResult is SyncResult.Failure
+-                    if (needsWidgetRefresh) {
+-                        runCatching { widgetUpdater.updateAllWidgets() }
+-                    }
++                    runCatching { widgetUpdater.updateAllWidgets() }
+                 }
+             }
+         }
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index e956d46dd416cec25e31cab2b9288785e70311ca..e32aefa037f48aa751d21bed896bd64e2fd9c21f 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -439,6 +439,7 @@
+     <string name="game_saves_loaded_feedback">Partida cargada (Ranura %1$d)</string>
+     <string name="game_saves_auto_loaded_feedback">Autoguardado restaurado</string>
+     <string name="game_saves_deleted_feedback">Ranura %1$d borrada</string>
++    <string name="game_saves_save_error">No se pudo guardar la partida</string>
+     <string name="game_saves_load_error">No se pudo cargar la partida</string>
+ 
+     <!-- Widget Glance -->
+diff --git a/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt b/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt
+index cc69417b812d02ab67c4941a7f94da567f8667f5..24781dd350704134bb3d79048e3fc21581a84778 100644
+--- a/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt
++++ b/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt
+@@ -51,7 +51,8 @@ class AppUpdateAndSemVerTest {
+             installedVersionCode: Long,
+             requireStrictlyNewerVersionCode: Boolean,
+             expectedSigningCertSha256FromManifest: String?,
+-            expectedVersionCodeFromManifest: Long?
++            expectedVersionCodeFromManifest: Long?,
++            expectedVersionNameFromManifest: String?
+         ): ApkVerificationResult = ApkVerificationResult.Valid(
+             packageName = expectedPackageName,
+             versionCode = expectedVersionCodeFromManifest ?: (installedVersionCode + 1L),
+diff --git a/app/src/test/java/com/example/AppUpdateSecurityTest.kt b/app/src/test/java/com/example/AppUpdateSecurityTest.kt
+index e68698e9e7d40217c2915e6ebe31419760192937..f9a950e8f5af34c439f4011c905d49ab99b716ca 100644
+--- a/app/src/test/java/com/example/AppUpdateSecurityTest.kt
++++ b/app/src/test/java/com/example/AppUpdateSecurityTest.kt
+@@ -301,7 +301,8 @@ class AppUpdateSecurityTest {
+                     installedVersionCode: Long,
+                     requireStrictlyNewerVersionCode: Boolean,
+                     expectedSigningCertSha256FromManifest: String?,
+-                    expectedVersionCodeFromManifest: Long?
++                    expectedVersionCodeFromManifest: Long?,
++                    expectedVersionNameFromManifest: String?
+                 ): ApkVerificationResult = ApkVerificationResult.Invalid(
+                     AppUpdateErrorKind.SIGNATURE,
+                     "Signature mismatch"
+diff --git a/app/src/test/java/com/example/AuditRegressionWaveTest.kt b/app/src/test/java/com/example/AuditRegressionWaveTest.kt
+index f2810ad2cb23204660a8c5a34399c4674ece3266..9c76a0099d5b0163d32ba1c543ed3663b9b168c5 100644
+--- a/app/src/test/java/com/example/AuditRegressionWaveTest.kt
++++ b/app/src/test/java/com/example/AuditRegressionWaveTest.kt
+@@ -112,14 +112,12 @@ class AuditRegressionWaveTest {
+                     ds.fetchLatestRelease(expectedChannel = UpdateChannel.STABLE)
+                     fail("Expected fail-closed rejection for mode=$caseMode")
+                 } catch (e: AppUpdateException) {
+-                    assertTrue(
+-                        "Unexpected kind ${e.kind} for $caseMode",
+-                        e.kind in setOf(
+-                            AppUpdateErrorKind.COMPATIBILITY,
+-                            AppUpdateErrorKind.INTEGRITY,
+-                            AppUpdateErrorKind.NETWORK
+-                        )
+-                    )
++                    val expected = when (caseMode) {
++                        "503" -> AppUpdateErrorKind.NETWORK
++                        "corrupt" -> AppUpdateErrorKind.INTEGRITY
++                        else -> AppUpdateErrorKind.COMPATIBILITY
++                    }
++                    assertEquals("Wrong error for $caseMode", expected, e.kind)
+                 }
+             }
+         } finally {
+diff --git a/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt b/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt
+index 63968e310215bb194505fa420b2fb113be116449..7eaa739441e3a78dbcb72103c51a4c819c308927 100644
+--- a/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt
++++ b/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt
+@@ -151,6 +151,7 @@ class RatesFreshnessAndProvenanceTest {
+         repo.syncRates(forceRefresh = true)
+         val latest = repo.observeLatestRates().first()!!
+         assertTrue(latest.isInformalApproximate)
++        assertTrue(latest.isStale)
+         assertEquals(now.toInstant().toEpochMilli(), latest.informalTimestamp!!.toInstant().toEpochMilli())
+     }
+ 
+diff --git a/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt b/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt
+index 871af27f1c0a337aa6b930dfbd37548e9ac0afd1..67b799cf9a9100c16ecf917178ea3195a0695d53 100644
+--- a/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt
++++ b/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt
+@@ -105,6 +105,10 @@ class RatesRepositoryRegressionTest {
+         assertEquals("Reordered identical rates must not duplicate history", 1, usdHistory.size)
+         val eurHistory = repo.observeHistoryForCurrency("EUR").first()
+         assertEquals(1, eurHistory.size)
++        val latest = repo.observeLatestRates().first()!!
++        assertEquals(latest.informalTimestamp!!.toInstant(), latest.informal.first { it.code == "USD" }.timestamp.toInstant())
++        assertEquals(DataSourceType.API.id, latest.informal.first { it.code == "USD" }.source)
++        assertEquals(ZonedDateTime.of(2026, 4, 10, 12, 1, 0, 0, HavanaTime.ZONE_ID).toInstant().toEpochMilli(), usdHistory.single().timestampEpochMillis)
+     }
+ 
+     @Test
+diff --git a/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt b/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt
+index 0ae4c6666a983716eeede5d5f46d45e4e23314b6..eb673a54eb17a1a2fe0fc5a9bd30417d229f9686 100644
+--- a/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt
++++ b/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt
+@@ -12,6 +12,7 @@ import com.example.domain.model.DataSourceType
+ import com.example.domain.model.FetchOutcome
+ import com.example.domain.model.RateEntry
+ import com.example.util.HavanaTime
++import kotlinx.coroutines.CompletableDeferred
+ import kotlinx.coroutines.async
+ import kotlinx.coroutines.awaitAll
+ import kotlinx.coroutines.flow.first
+@@ -124,18 +125,12 @@ class RoomMigrationAndConcurrencyTest {
+             ratesHandler = { includeHistory, _, _ ->
+                 includeHistoryCalls += includeHistory
+                 sampleWorkerResult(
+-                    snapshot = sampleSnapshot(
+-                        usdCup = 360.0,
+-                        timestamp = refNow,
+-                        formalRates = emptyList()
+-                    ).copy(historicalInformal = if (includeHistory) historyEntries else emptyList()),
+-                    historyPayload = if (includeHistory) {
+-                        WorkerHistoryPayload(historyEntries, 90, 2, refNow.toLocalDate(), ApiDataStatus.OK, false)
+-                    } else {
+-                        null
+-                    },
++                    snapshot = sampleSnapshot(usdCup = 360.0, timestamp = refNow, formalRates = emptyList()),
+                     lastSuccessfulFetchMillis = nowMillis
+                 )
++            },
++            historyHandler = { days, _ ->
++                WorkerHistoryPayload(historyEntries, days, 2, refNow.toLocalDate(), ApiDataStatus.OK, false)
+             }
+         )
+         val repo = RatesRepository(
+@@ -152,6 +147,47 @@ class RoomMigrationAndConcurrencyTest {
+         nowMillis += 60_000L
+         repo.syncRates(forceRefresh = true)
+ 
+-        assertEquals(listOf(true, false), includeHistoryCalls)
++        assertEquals(listOf(false, false), includeHistoryCalls)
++        assertEquals(1, apiSource.historyCalls)
++        assertEquals(3, repo.observeHistoryForCurrency("USD").first().size)
+     }
++
++    @Test
++    fun `current rates are persisted before a slow history response completes`() = runTest {
++        val harness = createTestPrefsHarness(context, backgroundScope, "history_gate")
++        harness.preferencesStore.setIncludeBccOfficial(false)
++        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, HavanaTime.ZONE_ID)
++        val entered = CompletableDeferred<Unit>()
++        val releaseHistory = CompletableDeferred<Unit>()
++        val api = FakeTasasCupApiDataSource(
++            ratesHandler = { includeHistory, _, _ ->
++                assertTrue(!includeHistory)
++                sampleWorkerResult(snapshot = sampleSnapshot(timestamp = now, formalRates = emptyList()))
++            },
++            historyHandler = { days, _ ->
++                entered.complete(Unit)
++                releaseHistory.await()
++                WorkerHistoryPayload(emptyList(), days, 0, null, ApiDataStatus.OK, false)
++            }
++        )
++        val repo = RatesRepository(
++            dao = database.tasasDao(),
++            preferencesStore = harness.preferencesStore,
++            apiDataSource = api,
++            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
++            bccDataSource = null,
++            widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
++            clockMillis = { now.toInstant().toEpochMilli() }
++        )
++        val sync = async { repo.syncRates(forceRefresh = true) }
++        try {
++            entered.await()
++            assertEquals(360.0, repo.observeLatestRates().first()!!.informal.first { it.code == "USD" }.cup, 0.001)
++            assertTrue(!sync.isCompleted)
++        } finally {
++            releaseHistory.complete(Unit)
++        }
++        assertTrue(sync.await() is com.example.data.repository.SyncResult.Updated)
++    }
++
+ }
+diff --git a/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt b/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt
+index fe3f48ba7a0dcd6a3951b1a807f5a876e1e59917..1749ae6872999c5cc850fb9b2643c8e3615ef66b 100644
+--- a/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt
++++ b/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt
+@@ -96,7 +96,7 @@ class SyncRatesWorkerAndWidgetTest {
+             ratesRepository = repo,
+             preferencesStore = harness.preferencesStore,
+             widgetUpdater = updater,
+-            forceRefresh = false,
++            forceRefresh = true,
+             runAttemptCount = 0
+         )
+         assertEquals(ListenableWorker.Result.retry(), attempt0)
+@@ -116,7 +116,7 @@ class SyncRatesWorkerAndWidgetTest {
+             ratesRepository = repo,
+             preferencesStore = harness.preferencesStore,
+             widgetUpdater = updater,
+-            forceRefresh = false,
++            forceRefresh = true,
+             runAttemptCount = SyncRatesWorker.MAX_RETRY_ATTEMPTS
+         )
+         assertEquals(ListenableWorker.Result.failure(), attemptExhausted)

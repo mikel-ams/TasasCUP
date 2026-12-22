@@ -147,7 +147,7 @@ class UserPreferencesStore(
     val isWidgetLoadingFlow: Flow<Boolean> = dataStore.data.map { prefs ->
         val loading = prefs[Keys.WIDGET_LOADING] ?: false
         if (!loading) return@map false
-        val startedAt = prefs[Keys.WIDGET_LOADING_STARTED_AT] ?: return@map true
+        val startedAt = prefs[Keys.WIDGET_LOADING_STARTED_AT] ?: return@map false
         val elapsed = System.currentTimeMillis() - startedAt
         elapsed in 0L..WIDGET_LOADING_TTL_MILLIS
     }

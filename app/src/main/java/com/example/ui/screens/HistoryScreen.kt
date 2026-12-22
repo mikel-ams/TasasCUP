@@ -414,6 +414,14 @@ fun HistoryScreen(
             }
         }
 
+        uiState.rangeErrorMessage?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth().testTag("history_range_error")
+            )
+        }
         AnimatedVisibility(visible = uiState.isLoadingRange) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

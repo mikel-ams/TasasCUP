@@ -153,18 +153,19 @@ class RatesRepository(
             val informalList = informalSnap?.informalRates.orEmpty().map { entity ->
                 val normalizedCode = AlertCurrencies.normalizeCode(entity.code)
                 val historicalRange = rangesByCode[normalizedCode]
-                val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
+                val currentSnapshot = checkNotNull(informalSnap).snapshot
+                val instant = Instant.ofEpochMilli(currentSnapshot.informalTimestampEpochMillis)
                 RateEntry(
                     code = normalizedCode,
                     name = entity.name,
                     cup = entity.cup,
                     delta24h = entity.delta24h,
                     timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
-                    source = entity.source,
+                    source = currentSnapshot.source,
                     historicalMinCup = historicalRange?.first,
                     historicalMaxCup = historicalRange?.second,
                     historicalRangeDays = HISTORICAL_RANGE_DAYS,
-                    isApproximateTimestamp = entity.isApproximateTimestamp
+                    isApproximateTimestamp = currentSnapshot.isInformalApproximate
                 )
             }
 
@@ -194,10 +195,7 @@ class RatesRepository(
                 val instant = Instant.ofEpochMilli(it)
                 instant.atZone(HavanaTime.displayZoneFor(instant))
             }
-            val formalTs = formalSnap?.snapshot?.formalTimestampEpochMillis?.let {
-                val instant = Instant.ofEpochMilli(it)
-                instant.atZone(HavanaTime.displayZoneFor(instant))
-            }
+            val formalTs = formalList.maxByOrNull { it.timestamp.toInstant() }?.timestamp
             // CEO-019: separar hora de actualización exitosa de último intento (que puede fallar).
             val latestFetchedMillis = listOfNotNull(
                 informalSnap?.snapshot?.fetchedAtEpochMillis,
@@ -230,7 +228,7 @@ class RatesRepository(
                 informalTimestamp = informalTs,
                 formalTimestamp = formalTs,
                 isInformalApproximate = informalSnap?.snapshot?.isInformalApproximate ?: false,
-                isFormalApproximate = formalSnap?.snapshot?.isFormalApproximate ?: false,
+                isFormalApproximate = formalList.any { it.isApproximateTimestamp },
                 lastFetchedAt = lastFetchedAt,
                 lastSyncAttemptAt = lastSyncAttemptAt,
                 apiStatus = prefs.workerStatus,
@@ -277,7 +275,9 @@ class RatesRepository(
         }
     }
 
-    fun observeKnownCurrencyCodes(): Flow<List<String>> = dao.observeKnownCurrencyCodes()
+    fun observeKnownCurrencyCodes(): Flow<List<String>> = dao.observeKnownCurrencyCodes().map { codes ->
+        codes.map(AlertCurrencies::normalizeCode).distinct()
+    }
 
     fun observeOfficialHistoryForCurrency(
         currency: String,
@@ -329,7 +329,7 @@ class RatesRepository(
 
         // Respetar el intervalo de actualización del servidor en sincronizaciones automáticas
         if (!forceRefresh && hasCached) {
-            val lastSuccess = prefs.workerLastSuccessfulFetchMillis
+            val lastSuccess = prefs.lastSyncAttemptEpochMillis
             val refreshMs = prefs.workerRefreshIntervalSeconds.coerceAtLeast(60).toLong() * 1_000L
             if (lastSuccess != null && now - lastSuccess in 0L until refreshMs && !prefs.workerStale) {
                 return@withLock SyncResult.UpToDate
@@ -356,7 +356,7 @@ class RatesRepository(
             }
             val primaryResult = runSuspendCatching {
                 apiDataSource.fetchRatesAndHistory(
-                    includeHistory = shouldFetchHistory,
+                    includeHistory = false,
                     historyDays = TasasCupApiDataSource.DEFAULT_HISTORY_DAYS,
                     forceRefresh = forceRefresh
                 )
@@ -386,7 +386,9 @@ class RatesRepository(
                     isInformalApproximate = result.snapshot.isInformalApproximate || wasFuture,
                     formal = emptyList(),
                     formalTimestamp = null,
-                    isFormalApproximate = false
+                    isFormalApproximate = false,
+                    historicalInformal = emptyList(),
+                    historicalOfficial = emptyList()
                 )
 
                 // CEO-011: persistir primero la tasa informal sin esperar por fuentes secundarias lentas
@@ -413,25 +415,36 @@ class RatesRepository(
                 if (informalOutcome.acceptedInformal) {
                     preferencesStore.updateWorkerMetadata(
                         status = result.meta.status,
-                        stale = result.meta.stale,
+                        stale = result.meta.stale || effectiveFreshness.isStale || wasFuture,
                         lastError = result.meta.lastError,
                         lastSuccessfulFetchMillis = result.meta.lastSuccessfulFetchMillis ?: saveNow,
                         refreshIntervalSeconds = result.meta.refreshIntervalSeconds,
-                        attemptMillis = saveNow,
-                        historySyncMillis = if (result.historyPayload != null) saveNow else null,
-                        availableHistoryDays = result.meta.availableHistoryDays,
-                        requestedHistoryDays = result.meta.requestedHistoryDays
+                        attemptMillis = saveNow
                     )
                     evaluateAndNotifyAlertsSafely(
                         informalRates = enrichedInformal,
                         publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
-                        isStale = result.meta.stale || effectiveFreshness.isStale
+                        isStale = result.meta.stale || effectiveFreshness.isStale || wasFuture || informalOnlySnapshot.isInformalApproximate || enrichedInformal.any { it.isApproximateTimestamp }
                     )
                 } else {
                     preferencesStore.recordSyncAttempt(saveNow)
                 }
-                if (informalOutcome.changed || informalOutcome.metadataUpdated) {
-                    updateWidgetsSafely()
+                updateWidgetsSafely()
+
+                // Histórico independiente: nunca bloquea la primera persistencia ni invalida la tasa actual.
+                val historyDeferred = async {
+                    if (shouldFetchHistory && informalOutcome.acceptedInformal) {
+                        runSuspendCatching {
+                            // El mutex comparte coordinación con ampliaciones de rango de la pantalla Historial.
+                            syncHistoryForRange(TasasCupApiDataSource.DEFAULT_HISTORY_DAYS).getOrThrow()
+                        }
+                    }
+                    if (result.snapshot.historicalInformal.isNotEmpty()) {
+                        runSuspendCatching {
+                            saveInformalHistoryBackfill(result.snapshot.historicalInformal, sanitizedTs)
+                        }
+                    }
+                    Unit
                 }
 
                 // 2. Completar fuentes secundarias (formal API / BCC) de forma aislada sin bloquear lo informal
@@ -453,13 +466,34 @@ class RatesRepository(
                     false
                 }
 
+                historyDeferred.await()
+                if (informalOutcome.acceptedInformal && enrichedInformal.any { it.delta24h == null }) {
+                    runSuspendCatching {
+                        persistenceMutex.withLock {
+                            transactionRunner {
+                                val current = dao.getLatestInformalSnapshotOnce()
+                                if (current != null && current.snapshot.informalTimestampEpochMillis == sanitizedTs.toInstant().toEpochMilli()) {
+                                    val deltas = enrichMissingDeltasFromRoom(enrichedInformal, sanitizedTs)
+                                        .associateBy { AlertCurrencies.normalizeCode(it.code) }
+                                    current.informalRates.forEach { row ->
+                                        val delta = deltas[AlertCurrencies.normalizeCode(row.code)]?.delta24h
+                                        if (row.delta24h == null && delta != null && delta.isFinite()) {
+                                            dao.fillMissingDelta(row.id, delta)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        updateWidgetsSafely()
+                    }
+                }
                 val anyChanged = informalOutcome.changed || formalChanged
-                return@coroutineScope if (anyChanged) {
+                return@coroutineScope if (anyChanged && informalOutcome.acceptedInformal) {
                     SyncResult.Updated(
                         source = DataSourceType.API,
                         usedFallback = false,
                         apiStatus = result.meta.status,
-                        isStale = result.meta.stale
+                        isStale = result.meta.stale || effectiveFreshness.isStale || wasFuture
                     )
                 } else {
                     SyncResult.UpToDate
@@ -509,29 +543,29 @@ class RatesRepository(
                             apiReportedStale = false,
                             isApproximate = sanitizedSnapshot.isInformalApproximate
                         )
-                        preferencesStore.updateCubaDivisasCacheHeaders(
-                            etag = outcome.etag,
-                            lastModified = outcome.lastModified,
-                            attemptMillis = saveNow
-                        )
-                        preferencesStore.updateWorkerMetadata(
-                            status = ApiDataStatus.DEGRADED,
-                            stale = fallbackFreshness.isStale,
-                            lastError = "primary_unavailable",
-                            lastSuccessfulFetchMillis = null,
-                            refreshIntervalSeconds = null,
-                            attemptMillis = saveNow
-                        )
                         if (fallbackSave.acceptedInformal) {
+                            preferencesStore.updateCubaDivisasCacheHeaders(
+                                etag = outcome.etag,
+                                lastModified = outcome.lastModified,
+                                attemptMillis = saveNow
+                            )
+                            preferencesStore.updateWorkerMetadata(
+                                status = ApiDataStatus.DEGRADED,
+                                stale = fallbackFreshness.isStale || wasFuture,
+                                lastError = "primary_unavailable",
+                                lastSuccessfulFetchMillis = null,
+                                refreshIntervalSeconds = null,
+                                attemptMillis = saveNow
+                            )
                             evaluateAndNotifyAlertsSafely(
                                 informalRates = sanitizedEntries,
                                 publicationTimestampMillis = sanitizedTs.toInstant().toEpochMilli(),
-                                isStale = fallbackFreshness.isStale
+                                isStale = fallbackFreshness.isStale || wasFuture || sanitizedSnapshot.isInformalApproximate || sanitizedEntries.any { it.isApproximateTimestamp }
                             )
+                        } else {
+                            preferencesStore.recordSyncAttempt(saveNow)
                         }
-                        if (fallbackSave.changed || fallbackSave.metadataUpdated) {
-                            updateWidgetsSafely()
-                        }
+                        updateWidgetsSafely()
 
                         val workerFormal = formalDeferred.await()
                         val bccState = bccDeferred.await()
@@ -548,12 +582,12 @@ class RatesRepository(
                             }
                         }
 
-                        return@coroutineScope if (fallbackSave.changed) {
+                        return@coroutineScope if (fallbackSave.changed && fallbackSave.acceptedInformal) {
                             SyncResult.Updated(
                                 source = DataSourceType.CUBADIVISAS,
                                 usedFallback = true,
                                 apiStatus = ApiDataStatus.DEGRADED,
-                                isStale = fallbackFreshness.isStale
+                                isStale = fallbackFreshness.isStale || wasFuture
                             )
                         } else {
                             SyncResult.UpToDate
@@ -651,11 +685,15 @@ class RatesRepository(
             return@withLock Result.failure(saveResult.exceptionOrNull()!!)
         }
         preferencesStore.updateWorkerHistoryMetadata(
-            historySyncMillis = clockMillis(),
+            historySyncMillis = if (payload.entries.isNotEmpty()) clockMillis() else preferencesStore.getPreferencesOnce().workerLastHistorySyncMillis ?: 0L,
             requestedDays = payload.requestedDays,
             availableDays = payload.availableDays
         )
-        Result.success(Unit)
+        if (payload.entries.isEmpty()) {
+            Result.failure(IOException("Historial vacío"))
+        } else {
+            Result.success(Unit)
+        }
     }
 
     private suspend fun hasSufficientInformalHistory(nowMillis: Long): Boolean {
@@ -682,6 +720,8 @@ class RatesRepository(
                     entity.cup > 0.0 &&
                     HavanaTime.localDateFor(Instant.ofEpochMilli(entity.timestampEpochMillis)) == prevDay
             }
+            .sortedWith(compareByDescending<RateEntryEntity> { sourcePrecedence(it.source) }
+                .thenBy { it.timestampEpochMillis })
             .associateBy({ AlertCurrencies.normalizeCode(it.code) }, { it.cup })
 
         if (prevByCode.isEmpty()) return incoming
@@ -749,57 +789,34 @@ class RatesRepository(
     ): Boolean {
         val bccSnapshot = (bccState as? BccFetchState.Success)?.outcome?.snapshot
         val existingFormal = dao.getLatestFormalSnapshotOnce()?.formalRates.orEmpty()
-        val commercial = if (!workerFormal?.rates.isNullOrEmpty()) {
-            workerFormal.rates
-        } else {
-            existingFormal
-                .filterNot { it.entity.startsWith(BccRatesParser.BCC_ENTITY_PREFIX) }
-                .map { entity ->
-                    val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
-                    BankRate(
-                        entity = entity.entity,
-                        currency = entity.currency,
-                        buy = entity.buy,
-                        buyDelta = entity.buyDelta,
-                        sell = entity.sell,
-                        sellDelta = entity.sellDelta,
-                        timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
-                        isApproximateTimestamp = entity.isApproximateTimestamp
-                    )
-                }
-        }
-        val bccRates = when {
-            !includeBcc -> emptyList()
-            bccSnapshot != null -> bccSnapshot.formal
-            else -> existingFormal
-                .filter { it.entity.startsWith(BccRatesParser.BCC_ENTITY_PREFIX) }
-                .map { entity ->
-                    val instant = Instant.ofEpochMilli(entity.timestampEpochMillis)
-                    BankRate(
-                        entity = entity.entity,
-                        currency = entity.currency,
-                        buy = entity.buy,
-                        buyDelta = entity.buyDelta,
-                        sell = entity.sell,
-                        sellDelta = entity.sellDelta,
-                        timestamp = instant.atZone(HavanaTime.displayZoneFor(instant)),
-                        isApproximateTimestamp = entity.isApproximateTimestamp
-                    )
-                }
-        }
-        val combined = bccRates + commercial
-        if (combined.isEmpty()) return false
         val nowInstant = Instant.ofEpochMilli(clockMillis())
-        val formalTs = bccSnapshot?.formalTimestamp
-            ?: workerFormal?.timestamp
-            ?: nowInstant.atZone(HavanaTime.displayZoneFor(nowInstant))
+        val combined = linkedMapOf<Pair<String, String>, BankRate>()
+        fun accept(rate: BankRate) {
+            if (!rate.buy.isFinite() || rate.buy <= 0 || !rate.sell.isFinite() || rate.sell <= 0) return
+            if (RatesFreshnessPolicy.isFutureTimestamp(rate.timestamp.toInstant().toEpochMilli(), nowInstant.toEpochMilli())) return
+            val key = rate.entity.uppercase() to AlertCurrencies.normalizeCode(rate.currency)
+            val previous = combined[key]
+            if (previous == null || !rate.timestamp.toInstant().isBefore(previous.timestamp.toInstant())) {
+                combined[key] = rate.copy(currency = key.second)
+            }
+        }
+        existingFormal.forEach { row ->
+            val instant = Instant.ofEpochMilli(row.timestampEpochMillis)
+            accept(BankRate(row.entity, row.currency, row.buy, row.buyDelta, row.sell, row.sellDelta,
+                instant.atZone(HavanaTime.displayZoneFor(instant)), row.isApproximateTimestamp))
+        }
+        workerFormal?.rates.orEmpty().forEach(::accept)
+        if (includeBcc) bccSnapshot?.formal.orEmpty().forEach(::accept)
+        if (combined.isEmpty()) return false
+        val rates = combined.values.toList()
+        val formalTs = rates.maxByOrNull { it.timestamp.toInstant() }!!.timestamp
         val snapshotToSave = WebSnapshot(
             informal = emptyList(),
-            formal = combined,
+            formal = rates,
             source = if (bccSnapshot != null) DataSourceType.BCC else DataSourceType.API,
             informalTimestamp = formalTs,
             formalTimestamp = formalTs,
-            isFormalApproximate = bccSnapshot?.isFormalApproximate ?: (workerFormal?.isApproximate ?: true),
+            isFormalApproximate = rates.any { it.isApproximateTimestamp },
             fetchedAt = nowInstant.atZone(HavanaTime.displayZoneFor(nowInstant))
         )
         var changed = false
@@ -856,10 +873,9 @@ class RatesRepository(
         val currentMillis = currentInformalTimestamp.toInstant().toEpochMilli()
         val cutoffMillis = (currentMillis - INFORMAL_HISTORY_RETENTION_DAYS * MILLIS_PER_DAY).coerceAtLeast(0L)
         val existingEntries = dao.getRecentEntriesOnce(cutoffMillis)
-        val existingKeys = existingEntries.mapTo(mutableSetOf()) { entry ->
-            val date = HavanaTime.localDateFor(Instant.ofEpochMilli(entry.timestampEpochMillis))
-            AlertCurrencies.normalizeCode(entry.code) to date
-        }
+        val bestExistingSources = existingEntries.groupBy { entry ->
+            AlertCurrencies.normalizeCode(entry.code) to HavanaTime.localDateFor(Instant.ofEpochMilli(entry.timestampEpochMillis))
+        }.mapValues { (_, entries) -> entries.minOf { sourcePrecedence(it.source) } }
 
         val currentLocalDate = HavanaTime.localDateFor(currentInformalTimestamp.toInstant())
         val candidates = points
@@ -882,7 +898,9 @@ class RatesRepository(
             }
             .filter {
                 val key = AlertCurrencies.normalizeCode(it.code) to HavanaTime.localDateFor(it.timestamp.toInstant())
-                key !in existingKeys
+                // Keep old observations intact but allow corrected data from a better source.
+                val previousRank = bestExistingSources[key]
+                previousRank == null || sourcePrecedence(it.source) < previousRank
             }
 
         if (candidates.isEmpty()) return
@@ -927,10 +945,9 @@ class RatesRepository(
         val refMillis = referenceTime.toInstant().toEpochMilli()
         val cutoffMillis = (refMillis - HISTORICAL_RANGE_DAYS * MILLIS_PER_DAY).coerceAtLeast(0L)
         val existing = dao.getOfficialHistorySinceOnce(cutoffMillis)
-        val existingKeys = existing.mapTo(mutableSetOf()) { pt ->
-            val day = HavanaTime.localDateFor(Instant.ofEpochMilli(pt.timestampEpochMillis))
-            Triple(AlertCurrencies.normalizeCode(pt.currency), pt.segment, day)
-        }
+        val bestExisting = existing.groupBy { pt ->
+            Triple(AlertCurrencies.normalizeCode(pt.currency), pt.segment, HavanaTime.localDateFor(Instant.ofEpochMilli(pt.timestampEpochMillis)))
+        }.mapValues { (_, rows) -> rows.minByOrNull { sourcePrecedence(it.source) }!! }
 
         val toInsert = points
             .filter {
@@ -950,9 +967,10 @@ class RatesRepository(
                 val code = AlertCurrencies.normalizeCode(pt.currency)
                 val day = HavanaTime.localDateFor(Instant.ofEpochMilli(pt.timestampEpochMillis))
                 val key = Triple(code, pt.segment, day)
-                if (key in existingKeys) return@mapNotNull null
-                existingKeys.add(key)
+                val previous = bestExisting[key]
+                if (previous != null && sourcePrecedence(pt.source) >= sourcePrecedence(previous.source)) return@mapNotNull null
                 OfficialHistoryEntity(
+                    id = previous?.id ?: 0L,
                     currency = code,
                     segment = pt.segment,
                     cup = pt.cup,
@@ -1033,8 +1051,10 @@ class RatesRepository(
 
     private suspend fun saveSnapshotIfChangedInternal(snapshot: WebSnapshot): SaveOutcome {
         val validInformal = snapshot.informal.filter { it.cup.isFinite() && it.cup > 0.0 }
+            .distinctBy { AlertCurrencies.normalizeCode(it.code) }
         val validFormal = snapshot.formal.filter {
-            it.buy.isFinite() && it.buy > 0.0 && it.sell.isFinite() && it.sell > 0.0
+            it.buy.isFinite() && it.buy > 0.0 && it.sell.isFinite() && it.sell > 0.0 &&
+                !RatesFreshnessPolicy.isFutureTimestamp(it.timestamp.toInstant().toEpochMilli(), clockMillis())
         }
 
         val latestInformal = dao.getLatestInformalSnapshotOnce()
@@ -1048,6 +1068,7 @@ class RatesRepository(
         val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis
         val formalOlderThanStored = formalMillis != null &&
             latestFormalMillis != null &&
+            !RatesFreshnessPolicy.isFutureTimestamp(latestFormalMillis, clockMillis()) &&
             formalMillis < latestFormalMillis
 
         val informalChanged = validInformal.isNotEmpty() && !informalOlderThanStored && hasInformalChanged(
@@ -1068,7 +1089,8 @@ class RatesRepository(
             val sameTsSourceChanged = informalMillis == stored.informalTimestampEpochMillis &&
                 stored.source != snapshot.source.id
             val precisionImproved = stored.isInformalApproximate && !snapshot.isInformalApproximate
-            if (newerTimestamp || sameTsSourceChanged || precisionImproved) {
+            if (newerTimestamp || sameTsSourceChanged || precisionImproved ||
+                snapshot.fetchedAt.toInstant().toEpochMilli() > stored.fetchedAtEpochMillis) {
                 dao.updateInformalSnapshotMetadata(
                     snapshotId = stored.id,
                     source = snapshot.source.id,
@@ -1194,7 +1216,9 @@ class RatesRepository(
                 )
             }
 
-        return latestSig != incomingSig
+        return latestSig != incomingSig ||
+            latest.formalRates.associate { (it.entity to it.currency) to (it.timestampEpochMillis to it.isApproximateTimestamp) } !=
+            incoming.associate { (it.entity to it.currency) to (it.timestamp.toInstant().toEpochMilli() to it.isApproximateTimestamp) }
     }
 
     private fun norm(value: Double): Long = round(value * 10_000.0).toLong()

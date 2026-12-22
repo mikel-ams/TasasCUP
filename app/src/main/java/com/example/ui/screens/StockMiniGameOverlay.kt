@@ -148,12 +148,7 @@ import com.example.ui.screens.minigame.MAX_REASONABLE_CASH
 import com.example.ui.screens.minigame.computeBuyCost
 import com.example.ui.screens.minigame.computeSellExecution
 import com.example.ui.screens.minigame.maxAffordableShares
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -285,7 +280,15 @@ fun StockMiniGameOverlay(
         savedAtMillis = System.currentTimeMillis()
     )
 
-    val autosaveScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    val autosaveErrorText = resources.getString(R.string.game_saves_save_error)
+    val autosaveHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    fun enqueueAutosave(snapshot: GameSnapshot) {
+        BrokerSaveManager.enqueueAutosave(gamePrefs, snapshot) {
+            autosaveHandler.post {
+                android.widget.Toast.makeText(context.applicationContext, autosaveErrorText, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     var pendingAutosaveSeq by remember { mutableLongStateOf(0L) }
     var isLifecycleResumed by remember { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -300,10 +303,8 @@ fun StockMiniGameOverlay(
 
     fun persistAutosave(immediate: Boolean = false) {
         if (immediate) {
-            val snapshot = captureSnapshot()
-            autosaveScope.launch {
-                BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, snapshot)
-            }
+            pendingAutosaveSeq = 0L
+            enqueueAutosave(captureSnapshot())
         } else {
             pendingAutosaveSeq += 1L
         }
@@ -312,10 +313,7 @@ fun StockMiniGameOverlay(
     LaunchedEffect(pendingAutosaveSeq) {
         if (pendingAutosaveSeq == 0L) return@LaunchedEffect
         delay(350L)
-        val snapshot = captureSnapshot()
-        withContext(Dispatchers.IO) {
-            BrokerSaveManager.saveSnapshot(gamePrefs, SAVE_SLOT_AUTO, snapshot)
-        }
+        enqueueAutosave(captureSnapshot())
     }
 
     fun applySnapshot(snap: GameSnapshot) {
@@ -494,7 +492,7 @@ fun StockMiniGameOverlay(
         if (completedCount > 0) {
             missionRounds = newRounds
             missionStreak += completedCount
-            cash += bonusCash
+            cash = (cash + bonusCash).coerceAtMost(MAX_REASONABLE_CASH)
             celebrationSeq += 1L
             haptics.trigger(BrokerHapticEvent.MISSION_COMPLETE)
             val nextBase = progress.copy(completedMissions = progress.completedMissions + completedCount)
@@ -1360,6 +1358,8 @@ fun StockMiniGameOverlay(
                 haptics.trigger(if (ok) BrokerHapticEvent.SAVE_OK else BrokerHapticEvent.ERROR)
                 if (ok) {
                     emitFeedback(resources.getString(R.string.game_saves_saved_feedback, slotId), true)
+                } else {
+                    emitFeedback(autosaveErrorText, false)
                 }
             },
             onLoadSlot = { slotId ->
@@ -1381,6 +1381,7 @@ fun StockMiniGameOverlay(
                 }
             },
             onDeleteSlot = { slotId ->
+                if (slotId == SAVE_SLOT_AUTO) pendingAutosaveSeq = 0L
                 BrokerSaveManager.deleteSlot(gamePrefs, slotId)
                 saveSummaries = BrokerSaveManager.listAllSummaries(gamePrefs)
                 haptics.trigger(BrokerHapticEvent.TICK)

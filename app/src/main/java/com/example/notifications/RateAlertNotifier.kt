@@ -42,6 +42,7 @@ data class TriggeredRateAlert(
 }
 
 data class AlertDeliveryResult(
+    /** Tokens accepted for posting by the OS; not proof that the user viewed them. */
     val deliveredTokens: Set<String>,
     val failedTokens: Set<String> = emptySet(),
     val permissionDenied: Boolean = false,
@@ -307,7 +308,7 @@ class AndroidRateAlertNotifier @Inject constructor(
 
     private fun ensureChannelAndCheckBlocked(): Boolean {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            ?: return false
+            ?: return true
         val existing = manager.getNotificationChannel(CHANNEL_ID)
         val channel = if (existing == null) {
             NotificationChannel(
@@ -321,7 +322,10 @@ class AndroidRateAlertNotifier @Inject constructor(
         } else {
             existing
         }
-        return channel.importance == NotificationManager.IMPORTANCE_NONE
+        val actual = manager.getNotificationChannel(CHANNEL_ID) ?: return true
+        if (actual.importance == NotificationManager.IMPORTANCE_NONE) return true
+        return android.os.Build.VERSION.SDK_INT >= 28 &&
+            actual.group?.let { manager.getNotificationChannelGroup(it)?.isBlocked } == true
     }
 
     companion object {

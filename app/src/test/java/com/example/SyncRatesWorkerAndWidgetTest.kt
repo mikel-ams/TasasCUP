@@ -96,7 +96,7 @@ class SyncRatesWorkerAndWidgetTest {
             ratesRepository = repo,
             preferencesStore = harness.preferencesStore,
             widgetUpdater = updater,
-            forceRefresh = false,
+            forceRefresh = true,
             runAttemptCount = 0
         )
         assertEquals(ListenableWorker.Result.retry(), attempt0)
@@ -116,7 +116,7 @@ class SyncRatesWorkerAndWidgetTest {
             ratesRepository = repo,
             preferencesStore = harness.preferencesStore,
             widgetUpdater = updater,
-            forceRefresh = false,
+            forceRefresh = true,
             runAttemptCount = SyncRatesWorker.MAX_RETRY_ATTEMPTS
         )
         assertEquals(ListenableWorker.Result.failure(), attemptExhausted)

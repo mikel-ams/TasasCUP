@@ -607,7 +607,7 @@ internal fun BrokerGuidedTourOverlay(
                         }
 
                         // Botones de navegación
-                        val navMinHeight = if (isCompactHeight) 38.dp else 48.dp
+                        val navMinHeight = 48.dp
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

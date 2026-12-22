@@ -34,7 +34,7 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
 ## Requisitos y comandos
 
 - **JDK:** 17 (bytecode Java 11).
-- **Android SDK:** `compileSdk 37`, `targetSdk 37`, `minSdk 26`.
+- **Android SDK:** `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
 - **Stack:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.4.21`, KSP `2.3.14`, Compose BOM `2026.12.00`, Material 3 `1.5.0`.
 
 ```bash

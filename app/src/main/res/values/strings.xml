@@ -439,6 +439,7 @@
     <string name="game_saves_loaded_feedback">Partida cargada (Ranura %1$d)</string>
     <string name="game_saves_auto_loaded_feedback">Autoguardado restaurado</string>
     <string name="game_saves_deleted_feedback">Ranura %1$d borrada</string>
+    <string name="game_saves_save_error">No se pudo guardar la partida</string>
     <string name="game_saves_load_error">No se pudo cargar la partida</string>
 
     <!-- Widget Glance -->

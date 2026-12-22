@@ -105,6 +105,10 @@ class RatesRepositoryRegressionTest {
         assertEquals("Reordered identical rates must not duplicate history", 1, usdHistory.size)
         val eurHistory = repo.observeHistoryForCurrency("EUR").first()
         assertEquals(1, eurHistory.size)
+        val latest = repo.observeLatestRates().first()!!
+        assertEquals(latest.informalTimestamp!!.toInstant(), latest.informal.first { it.code == "USD" }.timestamp.toInstant())
+        assertEquals(DataSourceType.API.id, latest.informal.first { it.code == "USD" }.source)
+        assertEquals(ZonedDateTime.of(2026, 4, 10, 12, 1, 0, 0, HavanaTime.ZONE_ID).toInstant().toEpochMilli(), usdHistory.single().timestampEpochMillis)
     }
 
     @Test

@@ -38,7 +38,7 @@ internal data class SaveSlotSummary(
     val formattedTimestamp: String
         get() = if (savedAtMillis > 0L) {
             runCatching {
-                Instant.ofEpochMilli(savedAtMillis).atZone(HAVANA_ZONE).format(SAVE_TIME_FORMATTER)
+                Instant.ofEpochMilli(savedAtMillis).let { it.atZone(com.example.util.HavanaTime.displayZoneFor(it)) }.format(SAVE_TIME_FORMATTER)
             }.getOrDefault("--/-- --:--")
         } else {
             "--/-- --:--"
@@ -46,6 +46,22 @@ internal data class SaveSlotSummary(
 }
 
 internal object BrokerSaveManager {
+    private val saveLock = Any()
+    private val autoWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val autoGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    /** Queue captures in submission order; stale pending generations never overwrite newer state. */
+    fun enqueueAutosave(prefs: SharedPreferences, snapshot: GameSnapshot, onFailure: () -> Unit) {
+        val generation = autoGeneration.incrementAndGet()
+        autoWriter.execute {
+            val success = synchronized(saveLock) {
+                if (generation != autoGeneration.get()) true
+                else saveSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
+            }
+            if (!success) onFailure()
+        }
+    }
+
 
     private fun slotKey(slotId: Int): String = "$KEY_SAVE_PREFIX$slotId"
 
@@ -78,8 +94,8 @@ internal object BrokerSaveManager {
         prefs.edit().putInt(KEY_CANDLE_WINDOW, safe).apply()
     }
 
-    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean {
-        return runCatching {
+    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean = synchronized(saveLock) {
+        runCatching {
             val encoded = encodeSnapshot(snapshot)
             prefs.edit().putString(slotKey(slotId), encoded).commit()
         }.getOrDefault(false)
@@ -90,7 +106,8 @@ internal object BrokerSaveManager {
         return decodeSnapshot(raw)
     }
 
-    fun deleteSlot(prefs: SharedPreferences, slotId: Int) {
+    fun deleteSlot(prefs: SharedPreferences, slotId: Int) = synchronized(saveLock) {
+        if (slotId == SAVE_SLOT_AUTO) autoGeneration.incrementAndGet()
         prefs.edit().remove(slotKey(slotId)).apply()
     }
 
@@ -266,8 +283,8 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
                     }
                 }
             }
-            val prevShares = parsedPositions[ticker]?.first ?: 0
-            parsedPositions[ticker] = (prevShares + shares) to avgCost
+            if (ticker in parsedPositions) return@runCatching null
+            parsedPositions[ticker] = shares to avgCost
             if (validCandles.size >= 2) {
                 parsedCandles[ticker] = validCandles.takeLast(MAX_CANDLE_HISTORY)
             }

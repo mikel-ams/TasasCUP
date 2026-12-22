@@ -343,13 +343,15 @@ class HistoryViewModel @Inject constructor(
             viewModelScope.launch {
                 try {
                     val result = repository.syncHistoryForRange(days)
-                    if (result.isSuccess) {
+                    if (result.isSuccess && (preferencesStore.getPreferencesOnce().workerAvailableHistoryDays ?: 0) >= days) {
                         syncedRangeDays.add(days)
-                    } else {
-                        rangeErrorMessage.value = "No se pudo ampliar el historial para $days días"
+                    } else if (selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) {
+                        rangeErrorMessage.value = "Historial incompleto o no disponible para $days días. Intenta otra vez."
                     }
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (_: Exception) {
+                    if (selectedRange.value == range) rangeErrorMessage.value = "No se pudo ampliar el historial. Intenta otra vez."
                 } finally {
                     inFlightRangeDays.remove(days)
                     activeRangeSyncCount.update { (it - 1).coerceAtLeast(0) }

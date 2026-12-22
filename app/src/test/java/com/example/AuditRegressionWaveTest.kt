@@ -112,14 +112,12 @@ class AuditRegressionWaveTest {
                     ds.fetchLatestRelease(expectedChannel = UpdateChannel.STABLE)
                     fail("Expected fail-closed rejection for mode=$caseMode")
                 } catch (e: AppUpdateException) {
-                    assertTrue(
-                        "Unexpected kind ${e.kind} for $caseMode",
-                        e.kind in setOf(
-                            AppUpdateErrorKind.COMPATIBILITY,
-                            AppUpdateErrorKind.INTEGRITY,
-                            AppUpdateErrorKind.NETWORK
-                        )
-                    )
+                    val expected = when (caseMode) {
+                        "503" -> AppUpdateErrorKind.NETWORK
+                        "corrupt" -> AppUpdateErrorKind.INTEGRITY
+                        else -> AppUpdateErrorKind.COMPATIBILITY
+                    }
+                    assertEquals("Wrong error for $caseMode", expected, e.kind)
                 }
             }
         } finally {
