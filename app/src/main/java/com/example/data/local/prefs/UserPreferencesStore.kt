@@ -411,7 +411,7 @@ class UserPreferencesStore(
         }
     }
 
-    private companion object {
-        const val WIDGET_LOADING_TTL_MILLIS = 90_000L
+    companion object {
+        internal const val WIDGET_LOADING_TTL_MILLIS = 90_000L
     }
 }

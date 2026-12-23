@@ -141,7 +141,12 @@ fun SettingsScreen(
     onInstallUpdate: (File) -> Unit = {},
     onOpenInstallPermissionSettings: () -> Unit = {},
     onRefreshInstallPermission: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    updateChannel: com.example.domain.model.UpdateChannel = com.example.domain.model.UpdateChannel.STABLE,
+    automaticUpdates: Boolean = true,
+    lastUpdateCheck: Long = 0L,
+    onUpdateChannel: (com.example.domain.model.UpdateChannel) -> Unit = {},
+    onAutomaticUpdates: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1000,6 +1005,14 @@ fun SettingsScreen(
                 icon = Icons.Rounded.SystemUpdate,
                 title = stringResource(R.string.settings_section_updates)
             ) {
+                com.example.ui.components.UpdatePreferences(
+                    channel = updateChannel,
+                    automatic = automaticUpdates,
+                    lastCheck = lastUpdateCheck,
+                    busy = updateState is AppUpdateState.Checking || updateState is AppUpdateState.Downloading,
+                    onChannel = onUpdateChannel,
+                    onAutomatic = onAutomaticUpdates
+                )
                 AppUpdateContent(
                     updateState = updateState,
                     onCheckForUpdates = onCheckForUpdates,

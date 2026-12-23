@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.db.TasasDatabase
+import com.example.data.local.db.RateSnapshotEntity
+import com.example.data.local.db.RateEntryEntity
+import com.example.ui.viewmodel.coveredHistoryDays
 import com.example.data.remote.source.WorkerHistoryPayload
 import com.example.data.repository.RatesRepository
 import com.example.data.repository.WidgetUpdater
@@ -45,6 +48,44 @@ class RoomMigrationAndConcurrencyTest {
     @After
     fun teardown() {
         database.close()
+    }
+
+    @Test
+    fun `history projection ignores inferior source without deleting raw observations and counts per currency`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "history_projection")
+        val dao = database.tasasDao()
+        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, HavanaTime.ZONE_ID)
+        suspend fun insert(code: String, value: Double, date: ZonedDateTime, source: DataSourceType) {
+            val ms = date.toInstant().toEpochMilli()
+            dao.insertFullSnapshot(
+                RateSnapshotEntity(source = source.id, fetchedAtEpochMillis = ms,
+                    informalTimestampEpochMillis = ms, formalTimestampEpochMillis = null,
+                    isInformalApproximate = false, isFormalApproximate = false),
+                listOf(RateEntryEntity(snapshotId = 0, code = code, name = code, cup = value,
+                    delta24h = null, timestampEpochMillis = ms, source = source.id, isApproximateTimestamp = false)),
+                emptyList()
+            )
+        }
+        insert("USD", 999.0, now.minusDays(1), DataSourceType.CUBADIVISAS)
+        insert("USD", 370.0, now.minusDays(1), DataSourceType.API)
+        insert("USD", 371.0, now.minusDays(1).plusHours(1), DataSourceType.API)
+        insert("USD", 380.0, now, DataSourceType.API)
+        insert("EUR", 400.0, now, DataSourceType.API)
+        val repo = RatesRepository(
+            dao = dao, preferencesStore = harness.preferencesStore,
+            apiDataSource = FakeTasasCupApiDataSource(ratesHandler = { _, _, _ -> error("unused") }),
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
+            bccDataSource = null, widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
+            clockMillis = { now.toInstant().toEpochMilli() }
+        )
+        val usd = repo.observeHistoryForCurrency("USD").first()
+        assertEquals(listOf(370.0, 371.0, 380.0), usd.map { it.cup })
+        assertEquals(4, dao.observeHistoryForCurrency("USD").first().size)
+        val multi = repo.observeMultiCurrencyHistory(listOf("USD", "EUR")).first()
+        val start = now.minusDays(2).toInstant().toEpochMilli()
+        val end = now.toInstant().toEpochMilli()
+        assertEquals(2, coveredHistoryDays(multi.getValue("USD"), start, end))
+        assertEquals(1, coveredHistoryDays(multi.getValue("EUR"), start, end))
     }
 
     @Test

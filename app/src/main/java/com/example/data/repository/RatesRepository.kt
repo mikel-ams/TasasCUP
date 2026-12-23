@@ -140,7 +140,7 @@ class RatesRepository(
         ) { informalSnap, formalSnap, recentEntries, prefs ->
             if (informalSnap == null && formalSnap == null) return@combine null
 
-            val rangesByCode = recentEntries.groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
+            val rangesByCode = preferredHistoryRows(recentEntries).groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
                 if (list.size < 2) {
                     null
                 } else {
@@ -245,7 +245,7 @@ class RatesRepository(
 
     fun observeHistoryForCurrency(code: String): Flow<List<RateHistoryPoint>> =
         dao.observeHistoryForCurrency(AlertCurrencies.normalizeCode(code)).map { list ->
-            list.map { entity ->
+            preferredHistoryRows(list).map { entity ->
                 RateHistoryPoint(
                     code = AlertCurrencies.normalizeCode(entity.code),
                     cup = entity.cup,
@@ -260,7 +260,7 @@ class RatesRepository(
         if (codes.isEmpty()) return flowOf(emptyMap())
         val normalized = codes.map(AlertCurrencies::normalizeCode).distinct()
         return dao.observeHistoryForCurrencies(normalized).map { entries ->
-            val grouped = entries.groupBy { AlertCurrencies.normalizeCode(it.code) }
+            val grouped = preferredHistoryRows(entries).groupBy { AlertCurrencies.normalizeCode(it.code) }
             normalized.associateWith { code ->
                 grouped[code].orEmpty().map { entity ->
                     RateHistoryPoint(
@@ -331,7 +331,7 @@ class RatesRepository(
         if (!forceRefresh && hasCached) {
             val lastSuccess = prefs.lastSyncAttemptEpochMillis
             val refreshMs = prefs.workerRefreshIntervalSeconds.coerceAtLeast(60).toLong() * 1_000L
-            if (lastSuccess != null && now - lastSuccess in 0L until refreshMs && !prefs.workerStale) {
+            if (lastSuccess != null && now - lastSuccess in 0L until refreshMs && !prefs.workerStale && prefs.workerStatus == ApiDataStatus.OK) {
                 return@withLock SyncResult.UpToDate
             }
         }
@@ -339,7 +339,9 @@ class RatesRepository(
         // 1. Lanzar en paralelo principal informal y fuentes secundarias (formal API / BCC)
         val historyCooldownExpired = prefs.workerLastHistorySyncMillis == null ||
             (now - prefs.workerLastHistorySyncMillis) >= HISTORY_SYNC_COOLDOWN_MILLIS
-        val shouldFetchHistory = historyCooldownExpired || !hasSufficientInformalHistory(now)
+        val shouldFetchHistory = historyCooldownExpired ||
+            (prefs.workerLastHistorySyncMillis?.let { now - it >= HISTORY_PARTIAL_RETRY_MILLIS } == true &&
+                !hasSufficientInformalHistory(now))
 
         return@withLock coroutineScope {
             val formalDeferred = async {
@@ -563,7 +565,22 @@ class RatesRepository(
                                 isStale = fallbackFreshness.isStale || wasFuture || sanitizedSnapshot.isInformalApproximate || sanitizedEntries.any { it.isApproximateTimestamp }
                             )
                         } else {
-                            preferencesStore.recordSyncAttempt(saveNow)
+                            val cachedFreshness = RatesFreshnessPolicy.evaluate(
+                                source = latestInformalSnap?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.CACHE,
+                                publicationTimestampMillis = latestInformalSnap?.snapshot?.informalTimestampEpochMillis,
+                                nowMillis = saveNow,
+                                apiStatus = ApiDataStatus.DEGRADED,
+                                apiReportedStale = prefs.workerStale,
+                                isApproximate = latestInformalSnap?.snapshot?.isInformalApproximate ?: false
+                            )
+                            preferencesStore.updateWorkerMetadata(
+                                status = ApiDataStatus.DEGRADED,
+                                stale = cachedFreshness.isStale,
+                                lastError = "primary_unavailable_fallback_rejected",
+                                lastSuccessfulFetchMillis = null,
+                                refreshIntervalSeconds = null,
+                                attemptMillis = saveNow
+                            )
                         }
                         updateWidgetsSafely()
 
@@ -582,7 +599,13 @@ class RatesRepository(
                             }
                         }
 
-                        return@coroutineScope if (fallbackSave.changed && fallbackSave.acceptedInformal) {
+                        return@coroutineScope if (!fallbackSave.acceptedInformal) {
+                            SyncResult.Failure(
+                                if (hasCached) "No se pudo actualizar; se conservan las últimas tasas válidas"
+                                else "No se pudo obtener una tasa válida",
+                                hasCached
+                            )
+                        } else if (fallbackSave.changed) {
                             SyncResult.Updated(
                                 source = DataSourceType.CUBADIVISAS,
                                 usedFallback = true,
@@ -593,12 +616,7 @@ class RatesRepository(
                             SyncResult.UpToDate
                         }
                     }
-                    is FetchOutcome.NotModified -> {
-                        formalDeferred.cancel()
-                        bccDeferred.cancel()
-                        preferencesStore.recordSyncAttempt(clockMillis())
-                        return@coroutineScope SyncResult.UpToDate
-                    }
+                    is FetchOutcome.NotModified -> Unit // Primary failed; finish formal sources and report failure.
                 }
             }
 
@@ -698,11 +716,16 @@ class RatesRepository(
 
     private suspend fun hasSufficientInformalHistory(nowMillis: Long): Boolean {
         val cutoff = (nowMillis - 7L * MILLIS_PER_DAY).coerceAtLeast(0L)
-        val recent = dao.getRecentEntriesOnce(cutoff)
-        val distinctDays = recent.map {
-            HavanaTime.localDateFor(Instant.ofEpochMilli(it.timestampEpochMillis))
-        }.distinct().size
-        return distinctDays >= 2
+        val codes = dao.getLatestInformalSnapshotOnce()?.informalRates.orEmpty()
+            .map { AlertCurrencies.normalizeCode(it.code) }.toSet()
+        if (codes.isEmpty()) return false
+        val daysByCode = dao.getRecentEntriesOnce(cutoff)
+            .filter { it.timestampEpochMillis <= nowMillis }
+            .groupBy { AlertCurrencies.normalizeCode(it.code) }
+            .mapValues { (_, rows) ->
+                rows.map { HavanaTime.localDateFor(Instant.ofEpochMilli(it.timestampEpochMillis)) }.distinct().size
+            }
+        return codes.all { (daysByCode[it] ?: 0) >= 2 }
     }
 
     private suspend fun enrichMissingDeltasFromRoom(
@@ -1252,6 +1275,22 @@ class RatesRepository(
         return if (idx >= 0) idx else 100
     }
 
+    /** Retain all raw rows in Room; only the best source for each currency/day is projected.
+     * Intraday observations from the winning source remain available. */
+    private fun preferredHistoryRows(rows: List<RateEntryEntity>): List<RateEntryEntity> =
+        rows.groupBy { row ->
+            AlertCurrencies.normalizeCode(row.code) to
+                HavanaTime.localDateFor(Instant.ofEpochMilli(row.timestampEpochMillis))
+        }.values.flatMap { dayRows ->
+            val bestRank = dayRows.minOf { sourcePrecedence(it.source) }
+            dayRows.filter { sourcePrecedence(it.source) == bestRank }
+                .groupBy { it.timestampEpochMillis }
+                .values.map { sameInstant ->
+                    sameInstant.minWith(compareBy<RateEntryEntity> { it.isApproximateTimestamp }
+                        .thenByDescending { it.id })
+                }
+        }.sortedWith(compareBy<RateEntryEntity> { it.timestampEpochMillis }.thenBy { it.id })
+
     private fun sourcePrecedence(sourceId: String): Int = when (DataSourceType.fromId(sourceId)) {
         DataSourceType.API -> 0
         DataSourceType.BCC -> 1
@@ -1264,6 +1303,7 @@ class RatesRepository(
     companion object {
         const val HISTORICAL_RANGE_DAYS = 30
         const val INFORMAL_HISTORY_RETENTION_DAYS = 365L
+        private const val HISTORY_PARTIAL_RETRY_MILLIS = 30L * 60L * 1000L
         private const val HISTORY_SYNC_COOLDOWN_MILLIS = 6L * 60L * 60L * 1000L
         private const val FUTURE_SKEW_GUARD_MILLIS = 2L * 60L * 60L * 1000L
         private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L

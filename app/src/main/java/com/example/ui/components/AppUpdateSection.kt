@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -150,11 +151,6 @@ fun AppUpdateContent(
             style = MaterialTheme.typography.bodyMedium.merge(TabularNumericStyle),
             color = MaterialTheme.colorScheme.onSurface
         )
-        Text(
-            text = stringResource(R.string.updates_repo_caption, GitHubReleaseDataSource.REPO_SLUG),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
 
         when (updateState) {
             is AppUpdateState.Idle -> {
@@ -169,6 +165,7 @@ fun AppUpdateContent(
             is AppUpdateState.Checking -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     LinearWavyProgressIndicator(
+                        wavelength = WavyProgressIndicatorDefaults.LinearIndeterminateWavelength * 2f,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
@@ -269,12 +266,10 @@ fun AppUpdateContent(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            Text(
-                                text = release.body,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
-                                maxLines = 5,
-                                overflow = TextOverflow.Ellipsis
+                            MarkdownText(
+                                markdown = release.body,
+                                textColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                                baseStyle = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
@@ -306,8 +301,16 @@ fun AppUpdateContent(
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                            val dlLabel = if (updateState.partialBytes > 0L) {
+                                val partialText = remember(updateState.partialBytes, context) {
+                                    Formatter.formatShortFileSize(context, updateState.partialBytes)
+                                }
+                                stringResource(R.string.updates_resume_button, partialText)
+                            } else {
+                                stringResource(R.string.updates_download_button)
+                            }
                             Text(
-                                text = stringResource(R.string.updates_download_button),
+                                text = dlLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -328,6 +331,13 @@ fun AppUpdateContent(
                 val total = updateState.totalBytes
                 val downloaded = updateState.downloadedBytes
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (updateState.restartedFromZero) {
+                        UpdateNoticeBanner(
+                            text = stringResource(R.string.updates_restart_notice),
+                            isError = false,
+                            testTag = "updates_restart_notice_banner"
+                        )
+                    }
                     if (total != null && total > 0L) {
                         val progress = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                         val percent = (progress * 100f).toInt().coerceIn(0, 100)
@@ -546,7 +556,15 @@ fun AppUpdateContent(
                                 .height(48.dp)
                                 .testTag("updates_retry_download_button")
                         ) {
-                            Text(stringResource(R.string.updates_download_button), maxLines = 1)
+                            val retryLabel = if (updateState.partialBytes > 0L) {
+                                val partialText = remember(updateState.partialBytes, context) {
+                                    Formatter.formatShortFileSize(context, updateState.partialBytes)
+                                }
+                                stringResource(R.string.updates_resume_button, partialText)
+                            } else {
+                                stringResource(R.string.updates_download_button)
+                            }
+                            Text(retryLabel, maxLines = 1)
                         }
                     } else {
                         CheckUpdatesButton(

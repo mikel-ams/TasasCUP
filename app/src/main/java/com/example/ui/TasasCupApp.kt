@@ -44,6 +44,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -58,6 +62,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.example.domain.model.AppUpdateState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -181,6 +189,10 @@ fun TasasCupApp(
     widthSizeClass: WindowWidthSizeClass,
     initialTabExtra: String? = null,
     onConsumeTabExtra: () -> Unit = {},
+    showWhatsNewFromNotification: Boolean = false,
+    onConsumeWhatsNewNotification: () -> Unit = {},
+    showUpdateModalFromNotification: Boolean = false,
+    onConsumeUpdateModalNotification: () -> Unit = {},
     snowfallEnabled: Boolean = true,
     homeViewModel: HomeViewModel = hiltViewModel(),
     historyViewModel: HistoryViewModel = hiltViewModel(),
@@ -200,17 +212,46 @@ fun TasasCupApp(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val updateState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
+    val updateChannel by appUpdateViewModel.channel.collectAsStateWithLifecycle()
+    val automaticUpdates by appUpdateViewModel.automatic.collectAsStateWithLifecycle()
+    val lastUpdateCheck by appUpdateViewModel.lastCheck.collectAsStateWithLifecycle()
+    val dismissedReleaseKey by appUpdateViewModel.dismissedReleaseKey.collectAsStateWithLifecycle()
+
+    LaunchedEffect(automaticUpdates) {
+        if (automaticUpdates) appUpdateViewModel.checkOnOpen()
+    }
+    LaunchedEffect(showUpdateModalFromNotification) {
+        if (showUpdateModalFromNotification) {
+            appUpdateViewModel.clearSessionDismissal()
+            if (updateState is com.example.domain.model.AppUpdateState.Idle ||
+                updateState is com.example.domain.model.AppUpdateState.UpToDate
+            ) {
+                appUpdateViewModel.checkForUpdates()
+            }
+            onConsumeUpdateModalNotification()
+        }
+    }
+    com.example.ui.components.UpdateWhatsNew(
+        forceShowFromNotification = showWhatsNewFromNotification,
+        onConsumeNotificationFlag = onConsumeWhatsNewNotification
+    )
+
     val installLaunchErrorMsg = stringResource(R.string.updates_install_launch_error)
     val isOnHome = currentDestination?.hasRoute<HomeRoute>() == true
     var pendingPrimaryCurrency by rememberSaveable { mutableStateOf<String?>(null) }
     var showStockGameFromFab by rememberSaveable { mutableStateOf(false) }
     val detailCache = remember { DetailOverlayCache() }
 
+    val installScope = rememberCoroutineScope()
     fun launchApkInstaller(apkFile: File) {
-        try {
-            context.startActivity(appUpdateViewModel.buildInstallIntent(apkFile))
-        } catch (_: Exception) {
-            Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
+        installScope.launch {
+            try {
+                context.startActivity(appUpdateViewModel.buildInstallIntent(apkFile))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -220,6 +261,24 @@ fun TasasCupApp(
         } catch (_: Exception) {
             Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    val modalRelease = when (val st = updateState) {
+        is com.example.domain.model.AppUpdateState.UpdateAvailable -> st.release
+        is com.example.domain.model.AppUpdateState.Downloading -> st.release
+        is com.example.domain.model.AppUpdateState.ReadyToInstall -> st.release
+        is com.example.domain.model.AppUpdateState.Error -> if (st.isDownloadError) st.release else null
+        else -> null
+    }
+    if (modalRelease != null && appUpdateViewModel.releaseSessionKey(modalRelease) != dismissedReleaseKey) {
+        com.example.ui.components.UpdateAvailableModal(
+            updateState = updateState,
+            onDownloadUpdate = appUpdateViewModel::downloadUpdate,
+            onCancelDownload = appUpdateViewModel::cancelDownload,
+            onInstallApk = ::launchApkInstaller,
+            onOpenInstallPermissionSettings = ::openInstallPermissionSettings,
+            onDismissLater = { appUpdateViewModel.dismissUpdateModalForSession(modalRelease) }
+        )
     }
 
     LaunchedEffect(appUpdateViewModel, context) {
@@ -265,10 +324,36 @@ fun TasasCupApp(
         }
     }
 
+    val pendingRelease = when (val state = updateState) {
+        is AppUpdateState.UpdateAvailable -> state.release
+        is AppUpdateState.ReadyToInstall -> state.release
+        else -> null
+    }
+    val hasUpdate = pendingRelease != null
+    var dismissedBuild by rememberSaveable { mutableStateOf<Long?>(null) }
+    val candidateBuild = pendingRelease?.versionCode
+    if (automaticUpdates && candidateBuild != null && dismissedBuild != candidateBuild &&
+        currentDestination != null && currentDestination?.hasRoute<SettingsRoute>() != true &&
+        currentDestination?.hasRoute<AboutRoute>() != true) {
+        AlertDialog(
+            onDismissRequest = { dismissedBuild = candidateBuild },
+            title = { Text(stringResource(R.string.updates_available_title, pendingRelease!!.tagName)) },
+            text = { Text(pendingRelease!!.body.take(800), maxLines = 9, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+            confirmButton = { TextButton(onClick = { dismissedBuild = candidateBuild; navigateTo(SettingsRoute) }) {
+                Text(stringResource(R.string.updates_view_details))
+            } },
+            dismissButton = { TextButton(onClick = { dismissedBuild = candidateBuild }) { Text(stringResource(android.R.string.cancel)) } }
+        )
+    }
+
     LaunchedEffect(initialTabExtra) {
         when (initialTabExtra) {
             com.example.MainActivity.TAB_CONVERTER -> {
                 navigateTo(ConverterRoute)
+                onConsumeTabExtra()
+            }
+            com.example.MainActivity.TAB_SETTINGS -> {
+                navigateTo(SettingsRoute)
                 onConsumeTabExtra()
             }
             com.example.MainActivity.TAB_HISTORY -> {
@@ -319,6 +404,7 @@ fun TasasCupApp(
                                     indicatorColor = MaterialTheme.colorScheme.primary
                                 ),
                                 icon = {
+                                    BadgedBox(badge = { if (hasUpdate && dest.route == SettingsRoute) Badge() }) {
                                     AnimatedNavIcon(
                                         destination = dest,
                                         selected = selected,
@@ -330,6 +416,7 @@ fun TasasCupApp(
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         }
                                     )
+                                    }
                                 },
                                 label = { Text(stringResource(dest.labelRes), maxLines = 1) },
                                 alwaysShowLabel = false,
@@ -477,6 +564,11 @@ fun TasasCupApp(
                                 onSetRateAlertsEnabled = settingsViewModel::setRateAlertsEnabled,
                                 onUpdateRateAlertConfig = settingsViewModel::updateRateAlertConfig,
                                 onSetIncludeBccOfficial = settingsViewModel::setIncludeBccOfficial,
+                                updateChannel = updateChannel,
+                                automaticUpdates = automaticUpdates,
+                                lastUpdateCheck = lastUpdateCheck,
+                                onUpdateChannel = appUpdateViewModel::changeChannel,
+                                onAutomaticUpdates = appUpdateViewModel::setAutomatic,
                                 updateState = updateState,
                                 onCheckForUpdates = appUpdateViewModel::checkForUpdates,
                                 onDownloadUpdate = appUpdateViewModel::downloadUpdate,
@@ -522,6 +614,7 @@ fun TasasCupApp(
                         FloatingBottomNavBar(
                             currentDestination = currentDestination,
                             hazeState = hazeState,
+                            hasUpdate = hasUpdate,
                             onSelectDestination = { dest ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 navigateTo(dest.route)
@@ -600,7 +693,8 @@ private fun FloatingBottomNavBar(
     currentDestination: NavDestination?,
     hazeState: HazeState,
     onSelectDestination: (TopDestination) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hasUpdate: Boolean = false
 ) {
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
@@ -852,6 +946,7 @@ private fun FloatingBottomNavBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
+                            BadgedBox(badge = { if (hasUpdate && dest.route == SettingsRoute) Badge() }) {
                             AnimatedNavIcon(
                                 destination = dest,
                                 selected = isSelected,
@@ -859,6 +954,7 @@ private fun FloatingBottomNavBar(
                                 tapTrigger = tapTrigger,
                                 tint = contentColor
                             )
+                            }
                             AnimatedVisibility(
                                 visible = isSelected,
                                 enter = if (reduceMotion) fadeIn(snap()) else {

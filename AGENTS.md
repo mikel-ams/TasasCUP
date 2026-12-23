@@ -25,7 +25,7 @@ app/src/main/java/com/example/
 │   └── repository/
 │       ├── RatesRepository.kt      # Orquestación, fallback, frescura, deduplicación, histórico, concurrencia
 │       ├── RatesFreshnessPolicy.kt # Cálculo centralizado de vigencia real por fuente y edad
-│       └── AppUpdateManager.kt     # Verificación SHA-256, APK, packageId, versionCode, firma, canal estable
+│       └── AppUpdateManager.kt     # Verificación SHA-256, APK, packageId, versionCode, firma, canales estable y beta
 ├── notifications/
 │   └── RateAlertNotifier.kt        # Evaluación de umbrales y entrega con confirmación real del sistema
 ├── worker/
@@ -77,7 +77,7 @@ app/src/main/java/com/example/
 
 - Repositorio oficial actual: `mikel-ams/TasasCUP` (`GitHubReleaseDataSource.REPO_SLUG`).
 - Solo HTTPS hacia dominios permitidos (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación de redirecciones y límite de descarga (`100 MB`).
-- Soporta `update-manifest.json` (`schemaVersion = 1`) con `versionCode` como criterio principal y canal `stable` separado de `prerelease`/`draft`.
+- Utiliza un único APK canónico, tag SemVer y título con Build; Estable excluye preliminares, Beta admite beta/RC y estables. Si existe un manifiesto histórico se valida estrictamente, pero no se exige ni se publica.
 - Antes de instalar, `ApkVerifier` valida existencia, tamaño exacto, SHA-256 (cuando existe), integridad APK, `applicationId`, `versionCode` (sin downgrade) y compatibilidad de firma con la app instalada.
 - Descargas en archivos `.part` con comprobación de espacio libre y limpieza de archivos obsoletos.
 
@@ -99,9 +99,16 @@ app/src/main/java/com/example/
 
 > CI y Robolectric usan API 36. Verificar compatibilidad real de dependencias antes de volver a subir compileSdk/targetSdk; no ocultar errores del SDK. El secreto DEBUG_KEYSTORE_BASE64 debe contener la clave Debug aprobada ya existente, sin regenerarla.
 
-## 7. Procedimiento de release
+## 7. Procedimiento de release y política SemVer
 
-1. Confirmar `applicationId = "com.ams.elcambio"`, `versionCode` estrictamente creciente y `versionName = "X.Y.Z"`.
-2. Ejecutar localmente `lintDebug`, `testDebugUnitTest` y `assembleDebug`.
-3. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_EXPECTED_CERT_SHA256`).
-4. Crear y empujar tag `vX.Y.Z`. `.github/workflows/android.yml` compila, verifica firma, genera `SHA256SUMS.txt` y `update-manifest.json`, y publica `elCAMBIO-vX.Y.Z-release.apk`.
+1. Confirmar `applicationId = "com.ams.elcambio"`, `versionCode` estrictamente creciente (`+1` en cada release/tag publicado) y `versionName = "X.Y.Z"`.
+2. **Evaluación obligatoria de versión SemVer tras la primera release pública (para futuras entregas e IAs):**
+   - Antes de preparar cada nueva publicación, revisar **todos** los cambios realizados desde el último tag publicado (`git diff`/historial) y decidir la versión SemVer correspondiente:
+     - **MAJOR (`X.0.0`):** cambios incompatibles, rediseños estructurales profundos o migraciones que alteren el contrato para los usuarios.
+     - **MINOR (`x.Y.0`):** nuevas funcionalidades compatibles (nuevas pantallas, controles, modos o capacidades visibles).
+     - **PATCH (`x.y.Z`):** correcciones de errores, ajustes visuales, optimizaciones de rendimiento o mejoras menores sin nuevas funciones mayores.
+   - Redactar y actualizar la nueva sección `## [X.Y.Z] — Build N` en `CHANGELOG.md` (con subsecciones `### Añadido`, `### Cambiado`, `### Corregido` en español claro y en Markdown compatible con los modales de alerta y novedades de la app).
+   - Mantener `CHANGELOG.md` (raíz) y `app/src/main/assets/CHANGELOG.md` **idénticos** (el workflow CI lo valida con `cmp`).
+3. Ejecutar localmente `lintDebug`, `testDebugUnitTest` y `assembleDebug`.
+4. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_KEY_ALIAS` si el alias original no es `upload`, y `ANDROID_EXPECTED_CERT_SHA256`).
+5. De cara al usuario solo se distribuyen versiones **Estables**; únicamente con autorización explícita crear y empujar el tag SemVer (`vX.Y.Z`). El workflow verifica firma, calcula SHA-256 y prepara un borrador cuyo único asset es el APK canónico; publicación manual tras pruebas.

@@ -48,7 +48,7 @@ class AuditRegressionWaveTest {
         .build()
 
     @Test
-    fun `manifest v1 strict policy fails closed on missing corrupt 503 and wrong channel`() = runTest {
+    fun `legacy manifest policy fails closed on noncanonical missing corrupt 503 and wrong channel`() = runTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         try {
             val port = server.address.port

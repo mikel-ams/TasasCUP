@@ -118,11 +118,15 @@ sealed interface AppUpdateState {
     data object Idle : AppUpdateState
     data object Checking : AppUpdateState
     data class UpToDate(val currentVersion: String) : AppUpdateState
-    data class UpdateAvailable(val release: GitHubReleaseInfo) : AppUpdateState
+    data class UpdateAvailable(
+        val release: GitHubReleaseInfo,
+        val partialBytes: Long = 0L
+    ) : AppUpdateState
     data class Downloading(
         val release: GitHubReleaseInfo,
         val downloadedBytes: Long,
-        val totalBytes: Long?
+        val totalBytes: Long?,
+        val restartedFromZero: Boolean = false
     ) : AppUpdateState
 
     data class ReadyToInstall(
@@ -135,6 +139,7 @@ sealed interface AppUpdateState {
         val message: String,
         val release: GitHubReleaseInfo? = null,
         val isDownloadError: Boolean = false,
-        val errorKind: AppUpdateErrorKind = AppUpdateErrorKind.NETWORK
+        val errorKind: AppUpdateErrorKind = AppUpdateErrorKind.NETWORK,
+        val partialBytes: Long = 0L
     ) : AppUpdateState
 }

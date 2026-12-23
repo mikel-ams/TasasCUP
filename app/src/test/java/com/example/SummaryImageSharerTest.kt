@@ -73,5 +73,13 @@ class SummaryImageSharerTest {
         val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         assertNotNull(uri)
         assertTrue(uri.toString().contains(".fileprovider/shared_summary/"))
+        assertEquals(
+            "USD · ${context.getString(R.string.home_hero_currency_label)}",
+            SummaryImageSharer.formatPrimaryPillLabel("USD", context.getString(R.string.home_hero_currency_label))
+        )
+        assertEquals(
+            "Fuente: elTOQUE",
+            context.getString(R.string.share_summary_source_footer, "elTOQUE")
+        )
     }
 }

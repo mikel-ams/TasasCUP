@@ -108,6 +108,14 @@
                 android:resource="@xml/tasas_widget_2x4_info" />
         </receiver>
 
+        <receiver
+            android:name=".worker.AppUpdatedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

@@ -139,7 +139,7 @@ object SummaryImageSharer {
         val rowGap = 20f
         val gridRows = if (secondary.isEmpty()) 0 else ceil(secondary.size / 2.0).toInt()
         val gridHeight = if (gridRows == 0) 0f else (gridRows * rowHeight + (gridRows - 1) * rowGap + 48f)
-        val cardHeight = 468f + gridHeight + 92f
+        val cardHeight = 468f + gridHeight + 128f
         val totalHeight = (cardHeight + outerPad * 2f).toInt()
 
         val bitmap = Bitmap.createBitmap(IMAGE_WIDTH_PX, totalHeight, Bitmap.Config.ARGB_8888)
@@ -226,10 +226,13 @@ object SummaryImageSharer {
         val sourceStr = Formatters.sourceLabel(context, bundle.informalSource)
         val tsStr = bundle.informalTimestamp?.let { Formatters.formatDateTime(it) } ?: "--"
         canvas.drawText(appName, badgeRect.right + 24f, topY + 38f, titlePaint)
-        canvas.drawText("$sourceStr · $tsStr", badgeRect.right + 24f, topY + 74f, subtitlePaint)
+        canvas.drawText(tsStr, badgeRect.right + 24f, topY + 74f, subtitlePaint)
 
-        // Etiqueta "Moneda principal"
-        val primaryPillLabel = context.getString(R.string.home_hero_currency_label)
+        // Etiqueta "<DIVISA> · Moneda principal"
+        val primaryPillLabel = formatPrimaryPillLabel(
+            primaryCode = primary.code,
+            baseLabel = context.getString(R.string.home_hero_currency_label)
+        )
         val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.onAccent
             textSize = 22f
@@ -336,11 +339,22 @@ object SummaryImageSharer {
             typeface = baseTypeface
             textAlign = Paint.Align.CENTER
         }
+        val footerSourcePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.onCardMuted
+            textSize = 22f
+            typeface = baseTypeface
+            textAlign = Paint.Align.CENTER
+        }
         val footerText = "$appName · ${context.getString(R.string.home_subtitle)}"
-        canvas.drawText(footerText, cardRect.centerX(), cardRect.bottom - 38f, footerPaint)
+        val footerSourceText = context.getString(R.string.share_summary_source_footer, sourceStr)
+        canvas.drawText(footerText, cardRect.centerX(), cardRect.bottom - 68f, footerPaint)
+        canvas.drawText(footerSourceText, cardRect.centerX(), cardRect.bottom - 34f, footerSourcePaint)
 
         return bitmap
     }
+
+    internal fun formatPrimaryPillLabel(primaryCode: String, baseLabel: String): String =
+        "${Formatters.currencyShortCode(primaryCode)} · $baseLabel"
 
     private fun drawDeltaPill(
         canvas: Canvas,

@@ -11,7 +11,7 @@
 - **Credenciales opcionales cifradas:** si alguna integración futura o heredada almacena tokens, se cifran con **Android Keystore (`AES/GCM/NoPadding`)** en `tasascup_secure_credentials.xml`, excluidas de copias de seguridad y transferencias entre dispositivos (`backup_rules.xml` y `data_extraction_rules.xml`).
 - **Actualizador interno endurecido:**
   - Solo conexiones **HTTPS** hacia dominios permitidos de GitHub (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación explícita de redirecciones.
-  - Verificación obligatoria de tamaño, **SHA-256** (cuando el manifiesto `update-manifest.json` está presente), validez de archivo APK, `applicationId` (`com.ams.elcambio`), `versionCode` sin downgrades y compatibilidad del **certificado de firma** contra la aplicación instalada antes de abrir el instalador del sistema.
+  - Verificación obligatoria de tamaño, **SHA-256** (cuando GitHub proporciona el digest o existe un manifiesto histórico válido), validez de archivo APK, `applicationId` (`com.ams.elcambio`), `versionCode` sin downgrades y compatibilidad del **certificado de firma** contra la aplicación instalada antes de abrir el instalador del sistema.
 - **Almacenamiento y componentes Android:**
   - `FileProvider` no exportado (`android:exported="false"`) con rutas limitadas a `shared_apk/`, `apk_updates/` y `shared_summary/` en caché interna.
   - Validación de extras de intents externos en `MainActivity`.

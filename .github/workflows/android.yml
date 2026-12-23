@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v*'
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ concurrency:
 
 env:
   JAVA_VERSION: '17'
-  COMPILE_SDK_API: '36'
+  COMPILE_SDK_API: '37'
   BUILD_TOOLS_VERSION: '36.0.0'
   APP_ID: 'com.ams.elcambio'
   APP_NAME_PREFIX: 'elCAMBIO'
@@ -149,8 +149,11 @@ jobs:
           retention-days: 14
 
   release:
-    name: Compilar, Verificar y Publicar Release Firmado
+    name: Compilar, Verificar y Preparar Borrador Firmado
     needs: verify
+    concurrency:
+      group: elcambio-release-build
+      cancel-in-progress: false
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -166,10 +169,12 @@ jobs:
 
       - name: Validar versión SemVer, applicationId, versionName y versionCode
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+          if [[ ! "$TAG" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(beta|rc)\.(0|[1-9][0-9]*))?)$ ]]; then
             echo "::error::El tag '$TAG' no cumple el formato SemVer vX.Y.Z"
             exit 1
           fi
@@ -192,24 +197,34 @@ jobs:
             exit 1
           fi
 
-          # Solo un 404 confirmado permite una primera publicación.
-          PREV_RELEASE_JSON="$(mktemp)"
-          trap 'rm -f "$PREV_RELEASE_JSON"' EXIT
-          HTTP_STATUS="$(curl -sSL --retry 2 --max-time 30 -o "$PREV_RELEASE_JSON" -w '%{http_code}' \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest")"
-          case "$HTTP_STATUS" in
-            404) echo "::notice::No existe release estable previo." ;;
-            200)
-              PREV_MANIFEST_URL="$(jq -er '[.assets[] | select(.name == "update-manifest.json")] | if length == 1 then .[0].browser_download_url else error("manifest ausente o ambiguo") end' "$PREV_RELEASE_JSON")"
-              PREV_VERSION_CODE="$(curl -fsSL --retry 2 --max-time 30 "$PREV_MANIFEST_URL" | jq -er '.versionCode | select(type == "number" and . > 0 and . == floor)')"
-              if [[ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]]; then
-                echo "::error::versionCode debe superar al último release estable."
-                exit 1
-              fi
-              ;;
-            *) echo "::error::No se pudo comprobar el release previo (HTTP $HTTP_STATUS)."; exit 1 ;;
-          esac
+          # Inventario completo, también de betas y borradores. No reutilizar builds.
+          RELEASES_JSON="$(mktemp)"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RELEASES_JSON"
+          jq -e 'type == "array" and all(.[]; type == "array")' "$RELEASES_JSON" >/dev/null
+          if jq -e --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | length > 0' "$RELEASES_JSON" >/dev/null; then
+            echo "::error::Ya existe una release o borrador para $TAG; no se reemplazan assets."
+            exit 1
+          fi
+          PREV_VERSION_CODE="$(jq -er '[.[][] | .name | capture(" — Build (?<code>[1-9][0-9]*)$").code | tonumber] | max // 0' "$RELEASES_JSON")"
+          if [[ "$(jq '[.[][]] | length' "$RELEASES_JSON")" != "$(jq '[.[][] | .name | select(test(" — Build [1-9][0-9]*$"))] | length' "$RELEASES_JSON")" ]]; then
+            echo "::error::Hay releases sin build canónico; auditar manualmente antes de continuar."
+            exit 1
+          fi
+          PREVIOUS_TAG="$(jq -r '[.[][] | select(.draft == false)] | sort_by(.name | capture(" — Build (?<code>[1-9][0-9]*)$").code | tonumber) | last | .tag_name // empty' "$RELEASES_JSON")"
+          echo "PREVIOUS_TAG=$PREVIOUS_TAG" >> "$GITHUB_ENV"
+          rm -f "$RELEASES_JSON"
+          if [[ "$VERSION_CODE" -le "$PREV_VERSION_CODE" || "$VERSION_CODE" -gt 2100000000 ]]; then
+            echo "::error::versionCode debe ser superior a todos los publicados y reservados."
+            exit 1
+          fi
+          cmp CHANGELOG.md app/src/main/assets/CHANGELOG.md
+          RELEASE_NOTES="$RUNNER_TEMP/elcambio-notes.md"
+          awk -v version="$VERSION_NAME" '
+            /^## / { if (found) exit; if (index($0, "## [" version "]") == 1) found=1; next }
+            found { print }
+          ' CHANGELOG.md > "$RELEASE_NOTES"
+          grep -qE '^[-*] ' "$RELEASE_NOTES" || { echo "::error::Faltan notas de cambios para $VERSION_NAME"; exit 1; }
+          echo "RELEASE_NOTES=$RELEASE_NOTES" >> "$GITHUB_ENV"
 
           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
@@ -276,11 +291,24 @@ jobs:
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           KEYSTORE_FILE="${RUNNER_TEMP}/upload-keystore.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$KEYSTORE_FILE"
           chmod 600 "$KEYSTORE_FILE"
+          SRC_ALIAS="$(printf '%s' "${ANDROID_KEY_ALIAS:-}" | tr -d '\r\n')"
+          if [[ -n "$SRC_ALIAS" && "${SRC_ALIAS,,}" != "upload" ]]; then
+            echo "Adaptando alias en la copia temporal del keystore a 'upload' (el keystore original no se modifica)."
+            keytool -changealias \
+              -keystore "$KEYSTORE_FILE" \
+              -alias "$SRC_ALIAS" \
+              -destalias "upload" \
+              -storepass:env STORE_PASSWORD \
+              -keypass:env KEY_PASSWORD
+          fi
           echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
       - name: Compilar APK Release firmado
@@ -289,13 +317,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
 
-      - name: Verificar firma, certificado, generar SHA256SUMS.txt y update-manifest.json
+      - name: Verificar identidad, firma y SHA-256 del APK
         shell: bash
         env:
           EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APK_SOURCE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n1)"
+          mapfile -t APK_CANDIDATES < <(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk')
+          [[ "${#APK_CANDIDATES[@]}" == 1 ]] || { echo "::error::APK ambiguo o ausente"; exit 1; }
+          APK_SOURCE="${APK_CANDIDATES[0]}"
           if [[ -z "$APK_SOURCE" || ! -f "$APK_SOURCE" ]]; then
             echo "::error::No se encontró el APK release firmado."
             exit 1
@@ -341,53 +372,35 @@ jobs:
             fi
           fi
 
+          # Compare against the last public signed APK, even if no expected certificate secret is configured.
+          if [[ -n "${PREVIOUS_TAG:-}" ]]; then
+            PREV_DIR="$(mktemp -d)"
+            gh release download "$PREVIOUS_TAG" --pattern 'elCAMBIO_*.apk' --dir "$PREV_DIR"
+            mapfile -t PREVIOUS_APKS < <(find "$PREV_DIR" -maxdepth 1 -name '*.apk')
+            [[ "${#PREVIOUS_APKS[@]}" == 1 ]] || { echo "::error::APK anterior ambiguo"; exit 1; }
+            PREVIOUS_CERT="$("$APKSIGNER" verify --print-certs "${PREVIOUS_APKS[0]}" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -n1 | tr -d ':' | tr 'A-F' 'a-f')"
+            [[ -n "$PREVIOUS_CERT" && "$PREVIOUS_CERT" == "$CERT_SHA256" ]] || { echo "::error::Firma distinta a la última release pública"; exit 1; }
+            rm -rf "$PREV_DIR"
+          fi
+
           OUT_DIR="${RUNNER_TEMP}/release-artifacts"
           mkdir -p "$OUT_DIR"
-          APK_NAME="${APP_NAME_PREFIX}-${GITHUB_REF_NAME}-release.apk"
+          APK_NAME="${APP_NAME_PREFIX}_${VERSION_NAME}_${VERSION_CODE}.apk"
           cp "$APK_SOURCE" "${OUT_DIR}/${APK_NAME}"
-
-          APK_SIZE="$(stat -c%s "${OUT_DIR}/${APK_NAME}")"
-          APK_SHA256="$(sha256sum "${OUT_DIR}/${APK_NAME}" | awk '{print $1}')"
-          PUBLISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${APK_NAME}"
-
-          (
-            cd "$OUT_DIR"
-            sha256sum "$APK_NAME" > SHA256SUMS.txt
-          )
-
-          cat > "${OUT_DIR}/update-manifest.json" <<EOF
-          {
-            "schemaVersion": 1,
-            "applicationId": "${APP_ID}",
-            "versionName": "${VERSION_NAME}",
-            "versionCode": ${VERSION_CODE},
-            "channel": "stable",
-            "publishedAt": "${PUBLISHED_AT}",
-            "apk": {
-              "name": "${APK_NAME}",
-              "url": "${DOWNLOAD_URL}",
-              "sizeBytes": ${APK_SIZE},
-              "sha256": "${APK_SHA256}"
-            },
-            "signingCertificateSha256": "${CERT_SHA256}"
-          }
-          EOF
-
-          cat "${OUT_DIR}/SHA256SUMS.txt"
-          cat "${OUT_DIR}/update-manifest.json"
+          sha256sum "${OUT_DIR}/${APK_NAME}"
+          echo "APK_PATH=${OUT_DIR}/${APK_NAME}" >> "$GITHUB_ENV"
 
       - name: Eliminar keystore temporal
         if: always()
         shell: bash
         run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
 
-      - name: Publicar en GitHub Releases
+      - name: Preparar borrador con único APK
         uses: softprops/action-gh-release@v2
         with:
-          name: "${{ env.APP_NAME_PREFIX }} ${{ github.ref_name }}"
-          generate_release_notes: true
-          files: |
-            ${{ runner.temp }}/release-artifacts/${{ env.APP_NAME_PREFIX }}-${{ github.ref_name }}-release.apk
-            ${{ runner.temp }}/release-artifacts/SHA256SUMS.txt
-            ${{ runner.temp }}/release-artifacts/update-manifest.json
+          name: "${{ env.APP_NAME_PREFIX }} ${{ env.VERSION_NAME }} — Build ${{ env.VERSION_CODE }}"
+          body_path: ${{ env.RELEASE_NOTES }}
+          draft: true
+          prerelease: ${{ contains(env.VERSION_NAME, '-beta.') || contains(env.VERSION_NAME, '-rc.') }}
+          fail_on_unmatched_files: true
+          files: ${{ env.APK_PATH }}

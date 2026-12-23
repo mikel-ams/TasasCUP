@@ -53,6 +53,40 @@ class RatesFreshnessAndProvenanceTest {
     }
 
     @Test
+    fun `rejected fallback reports failure with fresh cached rates and keeps its last success`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "rejected_fallback")
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, HavanaTime.ZONE_ID)
+        var fail = false
+        val api = FakeTasasCupApiDataSource(ratesHandler = { _, _, _ ->
+            if (fail) throw IOException("API down")
+            sampleWorkerResult(snapshot = sampleSnapshot(timestamp = now, usdCup = 380.0, formalRates = emptyList()))
+        })
+        val repo = RatesRepository(
+            dao = database.tasasDao(),
+            preferencesStore = harness.preferencesStore,
+            apiDataSource = api,
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
+                FetchOutcome.Success(snapshot = sampleSnapshot(DataSourceType.CUBADIVISAS,
+                    now.minusHours(1), usdCup = 365.0, formalRates = emptyList()))
+            },
+            bccDataSource = null,
+            widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
+            clockMillis = { now.toInstant().toEpochMilli() }
+        )
+        assertTrue(repo.syncRates(true) is SyncResult.Updated)
+        val success = harness.preferencesStore.getPreferencesOnce().workerLastSuccessfulFetchMillis
+        fail = true
+        val result = repo.syncRates(true) as SyncResult.Failure
+        assertTrue(result.hasCachedData)
+        val bundle = repo.observeLatestRates().first()!!
+        assertEquals(380.0, bundle.informal.first { it.code == "USD" }.cup, 0.001)
+        assertEquals(ApiDataStatus.DEGRADED, bundle.apiStatus)
+        assertFalse(bundle.isStale)
+        assertEquals(success, harness.preferencesStore.getPreferencesOnce().workerLastSuccessfulFetchMillis)
+    }
+
+    @Test
     fun `cubadivisas fallback computes real stale flag from publication age instead of hardcoding false`() = runTest {
         val harness = createTestPrefsHarness(context, backgroundScope, "cd_stale_age")
         harness.preferencesStore.setIncludeBccOfficial(false)

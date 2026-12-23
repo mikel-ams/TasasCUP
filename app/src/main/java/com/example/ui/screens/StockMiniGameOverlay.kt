@@ -1366,7 +1366,7 @@ fun StockMiniGameOverlay(
                 val loaded = BrokerSaveManager.loadSnapshot(gamePrefs, slotId)
                 if (loaded != null) {
                     applySnapshot(loaded)
-                    persistAutosave()
+                    persistAutosave(immediate = true)
                     showSavesDialog = false
                     haptics.trigger(BrokerHapticEvent.LOAD_OK)
                     val msg = if (slotId == SAVE_SLOT_AUTO) {

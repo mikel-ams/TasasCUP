@@ -22,7 +22,7 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
   - Temas `Sistema`, `Claro`, `Oscuro`, Material You y paletas de acento (incluyendo **Granate Pastel**, que cambia también el icono de la app, barra superior y widgets).
   - Minijuego *Bolsa Express* (acceso manteniendo pulsada la galleta en **Acerca de**): velas OHLC, volumen, Compra/Venta/Máx/Mín, niveles, XP, misiones y 4 habilidades desbloqueables con persistencia local.
 - **Actualizador interno (GitHub Releases):**
-  - Consulta el repositorio `mikel-ams/TasasCUP`, lee `update-manifest.json` (si está publicado), verifica HTTPS/dominios/redirecciones, tamaño, SHA-256, validez del APK, `applicationId`, `versionCode` sin downgrades y compatibilidad de firma con la app instalada antes de abrir el instalador del sistema. Preparado arquitectónicamente para migrar el motor posteriormente a **AMS Updater Core**.
+  - Consulta el repositorio `mikel-ams/TasasCUP`, consulta metadatos del APK y comprueba el digest SHA-256 cuando existe, verifica HTTPS/dominios/redirecciones, tamaño, SHA-256, validez del APK, `applicationId`, `versionCode` sin downgrades y compatibilidad de firma con la app instalada antes de abrir el instalador del sistema. Preparado arquitectónicamente para migrar el motor posteriormente a **AMS Updater Core**.
 
 ## Fuentes de datos
 
@@ -50,14 +50,7 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
 
 ## Publicación y verificación de Release
 
-Los tags `vX.Y.Z` deben coincidir exactamente con `versionName` en `app/build.gradle.kts` (`versionCode` estrictamente creciente). El workflow `.github/workflows/android.yml` genera y verifica:
-- `elCAMBIO-vX.Y.Z-release.apk`
-- `SHA256SUMS.txt`
-- `update-manifest.json` (con tamaño, SHA-256 y huella del certificado reales)
-
-```bash
-sha256sum -c SHA256SUMS.txt
-```
+Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (Beta) coinciden con Gradle. El título es `elCAMBIO X.Y.Z — Build N` y el único asset añadido es `elCAMBIO_X.Y.Z_N.apk`. El workflow comprueba el APK, calcula SHA-256 y prepara un borrador para aprobación manual. No modificar releases públicas. Sincronizar CHANGELOG.md y app/src/main/assets/CHANGELOG.md antes del tag.
 
 ## Seguridad y privacidad
 

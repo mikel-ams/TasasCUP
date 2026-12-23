@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -76,7 +77,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -790,19 +790,11 @@ fun AutoPingPongMarqueeText(
 ) {
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
 
     var containerWidthPx by remember { mutableStateOf(0f) }
-    val measuredTextWidthPx = remember(text, style, density) {
-        textMeasurer.measure(
-            text = text,
-            style = style,
-            maxLines = 1,
-            softWrap = false
-        ).size.width.toFloat()
-    }
-    val maxScrollPx = (measuredTextWidthPx - containerWidthPx).coerceAtLeast(0f)
-    val shouldScroll = containerWidthPx > 0f && maxScrollPx > 1f
+    var textWidthPx by remember(text, style) { mutableStateOf(0f) }
+    val maxScrollPx = (textWidthPx - containerWidthPx).coerceAtLeast(0f)
+    val shouldScroll = containerWidthPx > 0f && textWidthPx > 0f && maxScrollPx > 1f
     val scrollOffset = remember { androidx.compose.animation.core.Animatable(0f) }
 
     LaunchedEffect(text, shouldScroll, maxScrollPx, reduceMotion) {
@@ -846,9 +838,9 @@ fun AutoPingPongMarqueeText(
                 val current = scrollOffset.value
                 val leftStrength = (current / fadeWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                 val rightStrength = ((maxScrollPx - current) / fadeWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                val effectiveFade = minOf(fadeWidthPx, w * 0.25f).coerceAtLeast(1f)
-                val leftStop = (effectiveFade / w).coerceIn(0.01f, 0.45f)
-                val rightStop = (1f - effectiveFade / w).coerceIn(0.55f, 0.99f)
+                val effectiveFade = minOf(fadeWidthPx, w * 0.22f).coerceAtLeast(1f)
+                val leftStop = (effectiveFade / w).coerceIn(0.01f, 0.40f)
+                val rightStop = (1f - effectiveFade / w).coerceIn(0.60f, 0.99f)
                 drawRect(
                     brush = Brush.horizontalGradient(
                         0.0f to Color.Black.copy(alpha = 1f - leftStrength),
@@ -881,9 +873,17 @@ fun AutoPingPongMarqueeText(
             color = color,
             maxLines = 1,
             softWrap = false,
-            modifier = Modifier.graphicsLayer {
-                translationX = -scrollOffset.value
-            }
+            modifier = Modifier
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .onSizeChanged { size ->
+                    val newTextW = size.width.toFloat()
+                    if (newTextW != textWidthPx) {
+                        textWidthPx = newTextW
+                    }
+                }
+                .graphicsLayer {
+                    translationX = -scrollOffset.value.coerceIn(0f, maxScrollPx)
+                }
         )
     }
 }

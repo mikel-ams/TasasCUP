@@ -832,6 +832,28 @@ fun HomeScreen(
         val fabBottomPadding = if (widthSizeClass == WindowWidthSizeClass.Compact) 80.dp else 16.dp
         val primaryColor = MaterialTheme.colorScheme.primary
         val tertiaryColor = MaterialTheme.colorScheme.tertiary
+        AnimatedVisibility(
+            visible = fabExpanded && showFab,
+            enter = fadeIn(
+                animationSpec = if (reduceCardMotion) snap() else tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            ),
+            exit = fadeOut(
+                animationSpec = if (reduceCardMotion) snap() else tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            ),
+            modifier = Modifier.matchParentSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.46f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { fabExpanded = false }
+                    )
+                    .testTag("home_fab_scrim")
+            )
+        }
         if (showFab || fabVisibilityAlpha > 0.01f) {
             Box(
                 modifier = Modifier

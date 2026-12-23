@@ -156,6 +156,20 @@ class BrokerMiniGameUpgradeTest {
         assertTrue(summaries.first { it.slotId == 2 }.isOccupied)
         assertFalse(summaries.first { it.slotId == 1 }.isOccupied)
 
+        val queuedWrites = mutableListOf<Runnable>()
+        val delayedWriter = java.util.concurrent.Executor { queuedWrites.add(it) }
+        BrokerSaveManager.enqueueAutosave(prefs, snap.copy(cash = 625.0), delayedWriter) { }
+        assertEquals(625.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
+        BrokerSaveManager.enqueueAutosave(prefs, snap.copy(cash = 700.0), delayedWriter) { }
+        assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
+        assertEquals(700.0, BrokerSaveManager.getSlotSummary(prefs, SAVE_SLOT_AUTO).cash, 0.001)
+        // Simulate recreation before the queued disk writes execute.
+        queuedWrites.first().run()
+        assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
+        BrokerSaveManager.deleteSlot(prefs, SAVE_SLOT_AUTO)
+        queuedWrites.last().run()
+        assertNull(BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO))
+
         BrokerSaveManager.deleteSlot(prefs, 2)
         assertNull(BrokerSaveManager.loadSnapshot(prefs, 2))
 

@@ -303,7 +303,7 @@ class RatesRepositoryRegressionTest {
         val api = FakeTasasCupApiDataSource(
             ratesHandler = { _, _, _ ->
                 sampleWorkerResult(
-                    snapshot = sampleSnapshot(usdCup = 970.0, formalRates = emptyList()),
+                    snapshot = sampleSnapshot(usdCup = 970.0, timestamp = java.time.Instant.ofEpochMilli(nowMillis).atZone(HavanaTime.ZONE_ID), formalRates = emptyList()),
                     refreshIntervalSeconds = 1200,
                     lastSuccessfulFetchMillis = nowMillis
                 )

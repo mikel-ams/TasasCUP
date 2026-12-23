@@ -35,11 +35,15 @@ class MainActivity : ComponentActivity() {
     lateinit var preferencesStore: UserPreferencesStore
 
     private var deepLinkTab by mutableStateOf<String?>(null)
+    private var showWhatsNewFromNotification by mutableStateOf(false)
+    private var showUpdateModalFromNotification by mutableStateOf(false)
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         deepLinkTab = sanitizeTabExtra(intent?.getStringExtra(EXTRA_START_TAB))
+        showWhatsNewFromNotification = intent?.getBooleanExtra(EXTRA_SHOW_WHATS_NEW, false) == true
+        showUpdateModalFromNotification = intent?.getBooleanExtra(EXTRA_SHOW_UPDATE_MODAL, false) == true
         enableEdgeToEdge()
         setContent {
             val prefs by preferencesStore.preferencesFlow.collectAsStateWithLifecycle(
@@ -86,6 +90,10 @@ class MainActivity : ComponentActivity() {
                     widthSizeClass = windowSizeClass.widthSizeClass,
                     initialTabExtra = deepLinkTab,
                     onConsumeTabExtra = { deepLinkTab = null },
+                    showWhatsNewFromNotification = showWhatsNewFromNotification,
+                    onConsumeWhatsNewNotification = { showWhatsNewFromNotification = false },
+                    showUpdateModalFromNotification = showUpdateModalFromNotification,
+                    onConsumeUpdateModalNotification = { showUpdateModalFromNotification = false },
                     snowfallEnabled = prefs.snowfallEnabled
                 )
             }
@@ -96,14 +104,23 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         deepLinkTab = sanitizeTabExtra(intent.getStringExtra(EXTRA_START_TAB))
+        if (intent.getBooleanExtra(EXTRA_SHOW_WHATS_NEW, false)) {
+            showWhatsNewFromNotification = true
+        }
+        if (intent.getBooleanExtra(EXTRA_SHOW_UPDATE_MODAL, false)) {
+            showUpdateModalFromNotification = true
+        }
     }
 
     private fun sanitizeTabExtra(raw: String?): String? =
-        raw?.takeIf { it == TAB_CONVERTER || it == TAB_HISTORY }
+        raw?.takeIf { it == TAB_CONVERTER || it == TAB_HISTORY || it == TAB_SETTINGS }
 
     companion object {
         const val EXTRA_START_TAB = "extra_start_tab"
+        const val EXTRA_SHOW_WHATS_NEW = "extra_show_whats_new"
+        const val EXTRA_SHOW_UPDATE_MODAL = "extra_show_update_modal"
         const val TAB_CONVERTER = "converter"
         const val TAB_HISTORY = "history"
+        const val TAB_SETTINGS = "settings"
     }
 }

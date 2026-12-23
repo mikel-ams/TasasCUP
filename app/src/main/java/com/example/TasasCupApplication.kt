@@ -41,6 +41,7 @@ class TasasCupApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         registerBackgroundIconSync()
+        com.example.worker.AppUpdateWorker.schedule(this)
         appScope.launch {
             val prefs = preferencesStore.getPreferencesOnce()
             syncScheduler.schedulePeriodicSync(prefs.syncIntervalMinutes)

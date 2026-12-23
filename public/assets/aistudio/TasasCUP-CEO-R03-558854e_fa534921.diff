@@ -1,0 +1,940 @@
+diff --git a/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt b/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt
+index 872e3cf..40891e7 100644
+--- a/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt
++++ b/app/src/main/java/com/example/data/local/prefs/UserPreferencesStore.kt
+@@ -411,7 +411,7 @@ class UserPreferencesStore(
+         }
+     }
+ 
+-    private companion object {
+-        const val WIDGET_LOADING_TTL_MILLIS = 90_000L
++    companion object {
++        internal const val WIDGET_LOADING_TTL_MILLIS = 90_000L
+     }
+ }
+diff --git a/app/src/main/java/com/example/data/repository/RatesRepository.kt b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+index 083e4c7..3b836c7 100644
+--- a/app/src/main/java/com/example/data/repository/RatesRepository.kt
++++ b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+@@ -140,7 +140,7 @@ class RatesRepository(
+         ) { informalSnap, formalSnap, recentEntries, prefs ->
+             if (informalSnap == null && formalSnap == null) return@combine null
+ 
+-            val rangesByCode = recentEntries.groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
++            val rangesByCode = preferredHistoryRows(recentEntries).groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
+                 if (list.size < 2) {
+                     null
+                 } else {
+@@ -245,7 +245,7 @@ class RatesRepository(
+ 
+     fun observeHistoryForCurrency(code: String): Flow<List<RateHistoryPoint>> =
+         dao.observeHistoryForCurrency(AlertCurrencies.normalizeCode(code)).map { list ->
+-            list.map { entity ->
++            preferredHistoryRows(list).map { entity ->
+                 RateHistoryPoint(
+                     code = AlertCurrencies.normalizeCode(entity.code),
+                     cup = entity.cup,
+@@ -260,7 +260,7 @@ class RatesRepository(
+         if (codes.isEmpty()) return flowOf(emptyMap())
+         val normalized = codes.map(AlertCurrencies::normalizeCode).distinct()
+         return dao.observeHistoryForCurrencies(normalized).map { entries ->
+-            val grouped = entries.groupBy { AlertCurrencies.normalizeCode(it.code) }
++            val grouped = preferredHistoryRows(entries).groupBy { AlertCurrencies.normalizeCode(it.code) }
+             normalized.associateWith { code ->
+                 grouped[code].orEmpty().map { entity ->
+                     RateHistoryPoint(
+@@ -331,7 +331,7 @@ class RatesRepository(
+         if (!forceRefresh && hasCached) {
+             val lastSuccess = prefs.lastSyncAttemptEpochMillis
+             val refreshMs = prefs.workerRefreshIntervalSeconds.coerceAtLeast(60).toLong() * 1_000L
+-            if (lastSuccess != null && now - lastSuccess in 0L until refreshMs && !prefs.workerStale) {
++            if (lastSuccess != null && now - lastSuccess in 0L until refreshMs && !prefs.workerStale && prefs.workerStatus == ApiDataStatus.OK) {
+                 return@withLock SyncResult.UpToDate
+             }
+         }
+@@ -339,7 +339,9 @@ class RatesRepository(
+         // 1. Lanzar en paralelo principal informal y fuentes secundarias (formal API / BCC)
+         val historyCooldownExpired = prefs.workerLastHistorySyncMillis == null ||
+             (now - prefs.workerLastHistorySyncMillis) >= HISTORY_SYNC_COOLDOWN_MILLIS
+-        val shouldFetchHistory = historyCooldownExpired || !hasSufficientInformalHistory(now)
++        val shouldFetchHistory = historyCooldownExpired ||
++            (prefs.workerLastHistorySyncMillis?.let { now - it >= HISTORY_PARTIAL_RETRY_MILLIS } == true &&
++                !hasSufficientInformalHistory(now))
+ 
+         return@withLock coroutineScope {
+             val formalDeferred = async {
+@@ -563,7 +565,22 @@ class RatesRepository(
+                                 isStale = fallbackFreshness.isStale || wasFuture || sanitizedSnapshot.isInformalApproximate || sanitizedEntries.any { it.isApproximateTimestamp }
+                             )
+                         } else {
+-                            preferencesStore.recordSyncAttempt(saveNow)
++                            val cachedFreshness = RatesFreshnessPolicy.evaluate(
++                                source = latestInformalSnap?.snapshot?.source?.let(DataSourceType::fromId) ?: DataSourceType.CACHE,
++                                publicationTimestampMillis = latestInformalSnap?.snapshot?.informalTimestampEpochMillis,
++                                nowMillis = saveNow,
++                                apiStatus = ApiDataStatus.DEGRADED,
++                                apiReportedStale = prefs.workerStale,
++                                isApproximate = latestInformalSnap?.snapshot?.isInformalApproximate ?: false
++                            )
++                            preferencesStore.updateWorkerMetadata(
++                                status = ApiDataStatus.DEGRADED,
++                                stale = cachedFreshness.isStale,
++                                lastError = "primary_unavailable_fallback_rejected",
++                                lastSuccessfulFetchMillis = null,
++                                refreshIntervalSeconds = null,
++                                attemptMillis = saveNow
++                            )
+                         }
+                         updateWidgetsSafely()
+ 
+@@ -582,7 +599,13 @@ class RatesRepository(
+                             }
+                         }
+ 
+-                        return@coroutineScope if (fallbackSave.changed && fallbackSave.acceptedInformal) {
++                        return@coroutineScope if (!fallbackSave.acceptedInformal) {
++                            SyncResult.Failure(
++                                if (hasCached) "No se pudo actualizar; se conservan las últimas tasas válidas"
++                                else "No se pudo obtener una tasa válida",
++                                hasCached
++                            )
++                        } else if (fallbackSave.changed) {
+                             SyncResult.Updated(
+                                 source = DataSourceType.CUBADIVISAS,
+                                 usedFallback = true,
+@@ -593,12 +616,7 @@ class RatesRepository(
+                             SyncResult.UpToDate
+                         }
+                     }
+-                    is FetchOutcome.NotModified -> {
+-                        formalDeferred.cancel()
+-                        bccDeferred.cancel()
+-                        preferencesStore.recordSyncAttempt(clockMillis())
+-                        return@coroutineScope SyncResult.UpToDate
+-                    }
++                    is FetchOutcome.NotModified -> Unit // Primary failed; finish formal sources and report failure.
+                 }
+             }
+ 
+@@ -698,11 +716,16 @@ class RatesRepository(
+ 
+     private suspend fun hasSufficientInformalHistory(nowMillis: Long): Boolean {
+         val cutoff = (nowMillis - 7L * MILLIS_PER_DAY).coerceAtLeast(0L)
+-        val recent = dao.getRecentEntriesOnce(cutoff)
+-        val distinctDays = recent.map {
+-            HavanaTime.localDateFor(Instant.ofEpochMilli(it.timestampEpochMillis))
+-        }.distinct().size
+-        return distinctDays >= 2
++        val codes = dao.getLatestInformalSnapshotOnce()?.informalRates.orEmpty()
++            .map { AlertCurrencies.normalizeCode(it.code) }.toSet()
++        if (codes.isEmpty()) return false
++        val daysByCode = dao.getRecentEntriesOnce(cutoff)
++            .filter { it.timestampEpochMillis <= nowMillis }
++            .groupBy { AlertCurrencies.normalizeCode(it.code) }
++            .mapValues { (_, rows) ->
++                rows.map { HavanaTime.localDateFor(Instant.ofEpochMilli(it.timestampEpochMillis)) }.distinct().size
++            }
++        return codes.all { (daysByCode[it] ?: 0) >= 2 }
+     }
+ 
+     private suspend fun enrichMissingDeltasFromRoom(
+@@ -1252,6 +1275,22 @@ class RatesRepository(
+         return if (idx >= 0) idx else 100
+     }
+ 
++    /** Retain all raw rows in Room; only the best source for each currency/day is projected.
++     * Intraday observations from the winning source remain available. */
++    private fun preferredHistoryRows(rows: List<RateEntryEntity>): List<RateEntryEntity> =
++        rows.groupBy { row ->
++            AlertCurrencies.normalizeCode(row.code) to
++                HavanaTime.localDateFor(Instant.ofEpochMilli(row.timestampEpochMillis))
++        }.values.flatMap { dayRows ->
++            val bestRank = dayRows.minOf { sourcePrecedence(it.source) }
++            dayRows.filter { sourcePrecedence(it.source) == bestRank }
++                .groupBy { it.timestampEpochMillis }
++                .values.map { sameInstant ->
++                    sameInstant.minWith(compareBy<RateEntryEntity> { it.isApproximateTimestamp }
++                        .thenByDescending { it.id })
++                }
++        }.sortedWith(compareBy<RateEntryEntity> { it.timestampEpochMillis }.thenBy { it.id })
++
+     private fun sourcePrecedence(sourceId: String): Int = when (DataSourceType.fromId(sourceId)) {
+         DataSourceType.API -> 0
+         DataSourceType.BCC -> 1
+@@ -1264,6 +1303,7 @@ class RatesRepository(
+     companion object {
+         const val HISTORICAL_RANGE_DAYS = 30
+         const val INFORMAL_HISTORY_RETENTION_DAYS = 365L
++        private const val HISTORY_PARTIAL_RETRY_MILLIS = 30L * 60L * 1000L
+         private const val HISTORY_SYNC_COOLDOWN_MILLIS = 6L * 60L * 60L * 1000L
+         private const val FUTURE_SKEW_GUARD_MILLIS = 2L * 60L * 60L * 1000L
+         private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
+diff --git a/app/src/main/java/com/example/ui/screens/HistoryScreen.kt b/app/src/main/java/com/example/ui/screens/HistoryScreen.kt
+index e85f5c1..4369238 100644
+--- a/app/src/main/java/com/example/ui/screens/HistoryScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/HistoryScreen.kt
+@@ -416,7 +416,7 @@ fun HistoryScreen(
+ 
+         uiState.rangeErrorMessage?.let { message ->
+             Text(
+-                text = message,
++                text = stringResource(message),
+                 style = MaterialTheme.typography.labelMedium,
+                 color = MaterialTheme.colorScheme.error,
+                 modifier = Modifier.fillMaxWidth().testTag("history_range_error")
+diff --git a/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt b/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt
+index ec0c3ba..f6373d8 100644
+--- a/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt
++++ b/app/src/main/java/com/example/ui/screens/StockMiniGameOverlay.kt
+@@ -1366,7 +1366,7 @@ fun StockMiniGameOverlay(
+                 val loaded = BrokerSaveManager.loadSnapshot(gamePrefs, slotId)
+                 if (loaded != null) {
+                     applySnapshot(loaded)
+-                    persistAutosave()
++                    persistAutosave(immediate = true)
+                     showSavesDialog = false
+                     haptics.trigger(BrokerHapticEvent.LOAD_OK)
+                     val msg = if (slotId == SAVE_SLOT_AUTO) {
+diff --git a/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt b/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
+index bc461ca..fe9bbc3 100644
+--- a/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
++++ b/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
+@@ -4,7 +4,6 @@ import android.content.SharedPreferences
+ import org.json.JSONArray
+ import org.json.JSONObject
+ import java.time.Instant
+-import java.time.ZoneId
+ import java.time.format.DateTimeFormatter
+ import java.util.Locale
+ 
+@@ -18,7 +17,6 @@ internal const val KEY_SHOW_SMA = "broker_show_sma"
+ internal const val KEY_CANDLE_WINDOW = "broker_candle_window"
+ private const val KEY_SAVE_PREFIX = "broker_save_slot_"
+ private const val SAVE_SCHEMA_VERSION = 2
+-private val HAVANA_ZONE: ZoneId = ZoneId.of("America/Havana")
+ private val SAVE_TIME_FORMATTER: DateTimeFormatter =
+     DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.forLanguageTag("es"))
+ 
+@@ -48,21 +46,34 @@ internal data class SaveSlotSummary(
+ internal object BrokerSaveManager {
+     private val saveLock = Any()
+     private val autoWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+-    private val autoGeneration = java.util.concurrent.atomic.AtomicLong()
+-
+-    /** Queue captures in submission order; stale pending generations never overwrite newer state. */
+-    fun enqueueAutosave(prefs: SharedPreferences, snapshot: GameSnapshot, onFailure: () -> Unit) {
+-        val generation = autoGeneration.incrementAndGet()
+-        autoWriter.execute {
++    private val pendingLock = Any()
++    private class PendingAutosave(val snapshot: GameSnapshot)
++    private val pending = mutableMapOf<SharedPreferences, PendingAutosave>()
++
++    /** Publish the latest capture immediately, while keeping serialization and disk IO off UI. */
++    fun enqueueAutosave(
++        prefs: SharedPreferences,
++        snapshot: GameSnapshot,
++        writer: java.util.concurrent.Executor = autoWriter,
++        onFailure: () -> Unit
++    ) {
++        val capture = PendingAutosave(snapshot)
++        synchronized(pendingLock) { pending[prefs] = capture }
++        writer.execute {
+             val success = synchronized(saveLock) {
+-                if (generation != autoGeneration.get()) true
+-                else saveSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
++                if (synchronized(pendingLock) { pending[prefs] !== capture }) true
++                else {
++                    val written = writeSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
++                    if (written) synchronized(pendingLock) {
++                        if (pending[prefs] === capture) pending.remove(prefs)
++                    }
++                    written
++                }
+             }
+             if (!success) onFailure()
+         }
+     }
+ 
+-
+     private fun slotKey(slotId: Int): String = "$KEY_SAVE_PREFIX$slotId"
+ 
+     fun loadLandscapeEnabled(prefs: SharedPreferences): Boolean =
+@@ -94,30 +105,40 @@ internal object BrokerSaveManager {
+         prefs.edit().putInt(KEY_CANDLE_WINDOW, safe).apply()
+     }
+ 
+-    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean = synchronized(saveLock) {
++    private fun writeSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean =
+         runCatching {
+             val encoded = encodeSnapshot(snapshot)
+             prefs.edit().putString(slotKey(slotId), encoded).commit()
+         }.getOrDefault(false)
++
++    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean = synchronized(saveLock) {
++        if (slotId == SAVE_SLOT_AUTO) synchronized(pendingLock) { pending.remove(prefs) }
++        writeSnapshot(prefs, slotId, snapshot)
+     }
+ 
++    private fun pendingSnapshot(prefs: SharedPreferences, slotId: Int): GameSnapshot? =
++        if (slotId == SAVE_SLOT_AUTO) synchronized(pendingLock) { pending[prefs]?.snapshot } else null
++
+     fun loadSnapshot(prefs: SharedPreferences, slotId: Int): GameSnapshot? {
++        pendingSnapshot(prefs, slotId)?.let { return it }
+         val raw = prefs.getString(slotKey(slotId), null) ?: return null
+         return decodeSnapshot(raw)
+     }
+ 
+     fun deleteSlot(prefs: SharedPreferences, slotId: Int) = synchronized(saveLock) {
+-        if (slotId == SAVE_SLOT_AUTO) autoGeneration.incrementAndGet()
++        if (slotId == SAVE_SLOT_AUTO) synchronized(pendingLock) { pending.remove(prefs) }
+         prefs.edit().remove(slotKey(slotId)).apply()
+     }
+ 
+     fun getSlotSummary(prefs: SharedPreferences, slotId: Int): SaveSlotSummary {
+-        val raw = prefs.getString(slotKey(slotId), null)
+-        if (raw.isNullOrBlank()) {
+-            return SaveSlotSummary(slotId = slotId, isOccupied = false, isCorrupted = false)
++        val decoded = pendingSnapshot(prefs, slotId) ?: run {
++            val raw = prefs.getString(slotKey(slotId), null)
++            if (raw.isNullOrBlank()) {
++                return SaveSlotSummary(slotId = slotId, isOccupied = false, isCorrupted = false)
++            }
++            decodeSnapshot(raw)
++                ?: return SaveSlotSummary(slotId = slotId, isOccupied = true, isCorrupted = true)
+         }
+-        val decoded = decodeSnapshot(raw)
+-            ?: return SaveSlotSummary(slotId = slotId, isOccupied = true, isCorrupted = true)
+         return SaveSlotSummary(
+             slotId = slotId,
+             isOccupied = true,
+diff --git a/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
+index d39e83e..d92bcb6 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
+@@ -1,5 +1,9 @@
+ package com.example.ui.viewmodel
+ 
++import androidx.annotation.StringRes
++import com.example.R
++import com.example.util.HavanaTime
++import java.time.Instant
+ import androidx.lifecycle.ViewModel
+ import androidx.lifecycle.viewModelScope
+ import com.example.data.local.prefs.UserPreferencesStore
+@@ -61,7 +65,7 @@ data class HistoryUiState(
+     val requestedHistoryDays: Int? = null,
+     val isIncompleteHistory: Boolean = false,
+     val isLoadingRange: Boolean = false,
+-    val rangeErrorMessage: String? = null
++    @StringRes val rangeErrorMessage: Int? = null
+ ) {
+     companion object {
+         val MAJOR_COMPARISON_CURRENCIES: List<String> = listOf("USD", "EUR", "MLC")
+@@ -87,8 +91,7 @@ class HistoryViewModel @Inject constructor(
+     private val visibleOfficialComparison =
+         MutableStateFlow<Set<String>>(emptySet())
+     private val activeRangeSyncCount = MutableStateFlow(0)
+-    private val rangeErrorMessage = MutableStateFlow<String?>(null)
+-    private val syncedRangeDays = mutableSetOf<Int>()
++    private val rangeErrorMessage = MutableStateFlow<Int?>(null)
+     private val inFlightRangeDays = mutableSetOf<Int>()
+ 
+     init {
+@@ -221,8 +224,10 @@ class HistoryViewModel @Inject constructor(
+         comparisonHistoryFlow,
+         workerHistoryMetaFlow
+     ) { filters, meta, taggedSingle, taggedComparison, workerHistoryMeta ->
++        val now = Instant.now()
++        val today = HavanaTime.localDateFor(now)
+         val cutoff = filters.range.days?.let { days ->
+-            System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
++            HavanaTime.localDateTimeToInstant(today.minusDays(days - 1).atStartOfDay()).toEpochMilli()
+         }
+         val rawPoints = if (
+             taggedSingle.mode == filters.marketMode &&
+@@ -271,12 +276,14 @@ class HistoryViewModel @Inject constructor(
+             ((deltaCup / firstCup) * 100.0).takeIf { it.isFinite() }
+         } else null
+ 
+-        val availableDays = workerHistoryMeta.availableDays
+         val requestedDays = filters.range.days?.toInt()
++        val availableDays = if (filters.marketMode == HistoryMarketMode.INFORMAL && requestedDays != null) {
++            val series = if (filters.chartMode == HistoryChartMode.SINGLE) listOf(filtered)
++                else visibleCodes.map { filteredComparison[it].orEmpty() }
++            series.minOfOrNull { coveredHistoryDays(it, cutoff!!, now.toEpochMilli()) } ?: 0
++        } else workerHistoryMeta.availableDays
+         val isIncomplete = filters.marketMode == HistoryMarketMode.INFORMAL &&
+-            requestedDays != null &&
+-            availableDays != null &&
+-            availableDays < requestedDays
++            requestedDays != null && availableDays != null && availableDays < requestedDays
+ 
+         HistoryUiState(
+             marketMode = filters.marketMode,
+@@ -299,7 +306,7 @@ class HistoryViewModel @Inject constructor(
+             requestedHistoryDays = requestedDays,
+             isIncompleteHistory = isIncomplete,
+             isLoadingRange = workerHistoryMeta.isLoading,
+-            rangeErrorMessage = workerHistoryMeta.errorMessage
++            rangeErrorMessage = workerHistoryMeta.errorMessage.takeIf { filters.marketMode == HistoryMarketMode.INFORMAL }
+         )
+     }.stateIn(
+         scope = viewModelScope,
+@@ -309,6 +316,7 @@ class HistoryViewModel @Inject constructor(
+ 
+     fun selectMarketMode(mode: HistoryMarketMode) {
+         marketMode.value = mode
++        rangeErrorMessage.value = null
+     }
+ 
+     fun selectBccSegment(segment: String) {
+@@ -336,22 +344,22 @@ class HistoryViewModel @Inject constructor(
+         rangeErrorMessage.value = null
+         val days = range.days?.toInt() ?: return
+         if (marketMode.value == HistoryMarketMode.INFORMAL && days >= 90 &&
+-            days !in syncedRangeDays && days !in inFlightRangeDays
++            days !in inFlightRangeDays &&
++            !(uiState.value.selectedRange == range && uiState.value.marketMode == HistoryMarketMode.INFORMAL &&
++                uiState.value.availableHistoryDays == days && !uiState.value.isIncompleteHistory)
+         ) {
+             inFlightRangeDays.add(days)
+             activeRangeSyncCount.update { it + 1 }
+             viewModelScope.launch {
+                 try {
+                     val result = repository.syncHistoryForRange(days)
+-                    if (result.isSuccess && (preferencesStore.getPreferencesOnce().workerAvailableHistoryDays ?: 0) >= days) {
+-                        syncedRangeDays.add(days)
+-                    } else if (selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) {
+-                        rangeErrorMessage.value = "Historial incompleto o no disponible para $days días. Intenta otra vez."
++                    if (result.isFailure && selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) {
++                        rangeErrorMessage.value = R.string.history_range_load_error
+                     }
+                 } catch (ce: CancellationException) {
+                     throw ce
+                 } catch (_: Exception) {
+-                    if (selectedRange.value == range) rangeErrorMessage.value = "No se pudo ampliar el historial. Intenta otra vez."
++                    if (selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) rangeErrorMessage.value = R.string.history_range_load_error
+                 } finally {
+                     inFlightRangeDays.remove(days)
+                     activeRangeSyncCount.update { (it - 1).coerceAtLeast(0) }
+@@ -426,6 +434,11 @@ class HistoryViewModel @Inject constructor(
+         val availableDays: Int?,
+         val requestedDays: Int?,
+         val isLoading: Boolean,
+-        val errorMessage: String?
++        val errorMessage: Int?
+     )
+ }
++
++/** Count actual covered Havana calendar days, not the global count declared by the server. */
++internal fun coveredHistoryDays(points: List<RateHistoryPoint>, startMillis: Long, endMillis: Long): Int =
++    points.asSequence().filter { it.timestampEpochMillis in startMillis..endMillis }
++        .map { HavanaTime.localDateFor(Instant.ofEpochMilli(it.timestampEpochMillis)) }.distinct().count()
+diff --git a/app/src/main/java/com/example/widget/TasasGlanceWidget.kt b/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
+index 9d0befb..08edac4 100644
+--- a/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
++++ b/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
+@@ -54,9 +54,9 @@ import com.example.MainActivity
+ import com.example.R
+ import com.example.data.local.db.TasasDatabase
+ import com.example.data.local.prefs.UserPreferencesStore
+-import com.example.data.repository.RatesRepository
+ import com.example.util.HavanaTime
+ import com.example.data.repository.WidgetUpdater
++import com.example.data.repository.RatesRepository
+ import com.example.domain.model.AppAccentPalette
+ import com.example.domain.model.DataSourceType
+ import com.example.domain.model.RateEntry
+@@ -72,9 +72,7 @@ import dagger.hilt.android.EntryPointAccessors
+ import dagger.hilt.android.qualifiers.ApplicationContext
+ import dagger.hilt.components.SingletonComponent
+ import kotlinx.coroutines.CancellationException
+-import kotlinx.coroutines.NonCancellable
+ import kotlinx.coroutines.flow.first
+-import kotlinx.coroutines.withContext
+ import java.time.Instant
+ import java.time.ZonedDateTime
+ import javax.inject.Inject
+@@ -121,40 +119,6 @@ private suspend inline fun runCatchingIgnoreCancellation(block: () -> Unit) {
+     }
+ }
+ 
+-/**
+- * Coordina el refresco manual del widget garantizando que el indicador de carga
+- * siempre vuelva a `false` incluso ante errores de red, fallos de actualización de
+- * RemoteViews o cancelación de corrutinas.
+- */
+-object WidgetRefreshCoordinator {
+-    suspend fun runRefresh(
+-        setWidgetLoading: suspend (Boolean) -> Unit,
+-        updateWidgets: suspend () -> Unit,
+-        syncAction: suspend () -> Unit
+-    ) {
+-        try {
+-            setWidgetLoading(true)
+-            runCatchingIgnoreCancellation { updateWidgets() }
+-            syncAction()
+-        } finally {
+-            withContext(NonCancellable) {
+-                runCatching { setWidgetLoading(false) }
+-                runCatching { updateWidgets() }
+-            }
+-        }
+-    }
+-
+-    private suspend inline fun runCatchingIgnoreCancellation(block: () -> Unit) {
+-        try {
+-            block()
+-        } catch (ce: CancellationException) {
+-            throw ce
+-        } catch (_: Throwable) {
+-            // Un error pintando el estado intermedio no debe abortar la sincronización ni la limpieza.
+-        }
+-    }
+-}
+-
+ class RefreshWidgetAction : ActionCallback {
+     override suspend fun onAction(
+         context: Context,
+@@ -162,18 +126,8 @@ class RefreshWidgetAction : ActionCallback {
+         parameters: ActionParameters
+     ) {
+         val entryPoint = EntryPointAccessors.fromApplication(context, WidgetEntryPoint::class.java)
+-        val prefs = entryPoint.preferencesStore()
+-        prefs.setWidgetLoading(true)
+-        try {
+-            updateAllTasasWidgets(context)
+-            entryPoint.syncScheduler().triggerImmediateSync(forceRefresh = true)
+-        } catch (ce: CancellationException) {
+-            withContext(NonCancellable) { prefs.setWidgetLoading(false) }
+-            throw ce
+-        } catch (_: Exception) {
+-            prefs.setWidgetLoading(false)
+-            updateAllTasasWidgets(context)
+-        }
++        // KEEP coalesces repeated taps. Only the accepted, running worker owns loading.
++        entryPoint.syncScheduler().triggerImmediateSync(forceRefresh = true, widgetRefresh = true)
+     }
+ }
+ 
+@@ -372,15 +326,7 @@ open class TasasGlanceWidget(
+         val fullTs = (zonedTimestamp?.let(Formatters::formatCompactDateTime) ?: "--") + staleSuffix
+ 
+         val primaryCode = com.example.domain.model.AlertCurrencies.normalizeCode(prefs.primaryCurrency)
+-        val history = dao.observeHistoryForCurrency(primaryCode).first().takeLast(14).map {
+-            RateHistoryPoint(
+-                code = it.code,
+-                cup = it.cup,
+-                delta24h = it.delta24h,
+-                timestampEpochMillis = it.timestampEpochMillis,
+-                source = it.source
+-            )
+-        }
++        val history = entryPoint.ratesRepository().observeHistoryForCurrency(primaryCode).first().takeLast(14)
+ 
+         val data = WidgetUiData(
+             primaryCode = primaryCode,
+diff --git a/app/src/main/java/com/example/worker/SyncRatesWorker.kt b/app/src/main/java/com/example/worker/SyncRatesWorker.kt
+index fc97cb9..6ed92b3 100644
+--- a/app/src/main/java/com/example/worker/SyncRatesWorker.kt
++++ b/app/src/main/java/com/example/worker/SyncRatesWorker.kt
+@@ -5,6 +5,11 @@ import androidx.hilt.work.HiltWorker
+ import androidx.work.CoroutineWorker
+ import androidx.work.ListenableWorker
+ import androidx.work.WorkerParameters
++import androidx.work.ExistingWorkPolicy
++import androidx.work.OneTimeWorkRequestBuilder
++import androidx.work.WorkManager
++import androidx.work.workDataOf
++import java.util.concurrent.TimeUnit
+ import com.example.data.local.prefs.UserPreferencesStore
+ import com.example.data.repository.RatesRepository
+ import com.example.data.repository.SyncResult
+@@ -13,7 +18,6 @@ import dagger.assisted.Assisted
+ import dagger.assisted.AssistedInject
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.NonCancellable
+-import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.withContext
+ 
+ @HiltWorker
+@@ -25,17 +29,44 @@ class SyncRatesWorker @AssistedInject constructor(
+     private val widgetUpdater: WidgetUpdater
+ ) : CoroutineWorker(appContext, workerParams) {
+ 
+-    override suspend fun doWork(): Result = runSyncWork(
+-        ratesRepository = ratesRepository,
+-        preferencesStore = preferencesStore,
+-        widgetUpdater = widgetUpdater,
+-        forceRefresh = inputData.getBoolean(KEY_FORCE_REFRESH, false),
+-        runAttemptCount = runAttemptCount
+-    )
++    override suspend fun doWork(): Result {
++        // Independent delayed repaint survives process recreation; it never performs a network sync.
++        if (inputData.getBoolean(KEY_WIDGET_REPAINT_ONLY, false)) {
++            return try {
++                widgetUpdater.updateAllWidgets()
++                Result.success()
++            } catch (ce: CancellationException) {
++                throw ce
++            } catch (_: Exception) {
++                if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
++            }
++        }
++        val widgetRefresh = inputData.getBoolean(KEY_WIDGET_REFRESH, false)
++        return runSyncWork(
++            ratesRepository = ratesRepository,
++            preferencesStore = preferencesStore,
++            widgetUpdater = widgetUpdater,
++            forceRefresh = inputData.getBoolean(KEY_FORCE_REFRESH, false),
++            runAttemptCount = runAttemptCount,
++            widgetRefresh = widgetRefresh,
++            scheduleWidgetRepaint = {
++                val repaint = OneTimeWorkRequestBuilder<SyncRatesWorker>()
++                    .setInitialDelay(UserPreferencesStore.WIDGET_LOADING_TTL_MILLIS + 1_000L, TimeUnit.MILLISECONDS)
++                    .setInputData(workDataOf(KEY_WIDGET_REPAINT_ONLY to true))
++                    .build()
++                WorkManager.getInstance(applicationContext).enqueueUniqueWork(
++                    UNIQUE_WIDGET_REPAINT, ExistingWorkPolicy.REPLACE, repaint
++                )
++            }
++        )
++    }
+ 
+     companion object {
+         const val MAX_RETRY_ATTEMPTS = 2
+         const val KEY_FORCE_REFRESH = "force_refresh"
++        const val KEY_WIDGET_REFRESH = "widget_refresh"
++        private const val KEY_WIDGET_REPAINT_ONLY = "widget_repaint_only"
++        private const val UNIQUE_WIDGET_REPAINT = "tasascup_widget_loading_repaint"
+         const val UNIQUE_PERIODIC_WORK = "tasascup_periodic_sync"
+         const val UNIQUE_IMMEDIATE_WORK = "tasascup_immediate_sync"
+ 
+@@ -44,12 +75,28 @@ class SyncRatesWorker @AssistedInject constructor(
+             preferencesStore: UserPreferencesStore,
+             widgetUpdater: WidgetUpdater,
+             forceRefresh: Boolean,
+-            runAttemptCount: Int
++            runAttemptCount: Int,
++            widgetRefresh: Boolean = false,
++            scheduleWidgetRepaint: () -> Unit = {}
+         ): ListenableWorker.Result {
+-            val wasWidgetLoading = runCatching {
+-                preferencesStore.isWidgetLoadingFlow.first()
+-            }.getOrDefault(false)
+             return try {
++                if (widgetRefresh) {
++                    preferencesStore.setWidgetLoading(true)
++                    try {
++                        scheduleWidgetRepaint()
++                    } catch (ce: CancellationException) {
++                        throw ce
++                    } catch (_: Exception) {
++                        // Final cleanup still repaints even if the delayed work could not be queued.
++                    }
++                    try {
++                        widgetUpdater.updateAllWidgets()
++                    } catch (ce: CancellationException) {
++                        throw ce
++                    } catch (_: Exception) {
++                        // A rendering error must not prevent syncing.
++                    }
++                }
+                 val result = ratesRepository.syncRates(forceRefresh = forceRefresh)
+                 when (result) {
+                     is SyncResult.Updated, is SyncResult.UpToDate -> ListenableWorker.Result.success()
+@@ -67,7 +114,7 @@ class SyncRatesWorker @AssistedInject constructor(
+                 if (runAttemptCount < MAX_RETRY_ATTEMPTS) ListenableWorker.Result.retry() else ListenableWorker.Result.failure()
+             } finally {
+                 withContext(NonCancellable) {
+-                    if (wasWidgetLoading && forceRefresh) {
++                    if (widgetRefresh) {
+                         runCatching { preferencesStore.setWidgetLoading(false) }
+                     }
+                     runCatching { widgetUpdater.updateAllWidgets() }
+diff --git a/app/src/main/java/com/example/worker/SyncScheduler.kt b/app/src/main/java/com/example/worker/SyncScheduler.kt
+index f0e5b82..7711104 100644
+--- a/app/src/main/java/com/example/worker/SyncScheduler.kt
++++ b/app/src/main/java/com/example/worker/SyncScheduler.kt
+@@ -47,7 +47,7 @@ class SyncScheduler @Inject constructor(
+         )
+     }
+ 
+-    fun triggerImmediateSync(forceRefresh: Boolean = true) {
++    fun triggerImmediateSync(forceRefresh: Boolean = true, widgetRefresh: Boolean = false) {
+         val constraints = Constraints.Builder()
+             .setRequiredNetworkType(NetworkType.CONNECTED)
+             .build()
+@@ -55,7 +55,7 @@ class SyncScheduler @Inject constructor(
+         val request = OneTimeWorkRequestBuilder<SyncRatesWorker>()
+             .setConstraints(constraints)
+             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+-            .setInputData(workDataOf(SyncRatesWorker.KEY_FORCE_REFRESH to forceRefresh))
++            .setInputData(workDataOf(SyncRatesWorker.KEY_FORCE_REFRESH to forceRefresh, SyncRatesWorker.KEY_WIDGET_REFRESH to widgetRefresh))
+             .build()
+ 
+         workManager.enqueueUniqueWork(
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index e32aefa..68273dd 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -85,6 +85,7 @@
+     <string name="history_range_90d">90d</string>
+     <string name="history_range_365d">1a</string>
+     <string name="history_range_all">Todo</string>
++    <string name="history_range_load_error">No se pudo ampliar el historial. Intenta otra vez.</string>
+     <string name="history_incomplete_notice">Historial disponible: %1$d de %2$d días solicitados.</string>
+     <string name="history_loading_range">Cargando historial…</string>
+     <string name="history_stat_min">Mínimo</string>
+diff --git a/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt b/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt
+index 40b02fe..b8662ec 100644
+--- a/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt
++++ b/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt
+@@ -156,6 +156,20 @@ class BrokerMiniGameUpgradeTest {
+         assertTrue(summaries.first { it.slotId == 2 }.isOccupied)
+         assertFalse(summaries.first { it.slotId == 1 }.isOccupied)
+ 
++        val queuedWrites = mutableListOf<Runnable>()
++        val delayedWriter = java.util.concurrent.Executor { queuedWrites.add(it) }
++        BrokerSaveManager.enqueueAutosave(prefs, snap.copy(cash = 625.0), delayedWriter) { }
++        assertEquals(625.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
++        BrokerSaveManager.enqueueAutosave(prefs, snap.copy(cash = 700.0), delayedWriter) { }
++        assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
++        assertEquals(700.0, BrokerSaveManager.getSlotSummary(prefs, SAVE_SLOT_AUTO).cash, 0.001)
++        // Simulate recreation before the queued disk writes execute.
++        queuedWrites.first().run()
++        assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
++        BrokerSaveManager.deleteSlot(prefs, SAVE_SLOT_AUTO)
++        queuedWrites.last().run()
++        assertNull(BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO))
++
+         BrokerSaveManager.deleteSlot(prefs, 2)
+         assertNull(BrokerSaveManager.loadSnapshot(prefs, 2))
+ 
+diff --git a/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt b/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt
+index 7eaa739..4ac9018 100644
+--- a/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt
++++ b/app/src/test/java/com/example/RatesFreshnessAndProvenanceTest.kt
+@@ -52,6 +52,40 @@ class RatesFreshnessAndProvenanceTest {
+         database.close()
+     }
+ 
++    @Test
++    fun `rejected fallback reports failure with fresh cached rates and keeps its last success`() = runTest {
++        val harness = createTestPrefsHarness(context, backgroundScope, "rejected_fallback")
++        harness.preferencesStore.setIncludeBccOfficial(false)
++        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, HavanaTime.ZONE_ID)
++        var fail = false
++        val api = FakeTasasCupApiDataSource(ratesHandler = { _, _, _ ->
++            if (fail) throw IOException("API down")
++            sampleWorkerResult(snapshot = sampleSnapshot(timestamp = now, usdCup = 380.0, formalRates = emptyList()))
++        })
++        val repo = RatesRepository(
++            dao = database.tasasDao(),
++            preferencesStore = harness.preferencesStore,
++            apiDataSource = api,
++            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) {
++                FetchOutcome.Success(snapshot = sampleSnapshot(DataSourceType.CUBADIVISAS,
++                    now.minusHours(1), usdCup = 365.0, formalRates = emptyList()))
++            },
++            bccDataSource = null,
++            widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
++            clockMillis = { now.toInstant().toEpochMilli() }
++        )
++        assertTrue(repo.syncRates(true) is SyncResult.Updated)
++        val success = harness.preferencesStore.getPreferencesOnce().workerLastSuccessfulFetchMillis
++        fail = true
++        val result = repo.syncRates(true) as SyncResult.Failure
++        assertTrue(result.hasCachedData)
++        val bundle = repo.observeLatestRates().first()!!
++        assertEquals(380.0, bundle.informal.first { it.code == "USD" }.cup, 0.001)
++        assertEquals(ApiDataStatus.DEGRADED, bundle.apiStatus)
++        assertFalse(bundle.isStale)
++        assertEquals(success, harness.preferencesStore.getPreferencesOnce().workerLastSuccessfulFetchMillis)
++    }
++
+     @Test
+     fun `cubadivisas fallback computes real stale flag from publication age instead of hardcoding false`() = runTest {
+         val harness = createTestPrefsHarness(context, backgroundScope, "cd_stale_age")
+diff --git a/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt b/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt
+index 67b799c..dbc7cfc 100644
+--- a/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt
++++ b/app/src/test/java/com/example/RatesRepositoryRegressionTest.kt
+@@ -303,7 +303,7 @@ class RatesRepositoryRegressionTest {
+         val api = FakeTasasCupApiDataSource(
+             ratesHandler = { _, _, _ ->
+                 sampleWorkerResult(
+-                    snapshot = sampleSnapshot(usdCup = 970.0, formalRates = emptyList()),
++                    snapshot = sampleSnapshot(usdCup = 970.0, timestamp = java.time.Instant.ofEpochMilli(nowMillis).atZone(HavanaTime.ZONE_ID), formalRates = emptyList()),
+                     refreshIntervalSeconds = 1200,
+                     lastSuccessfulFetchMillis = nowMillis
+                 )
+diff --git a/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt b/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt
+index eb673a5..0ac7d59 100644
+--- a/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt
++++ b/app/src/test/java/com/example/RoomMigrationAndConcurrencyTest.kt
+@@ -4,6 +4,9 @@ import android.content.Context
+ import androidx.room.Room
+ import androidx.test.core.app.ApplicationProvider
+ import com.example.data.local.db.TasasDatabase
++import com.example.data.local.db.RateSnapshotEntity
++import com.example.data.local.db.RateEntryEntity
++import com.example.ui.viewmodel.coveredHistoryDays
+ import com.example.data.remote.source.WorkerHistoryPayload
+ import com.example.data.repository.RatesRepository
+ import com.example.data.repository.WidgetUpdater
+@@ -47,6 +50,44 @@ class RoomMigrationAndConcurrencyTest {
+         database.close()
+     }
+ 
++    @Test
++    fun `history projection ignores inferior source without deleting raw observations and counts per currency`() = runTest {
++        val harness = createTestPrefsHarness(context, backgroundScope, "history_projection")
++        val dao = database.tasasDao()
++        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, HavanaTime.ZONE_ID)
++        suspend fun insert(code: String, value: Double, date: ZonedDateTime, source: DataSourceType) {
++            val ms = date.toInstant().toEpochMilli()
++            dao.insertFullSnapshot(
++                RateSnapshotEntity(source = source.id, fetchedAtEpochMillis = ms,
++                    informalTimestampEpochMillis = ms, formalTimestampEpochMillis = null,
++                    isInformalApproximate = false, isFormalApproximate = false),
++                listOf(RateEntryEntity(snapshotId = 0, code = code, name = code, cup = value,
++                    delta24h = null, timestampEpochMillis = ms, source = source.id, isApproximateTimestamp = false)),
++                emptyList()
++            )
++        }
++        insert("USD", 999.0, now.minusDays(1), DataSourceType.CUBADIVISAS)
++        insert("USD", 370.0, now.minusDays(1), DataSourceType.API)
++        insert("USD", 371.0, now.minusDays(1).plusHours(1), DataSourceType.API)
++        insert("USD", 380.0, now, DataSourceType.API)
++        insert("EUR", 400.0, now, DataSourceType.API)
++        val repo = RatesRepository(
++            dao = dao, preferencesStore = harness.preferencesStore,
++            apiDataSource = FakeTasasCupApiDataSource(ratesHandler = { _, _, _ -> error("unused") }),
++            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
++            bccDataSource = null, widgetUpdater = object : WidgetUpdater { override suspend fun updateAllWidgets() = Unit },
++            clockMillis = { now.toInstant().toEpochMilli() }
++        )
++        val usd = repo.observeHistoryForCurrency("USD").first()
++        assertEquals(listOf(370.0, 371.0, 380.0), usd.map { it.cup })
++        assertEquals(4, dao.observeHistoryForCurrency("USD").first().size)
++        val multi = repo.observeMultiCurrencyHistory(listOf("USD", "EUR")).first()
++        val start = now.minusDays(2).toInstant().toEpochMilli()
++        val end = now.toInstant().toEpochMilli()
++        assertEquals(2, coveredHistoryDays(multi.getValue("USD"), start, end))
++        assertEquals(1, coveredHistoryDays(multi.getValue("EUR"), start, end))
++    }
++
+     @Test
+     fun `concurrent syncRates and syncHistoryForRange do not create duplicate history points`() = runTest {
+         val harness = createTestPrefsHarness(context, backgroundScope, "concurrency_dedup")
+diff --git a/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt b/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt
+index 1749ae6..9ee4f16 100644
+--- a/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt
++++ b/app/src/test/java/com/example/SyncRatesWorkerAndWidgetTest.kt
+@@ -15,7 +15,6 @@ import com.example.ui.viewmodel.HomeViewModel
+ import com.example.util.Formatters
+ import com.example.util.HavanaTime
+ import com.example.widget.WidgetLayoutBucket
+-import com.example.widget.WidgetRefreshCoordinator
+ import com.example.widget.WidgetUiData
+ import com.example.widget.buildOrderedRates
+ import com.example.widget.computeWidgetTypeScale
+@@ -97,7 +96,8 @@ class SyncRatesWorkerAndWidgetTest {
+             preferencesStore = harness.preferencesStore,
+             widgetUpdater = updater,
+             forceRefresh = true,
+-            runAttemptCount = 0
++            runAttemptCount = 0,
++            widgetRefresh = true
+         )
+         assertEquals(ListenableWorker.Result.retry(), attempt0)
+         assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
+@@ -117,7 +117,8 @@ class SyncRatesWorkerAndWidgetTest {
+             preferencesStore = harness.preferencesStore,
+             widgetUpdater = updater,
+             forceRefresh = true,
+-            runAttemptCount = SyncRatesWorker.MAX_RETRY_ATTEMPTS
++            runAttemptCount = SyncRatesWorker.MAX_RETRY_ATTEMPTS,
++            widgetRefresh = true
+         )
+         assertEquals(ListenableWorker.Result.failure(), attemptExhausted)
+         assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
+@@ -125,45 +126,42 @@ class SyncRatesWorkerAndWidgetTest {
+     }
+ 
+     @Test
+-    fun `widget refresh coordinator always clears loading indicator on success error and cancellation`() = runTest {
+-        val loadingHistory = mutableListOf<Boolean>()
+-        var updateCalls = 0
+-
+-        WidgetRefreshCoordinator.runRefresh(
+-            setWidgetLoading = { loadingHistory += it },
+-            updateWidgets = { updateCalls++ },
+-            syncAction = { /* ok */ }
+-        )
+-        assertEquals(listOf(true, false), loadingHistory)
+-        assertEquals(2, updateCalls)
+-
+-        loadingHistory.clear()
+-        var threwSyncError = false
+-        try {
+-            WidgetRefreshCoordinator.runRefresh(
+-                setWidgetLoading = { loadingHistory += it },
+-                updateWidgets = { throw RuntimeException("Widget crash") },
+-                syncAction = { throw IOException("Sync crash") }
+-            )
+-        } catch (_: IOException) {
+-            threwSyncError = true
++    fun `widget worker owns loading and periodic worker cannot clear it`() = runTest {
++        val harness = createTestPrefsHarness(context, backgroundScope, "widget_owner")
++        harness.preferencesStore.setIncludeBccOfficial(false)
++        var cancel = false
++        val api = FakeTasasCupApiDataSource(ratesHandler = { _, _, _ ->
++            if (cancel) throw CancellationException("cancel")
++            sampleWorkerResult()
++        })
++        val updater = object : WidgetUpdater {
++            override suspend fun updateAllWidgets() = Unit
+         }
+-        assertTrue(threwSyncError)
+-        assertEquals(listOf(true, false), loadingHistory)
+-
+-        loadingHistory.clear()
+-        var threwCancel = false
++        val repo = RatesRepository(
++            dao = database.tasasDao(),
++            preferencesStore = harness.preferencesStore,
++            apiDataSource = api,
++            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
++            bccDataSource = null,
++            widgetUpdater = updater
++        )
++        harness.preferencesStore.setWidgetLoading(true)
++        SyncRatesWorker.runSyncWork(repo, harness.preferencesStore, updater, true, 0, widgetRefresh = false)
++        assertTrue(harness.preferencesStore.isWidgetLoadingFlow.first())
++        var scheduled = 0
++        SyncRatesWorker.runSyncWork(repo, harness.preferencesStore, updater, true, 0,
++            widgetRefresh = true, scheduleWidgetRepaint = { scheduled++ })
++        assertEquals(1, scheduled)
++        assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
++        cancel = true
++        var cancelled = false
+         try {
+-            WidgetRefreshCoordinator.runRefresh(
+-                setWidgetLoading = { loadingHistory += it },
+-                updateWidgets = { },
+-                syncAction = { throw CancellationException("User cancelled") }
+-            )
++            SyncRatesWorker.runSyncWork(repo, harness.preferencesStore, updater, true, 0, widgetRefresh = true)
+         } catch (_: CancellationException) {
+-            threwCancel = true
++            cancelled = true
+         }
+-        assertTrue(threwCancel)
+-        assertEquals(listOf(true, false), loadingHistory)
++        assertTrue(cancelled)
++        assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
+     }
+ 
+     @Test

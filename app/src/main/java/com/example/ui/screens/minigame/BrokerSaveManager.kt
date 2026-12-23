@@ -4,7 +4,6 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -18,7 +17,6 @@ internal const val KEY_SHOW_SMA = "broker_show_sma"
 internal const val KEY_CANDLE_WINDOW = "broker_candle_window"
 private const val KEY_SAVE_PREFIX = "broker_save_slot_"
 private const val SAVE_SCHEMA_VERSION = 2
-private val HAVANA_ZONE: ZoneId = ZoneId.of("America/Havana")
 private val SAVE_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("dd/MM HH:mm", Locale.forLanguageTag("es"))
 
@@ -48,20 +46,33 @@ internal data class SaveSlotSummary(
 internal object BrokerSaveManager {
     private val saveLock = Any()
     private val autoWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val autoGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val pendingLock = Any()
+    private class PendingAutosave(val snapshot: GameSnapshot)
+    private val pending = mutableMapOf<SharedPreferences, PendingAutosave>()
 
-    /** Queue captures in submission order; stale pending generations never overwrite newer state. */
-    fun enqueueAutosave(prefs: SharedPreferences, snapshot: GameSnapshot, onFailure: () -> Unit) {
-        val generation = autoGeneration.incrementAndGet()
-        autoWriter.execute {
+    /** Publish the latest capture immediately, while keeping serialization and disk IO off UI. */
+    fun enqueueAutosave(
+        prefs: SharedPreferences,
+        snapshot: GameSnapshot,
+        writer: java.util.concurrent.Executor = autoWriter,
+        onFailure: () -> Unit
+    ) {
+        val capture = PendingAutosave(snapshot)
+        synchronized(pendingLock) { pending[prefs] = capture }
+        writer.execute {
             val success = synchronized(saveLock) {
-                if (generation != autoGeneration.get()) true
-                else saveSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
+                if (synchronized(pendingLock) { pending[prefs] !== capture }) true
+                else {
+                    val written = writeSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
+                    if (written) synchronized(pendingLock) {
+                        if (pending[prefs] === capture) pending.remove(prefs)
+                    }
+                    written
+                }
             }
             if (!success) onFailure()
         }
     }
-
 
     private fun slotKey(slotId: Int): String = "$KEY_SAVE_PREFIX$slotId"
 
@@ -94,30 +105,40 @@ internal object BrokerSaveManager {
         prefs.edit().putInt(KEY_CANDLE_WINDOW, safe).apply()
     }
 
-    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean = synchronized(saveLock) {
+    private fun writeSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean =
         runCatching {
             val encoded = encodeSnapshot(snapshot)
             prefs.edit().putString(slotKey(slotId), encoded).commit()
         }.getOrDefault(false)
+
+    fun saveSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean = synchronized(saveLock) {
+        if (slotId == SAVE_SLOT_AUTO) synchronized(pendingLock) { pending.remove(prefs) }
+        writeSnapshot(prefs, slotId, snapshot)
     }
 
+    private fun pendingSnapshot(prefs: SharedPreferences, slotId: Int): GameSnapshot? =
+        if (slotId == SAVE_SLOT_AUTO) synchronized(pendingLock) { pending[prefs]?.snapshot } else null
+
     fun loadSnapshot(prefs: SharedPreferences, slotId: Int): GameSnapshot? {
+        pendingSnapshot(prefs, slotId)?.let { return it }
         val raw = prefs.getString(slotKey(slotId), null) ?: return null
         return decodeSnapshot(raw)
     }
 
     fun deleteSlot(prefs: SharedPreferences, slotId: Int) = synchronized(saveLock) {
-        if (slotId == SAVE_SLOT_AUTO) autoGeneration.incrementAndGet()
+        if (slotId == SAVE_SLOT_AUTO) synchronized(pendingLock) { pending.remove(prefs) }
         prefs.edit().remove(slotKey(slotId)).apply()
     }
 
     fun getSlotSummary(prefs: SharedPreferences, slotId: Int): SaveSlotSummary {
-        val raw = prefs.getString(slotKey(slotId), null)
-        if (raw.isNullOrBlank()) {
-            return SaveSlotSummary(slotId = slotId, isOccupied = false, isCorrupted = false)
+        val decoded = pendingSnapshot(prefs, slotId) ?: run {
+            val raw = prefs.getString(slotKey(slotId), null)
+            if (raw.isNullOrBlank()) {
+                return SaveSlotSummary(slotId = slotId, isOccupied = false, isCorrupted = false)
+            }
+            decodeSnapshot(raw)
+                ?: return SaveSlotSummary(slotId = slotId, isOccupied = true, isCorrupted = true)
         }
-        val decoded = decodeSnapshot(raw)
-            ?: return SaveSlotSummary(slotId = slotId, isOccupied = true, isCorrupted = true)
         return SaveSlotSummary(
             slotId = slotId,
             isOccupied = true,

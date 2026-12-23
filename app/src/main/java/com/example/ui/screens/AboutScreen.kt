@@ -107,7 +107,6 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.domain.model.AppUpdateState
-import com.example.ui.components.AppUpdateCard
 import com.example.ui.components.PolygonShape
 import com.example.ui.components.RotatedPolygonShape
 import com.example.ui.components.TopFixedBlurredHeader
@@ -790,17 +789,6 @@ fun AboutScreen(
                     }
                 }
             }
-
-            // Bloque de comprobación manual de actualizaciones desde GitHub Releases
-            AppUpdateCard(
-                updateState = updateState,
-                onCheckForUpdates = onCheckForUpdates,
-                onDownloadUpdate = onDownloadUpdate,
-                onCancelDownload = onCancelUpdateDownload,
-                onInstallApk = onInstallUpdate,
-                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                onRefreshInstallPermission = onRefreshInstallPermission
-            )
 
             // Bloque inferior de transparencia y caché
             Column(

@@ -13,6 +13,7 @@ import com.example.domain.model.AppUpdateErrorKind
 import com.example.domain.model.AppUpdateState
 import com.example.domain.model.GitHubReleaseInfo
 import com.example.domain.model.SemVer
+import com.example.domain.model.ReleaseVersion
 import com.example.domain.model.UpdateChannel
 import com.example.util.ApkShareHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -73,20 +74,69 @@ class AppUpdateManager(
     )
 
     private val operationMutex = Mutex()
+    private val preferences = context.getSharedPreferences("app_update_preferences", Context.MODE_PRIVATE)
+    private val _channel = MutableStateFlow(UpdateChannel.STABLE)
+    val channel = _channel.asStateFlow()
+    private val _automatic = MutableStateFlow(preferences.getBoolean("automatic", true))
+    val automatic = _automatic.asStateFlow()
+    private val _lastCheck = MutableStateFlow(preferences.getLong("last_check", 0L))
+    val lastCheck = _lastCheck.asStateFlow()
+    fun setAutomatic(enabled: Boolean) {
+        preferences.edit().putBoolean("automatic", enabled).apply()
+        _automatic.value = enabled
+    }
+    suspend fun changeChannel(value: UpdateChannel) {
+        if (value != UpdateChannel.STABLE || !operationMutex.tryLock()) return
+        try {
+            preferences.edit().putString("channel", UpdateChannel.STABLE.wireValue).remove("last_check").apply()
+            _lastCheck.value = 0L
+            _channel.value = UpdateChannel.STABLE
+            _state.value = AppUpdateState.Idle
+            clearCachedReleaseMeta()
+            cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+        } finally { operationMutex.unlock() }
+        checkForUpdates()
+    }
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
     private val _autoInstallRequests = MutableSharedFlow<File>(extraBufferCapacity = 1)
     val autoInstallRequests: SharedFlow<File> = _autoInstallRequests.asSharedFlow()
 
+    suspend fun restoreCachedUpdateIfValid() {
+        if (operationMutex.isLocked) return
+        operationMutex.withLock {
+            val installedCode = currentVersionCodeProvider()
+            val cached = loadVerifiedCachedUpdate(installedCode)
+            if (cached != null) {
+                if (_state.value is AppUpdateState.Idle || _state.value is AppUpdateState.Error) {
+                    _state.value = AppUpdateState.ReadyToInstall(
+                        release = cached.first,
+                        apkFile = cached.second,
+                        canInstallPackages = canInstallPackages()
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun cleanupAfterInstall(installedVersionCode: Long) = withContext(ioDispatcher) {
+        val cachedCode = preferences.getLong(KEY_CACHED_VERSION_CODE, 0L)
+        if (cachedCode in 1..installedVersionCode) {
+            clearCachedReleaseMeta()
+            cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+        }
+    }
+
     suspend fun checkForUpdates() {
         if (operationMutex.isLocked) return
         operationMutex.withLock {
+            val previousState = _state.value
             _state.value = AppUpdateState.Checking
             try {
-                val release = releaseDataSource.fetchLatestRelease(expectedChannel = expectedChannel)
+                val release = releaseDataSource.fetchLatestRelease(expectedChannel = channel.value)
                 val manifest = release.manifest
-                if (manifest == null || manifest.applicationId != expectedPackageName) {
+                if (manifest != null && manifest.applicationId != expectedPackageName) {
                     _state.value = AppUpdateState.Error(
                         message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
                         release = null,
@@ -96,33 +146,54 @@ class AppUpdateManager(
                     return@withLock
                 }
 
+                val checkedAt = System.currentTimeMillis()
+                preferences.edit().putLong("last_check", checkedAt).apply()
+                _lastCheck.value = checkedAt
                 val currentVersionStr = currentVersionProvider()
                 val installedCode = currentVersionCodeProvider()
                 val isNewer = isReleaseNewer(release, currentVersionStr, installedCode)
                 if (!isNewer) {
-                    cleanupObsoleteFiles(keepFile = null)
+                    clearCachedReleaseMeta()
+                    cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
                     _state.value = AppUpdateState.UpToDate(currentVersionStr)
                     return@withLock
                 }
 
                 val existingApk = findVerifiedCachedApk(release, installedCode)
                 if (existingApk != null) {
-                    cleanupObsoleteFiles(keepFile = existingApk)
+                    saveCachedReleaseMeta(release, existingApk)
+                    cleanupObsoleteFiles(keepFile = existingApk, keepPartBase = null)
                     _state.value = AppUpdateState.ReadyToInstall(
                         release = release,
                         apkFile = existingApk,
                         canInstallPackages = canInstallPackages()
                     )
                 } else {
-                    cleanupObsoleteFiles(keepFile = null)
-                    _state.value = AppUpdateState.UpdateAvailable(release)
+                    val asset = release.apkAsset
+                    val target = asset?.let { targetApkFile(release, it.name) }
+                    val partial = if (asset != null && target != null) {
+                        withContext(ioDispatcher) { releaseDataSource.partialDownloadBytes(asset, target) }
+                    } else 0L
+                    cleanupObsoleteFiles(keepFile = null, keepPartBase = target.takeIf { partial > 0L })
+                    _state.value = AppUpdateState.UpdateAvailable(release = release, partialBytes = partial)
                 }
             } catch (ce: CancellationException) {
                 if (_state.value is AppUpdateState.Checking) {
-                    _state.value = AppUpdateState.Idle
+                    _state.value = previousState
                 }
                 throw ce
             } catch (aue: AppUpdateException) {
+                if (aue.kind == AppUpdateErrorKind.NETWORK) {
+                    val cached = loadVerifiedCachedUpdate(currentVersionCodeProvider())
+                    if (cached != null) {
+                        _state.value = AppUpdateState.ReadyToInstall(
+                            release = cached.first,
+                            apkFile = cached.second,
+                            canInstallPackages = canInstallPackages()
+                        )
+                        return@withLock
+                    }
+                }
                 _state.value = AppUpdateState.Error(
                     message = errorMessageFor(aue.kind),
                     release = null,
@@ -130,6 +201,15 @@ class AppUpdateManager(
                     errorKind = aue.kind
                 )
             } catch (_: Throwable) {
+                val cached = loadVerifiedCachedUpdate(currentVersionCodeProvider())
+                if (cached != null) {
+                    _state.value = AppUpdateState.ReadyToInstall(
+                        release = cached.first,
+                        apkFile = cached.second,
+                        canInstallPackages = canInstallPackages()
+                    )
+                    return@withLock
+                }
                 _state.value = AppUpdateState.Error(
                     message = errorMessageFor(AppUpdateErrorKind.NETWORK),
                     release = null,
@@ -141,31 +221,44 @@ class AppUpdateManager(
     }
 
     suspend fun downloadUpdate() {
-        val release = when (val current = _state.value) {
+        if (!operationMutex.tryLock()) return
+        try {
+            val release = when (val current = _state.value) {
             is AppUpdateState.UpdateAvailable -> current.release
             is AppUpdateState.Error -> current.release
             is AppUpdateState.ReadyToInstall -> current.release
             else -> null
         } ?: return
         val asset = release.apkAsset ?: return
-        if (operationMutex.isLocked) return
-
-        operationMutex.withLock {
+        run {
             val targetFile = targetApkFile(release, asset.name)
+            val initialPartial = withContext(ioDispatcher) { releaseDataSource.partialDownloadBytes(asset, targetFile) }
+            var restartedFromZero = false
             _state.value = AppUpdateState.Downloading(
                 release = release,
-                downloadedBytes = 0L,
-                totalBytes = asset.sizeBytes.takeIf { it > 0L }
+                downloadedBytes = initialPartial,
+                totalBytes = asset.sizeBytes.takeIf { it > 0L },
+                restartedFromZero = false
             )
             try {
                 releaseDataSource.downloadApk(
                     asset = asset,
-                    targetFile = targetFile
+                    targetFile = targetFile,
+                    onRestartedFromZero = {
+                        restartedFromZero = true
+                        _state.value = AppUpdateState.Downloading(
+                            release = release,
+                            downloadedBytes = 0L,
+                            totalBytes = asset.sizeBytes.takeIf { it > 0L },
+                            restartedFromZero = true
+                        )
+                    }
                 ) { downloaded, total ->
                     _state.value = AppUpdateState.Downloading(
                         release = release,
                         downloadedBytes = downloaded,
-                        totalBytes = total
+                        totalBytes = total,
+                        restartedFromZero = restartedFromZero
                     )
                 }
 
@@ -179,22 +272,28 @@ class AppUpdateManager(
                         installedVersionCode = installedCode,
                         requireStrictlyNewerVersionCode = true,
                         expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
-                        expectedVersionCodeFromManifest = release.manifest?.versionCode,
-                        expectedVersionNameFromManifest = release.manifest?.versionName
+                        expectedVersionCodeFromManifest = release.versionCode,
+                        expectedVersionNameFromManifest = release.manifest?.versionName ?: release.tagName.removePrefix("v")
                     )
                 }
                 if (verification is ApkVerificationResult.Invalid) {
-                    withContext(ioDispatcher) { targetFile.delete() }
+                    withContext(ioDispatcher) {
+                        targetFile.delete()
+                        releaseDataSource.clearPartialDownload(targetFile)
+                    }
+                    clearCachedReleaseMeta()
                     _state.value = AppUpdateState.Error(
                         message = errorMessageFor(verification.kind),
                         release = release,
                         isDownloadError = true,
-                        errorKind = verification.kind
+                        errorKind = verification.kind,
+                        partialBytes = 0L
                     )
-                    return@withLock
+                    return@run
                 }
 
-                cleanupObsoleteFiles(keepFile = targetFile)
+                saveCachedReleaseMeta(release, targetFile)
+                cleanupObsoleteFiles(keepFile = targetFile, keepPartBase = null)
                 val canInstall = canInstallPackages()
                 _state.value = AppUpdateState.ReadyToInstall(
                     release = release,
@@ -206,27 +305,42 @@ class AppUpdateManager(
                 }
             } catch (ce: CancellationException) {
                 if (_state.value is AppUpdateState.Downloading) {
-                    _state.value = AppUpdateState.UpdateAvailable(release)
+                    val remaining = runCatching { releaseDataSource.partialDownloadBytes(asset, targetFile) }.getOrDefault(0L)
+                    _state.value = AppUpdateState.UpdateAvailable(release = release, partialBytes = remaining)
                 }
                 throw ce
             } catch (aue: AppUpdateException) {
-                withContext(ioDispatcher) { targetFile.delete() }
+                val isNetwork = aue.kind == AppUpdateErrorKind.NETWORK
+                val remaining = if (isNetwork) {
+                    withContext(ioDispatcher) { releaseDataSource.partialDownloadBytes(asset, targetFile) }
+                } else {
+                    withContext(ioDispatcher) {
+                        targetFile.delete()
+                        releaseDataSource.clearPartialDownload(targetFile)
+                    }
+                    0L
+                }
                 _state.value = AppUpdateState.Error(
                     message = errorMessageFor(aue.kind),
                     release = release,
                     isDownloadError = true,
-                    errorKind = aue.kind
+                    errorKind = aue.kind,
+                    partialBytes = remaining
                 )
             } catch (_: Throwable) {
-                withContext(ioDispatcher) { targetFile.delete() }
+                val remaining = withContext(ioDispatcher) {
+                    releaseDataSource.partialDownloadBytes(asset, targetFile)
+                }
                 _state.value = AppUpdateState.Error(
                     message = errorMessageFor(AppUpdateErrorKind.NETWORK),
                     release = release,
                     isDownloadError = true,
-                    errorKind = AppUpdateErrorKind.NETWORK
+                    errorKind = AppUpdateErrorKind.NETWORK,
+                    partialBytes = remaining
                 )
             }
         }
+        } finally { operationMutex.unlock() }
     }
 
     fun refreshInstallPermission() {
@@ -241,11 +355,22 @@ class AppUpdateManager(
 
     fun canInstallPackages(): Boolean = installPermissionChecker()
 
-    fun buildInstallIntent(apkFile: File): Intent {
+    suspend fun buildInstallIntent(apkFile: File): Intent = operationMutex.withLock {
+        withContext(ioDispatcher) {
+        val ready = _state.value as? AppUpdateState.ReadyToInstall
+            ?: error("No verified update ready")
+        require(ready.apkFile == apkFile && canInstallPackages())
+        val release = ready.release
+        require(channel.value == UpdateChannel.BETA || !release.isPrerelease)
+        val asset = requireNotNull(release.apkAsset)
+        require(apkVerifier.verify(apkFile, expectedPackageName, asset.sizeBytes, asset.sha256,
+            currentVersionCodeProvider(), true, release.manifest?.signingCertificateSha256,
+            release.versionCode, release.manifest?.versionName ?: release.tagName.removePrefix("v")) is ApkVerificationResult.Valid)
         val uri = ApkShareHelper.uriForApkFile(context, apkFile)
-        return Intent(Intent.ACTION_VIEW).apply {
+        Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, APK_MIME_TYPE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         }
     }
 
@@ -267,7 +392,9 @@ class AppUpdateManager(
     ): Boolean {
         val remoteVersionCode = release.versionCode
         if (remoteVersionCode != null && remoteVersionCode > 0L) {
-            return remoteVersionCode > installedVersionCode
+            val remote = ReleaseVersion.parse(release.tagName.removePrefix("v"))
+            val local = ReleaseVersion.parse(currentVersionStr)
+            return remoteVersionCode > installedVersionCode && (remote == null || local == null || remote >= local)
         }
         val currentSemVer = SemVer.parse(currentVersionStr)
         return currentSemVer == null || release.version > currentSemVer
@@ -295,8 +422,8 @@ class AppUpdateManager(
             installedVersionCode = installedVersionCode,
             requireStrictlyNewerVersionCode = true,
             expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
-            expectedVersionCodeFromManifest = release.manifest?.versionCode,
-            expectedVersionNameFromManifest = release.manifest?.versionName
+            expectedVersionCodeFromManifest = release.versionCode,
+            expectedVersionNameFromManifest = release.manifest?.versionName ?: release.tagName.removePrefix("v")
         )
         if (result is ApkVerificationResult.Valid) {
             file
@@ -306,12 +433,123 @@ class AppUpdateManager(
         }
     }
 
-    private suspend fun cleanupObsoleteFiles(keepFile: File?) = withContext(ioDispatcher) {
+    private fun saveCachedReleaseMeta(release: GitHubReleaseInfo, apkFile: File) {
+        val asset = release.apkAsset ?: return
+        val versionCode = release.versionCode ?: return
+        preferences.edit()
+            .putString(KEY_CACHED_TAG, release.tagName)
+            .putString(KEY_CACHED_NAME, release.name)
+            .putString(KEY_CACHED_BODY, release.body)
+            .putString(KEY_CACHED_HTML_URL, release.htmlUrl)
+            .putString(KEY_CACHED_PUBLISHED_AT, release.publishedAt)
+            .putString(KEY_CACHED_ASSET_NAME, asset.name)
+            .putString(KEY_CACHED_ASSET_URL, asset.downloadUrl)
+            .putLong(KEY_CACHED_ASSET_SIZE, asset.sizeBytes)
+            .putString(KEY_CACHED_ASSET_SHA256, asset.sha256)
+            .putLong(KEY_CACHED_VERSION_CODE, versionCode)
+            .putString(KEY_CACHED_CHANNEL, release.channel.wireValue)
+            .putBoolean(KEY_CACHED_PRERELEASE, release.isPrerelease)
+            .putString(KEY_CACHED_APK_PATH, apkFile.absolutePath)
+            .apply()
+    }
+
+    private fun clearCachedReleaseMeta() {
+        preferences.edit()
+            .remove(KEY_CACHED_TAG)
+            .remove(KEY_CACHED_NAME)
+            .remove(KEY_CACHED_BODY)
+            .remove(KEY_CACHED_HTML_URL)
+            .remove(KEY_CACHED_PUBLISHED_AT)
+            .remove(KEY_CACHED_ASSET_NAME)
+            .remove(KEY_CACHED_ASSET_URL)
+            .remove(KEY_CACHED_ASSET_SIZE)
+            .remove(KEY_CACHED_ASSET_SHA256)
+            .remove(KEY_CACHED_VERSION_CODE)
+            .remove(KEY_CACHED_CHANNEL)
+            .remove(KEY_CACHED_PRERELEASE)
+            .remove(KEY_CACHED_APK_PATH)
+            .apply()
+    }
+
+    private suspend fun loadVerifiedCachedUpdate(installedVersionCode: Long): Pair<GitHubReleaseInfo, File>? =
+        withContext(ioDispatcher) {
+            val tag = preferences.getString(KEY_CACHED_TAG, null) ?: return@withContext null
+            val semVer = SemVer.parse(tag) ?: return@withContext null
+            val versionCode = preferences.getLong(KEY_CACHED_VERSION_CODE, 0L)
+            val assetName = preferences.getString(KEY_CACHED_ASSET_NAME, null) ?: return@withContext null
+            val assetUrl = preferences.getString(KEY_CACHED_ASSET_URL, null) ?: return@withContext null
+            val assetSize = preferences.getLong(KEY_CACHED_ASSET_SIZE, 0L)
+            val assetSha = preferences.getString(KEY_CACHED_ASSET_SHA256, null)
+            val cachedChannel = UpdateChannel.fromWire(preferences.getString(KEY_CACHED_CHANNEL, null))
+                ?: UpdateChannel.STABLE
+            val isPrerelease = preferences.getBoolean(KEY_CACHED_PRERELEASE, false)
+            if (isPrerelease && channel.value != UpdateChannel.BETA) {
+                return@withContext null
+            }
+            if (versionCode <= installedVersionCode) {
+                clearCachedReleaseMeta()
+                cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                return@withContext null
+            }
+            val updatesDir = File(context.cacheDir, APK_UPDATES_DIR)
+            val storedPath = preferences.getString(KEY_CACHED_APK_PATH, null)
+            val file = storedPath?.let(::File) ?: return@withContext null
+            val inUpdatesDir = runCatching {
+                file.canonicalPath.startsWith(updatesDir.canonicalPath + File.separator)
+            }.getOrDefault(false)
+            if (!inUpdatesDir || !file.exists() || !file.isFile) {
+                clearCachedReleaseMeta()
+                return@withContext null
+            }
+            val verification = apkVerifier.verify(
+                apkFile = file,
+                expectedPackageName = expectedPackageName,
+                expectedSizeBytes = assetSize,
+                expectedSha256 = assetSha,
+                installedVersionCode = installedVersionCode,
+                requireStrictlyNewerVersionCode = true,
+                expectedSigningCertSha256FromManifest = null,
+                expectedVersionCodeFromManifest = versionCode,
+                expectedVersionNameFromManifest = tag.removePrefix("v")
+            )
+            if (verification !is ApkVerificationResult.Valid) {
+                runCatching { file.delete() }
+                clearCachedReleaseMeta()
+                return@withContext null
+            }
+            val info = GitHubReleaseInfo(
+                tagName = tag,
+                version = semVer,
+                name = preferences.getString(KEY_CACHED_NAME, null).orEmpty().ifBlank { tag },
+                body = preferences.getString(KEY_CACHED_BODY, null).orEmpty(),
+                htmlUrl = preferences.getString(KEY_CACHED_HTML_URL, null)
+                    .orEmpty()
+                    .ifBlank { "${GitHubReleaseDataSource.RELEASES_PAGE_URL}/tag/$tag" },
+                publishedAt = preferences.getString(KEY_CACHED_PUBLISHED_AT, null),
+                apkAsset = com.example.domain.model.GitHubApkAsset(
+                    name = assetName,
+                    downloadUrl = assetUrl,
+                    sizeBytes = assetSize,
+                    sha256 = assetSha
+                ),
+                versionCode = versionCode,
+                channel = cachedChannel,
+                isPrerelease = isPrerelease
+            )
+            info to file
+        }
+
+    private suspend fun cleanupObsoleteFiles(keepFile: File?, keepPartBase: File?) = withContext(ioDispatcher) {
         val updatesDir = File(context.cacheDir, APK_UPDATES_DIR)
         if (!updatesDir.exists() || !updatesDir.isDirectory) return@withContext
         val keepPath = keepFile?.canonicalPath
+        val keepPartPath = keepPartBase?.let { File(updatesDir, "${it.name}.part").canonicalPath }
+        val keepMetaPath = keepPartBase?.let { File(updatesDir, "${it.name}.part.meta").canonicalPath }
         updatesDir.listFiles().orEmpty().forEach { entry ->
-            if (entry.isFile && (entry.name.endsWith(".part") || entry.canonicalPath != keepPath)) {
+            if (!entry.isFile) return@forEach
+            val path = entry.canonicalPath
+            val keepThis = path == keepPath || path == keepPartPath || path == keepMetaPath
+            if (!keepThis) {
                 runCatching { entry.delete() }
             }
         }
@@ -331,5 +569,18 @@ class AppUpdateManager(
     companion object {
         private const val APK_UPDATES_DIR = "apk_updates"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+        private const val KEY_CACHED_TAG = "cached_release_tag"
+        private const val KEY_CACHED_NAME = "cached_release_name"
+        private const val KEY_CACHED_BODY = "cached_release_body"
+        private const val KEY_CACHED_HTML_URL = "cached_release_html_url"
+        private const val KEY_CACHED_PUBLISHED_AT = "cached_release_published_at"
+        private const val KEY_CACHED_ASSET_NAME = "cached_release_asset_name"
+        private const val KEY_CACHED_ASSET_URL = "cached_release_asset_url"
+        private const val KEY_CACHED_ASSET_SIZE = "cached_release_asset_size"
+        private const val KEY_CACHED_ASSET_SHA256 = "cached_release_asset_sha256"
+        private const val KEY_CACHED_VERSION_CODE = "cached_release_version_code"
+        private const val KEY_CACHED_CHANNEL = "cached_release_channel"
+        private const val KEY_CACHED_PRERELEASE = "cached_release_prerelease"
+        private const val KEY_CACHED_APK_PATH = "cached_release_apk_path"
     }
 }

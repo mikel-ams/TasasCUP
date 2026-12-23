@@ -85,6 +85,7 @@
     <string name="history_range_90d">90d</string>
     <string name="history_range_365d">1a</string>
     <string name="history_range_all">Todo</string>
+    <string name="history_range_load_error">No se pudo ampliar el historial. Intenta otra vez.</string>
     <string name="history_incomplete_notice">Historial disponible: %1$d de %2$d días solicitados.</string>
     <string name="history_loading_range">Cargando historial…</string>
     <string name="history_stat_min">Mínimo</string>
@@ -469,6 +470,7 @@
     <string name="cd_refresh">Actualizar tasas</string>
     <string name="cd_toolbar_actions">Acciones rápidas</string>
     <string name="share_summary_template">elCAMBIO (%1$s · %2$s):\n%3$s</string>
+    <string name="share_summary_source_footer">Fuente: %1$s</string>
     <string name="home_skeleton_cd">Cargando tasas de referencia…</string>
 
     <!-- Actualizaciones desde GitHub Releases -->
@@ -499,4 +501,33 @@
     <string name="updates_error_compatibility">El APK no corresponde a elCAMBIO o es una versión anterior a la instalada.</string>
     <string name="updates_error_storage">No hay espacio suficiente para descargar la actualización.</string>
     <string name="updates_install_launch_error">No se pudo abrir el instalador de paquetes del sistema.</string>
+    <string name="updates_notification_title">Actualización de elCAMBIO disponible</string>
+    <string name="updates_auto">Buscar actualizaciones automáticamente</string>
+    <string name="updates_notification_permission">Permitir notificaciones de actualización</string>
+    <string name="updates_stable">Estable</string>
+    <string name="updates_beta">Beta</string>
+    <string name="updates_beta_confirm">Las versiones preliminares pueden contener errores. Puedes volver al canal estable sin desinstalar; no se instalarán versiones anteriores.</string>
+    <string name="updates_history">Registro de cambios</string>
+    <string name="updates_whats_new">Novedades de esta versión</string>
+    <string name="updates_history_empty">Registro no disponible.</string>
+    <string name="updates_view_details">Ver actualización</string>
+    <string name="updates_last_check">Última comprobación: %1$s</string>
+    <string name="updates_resume_button">Reanudar (%1$s)</string>
+    <string name="updates_restart_notice">No se pudo reanudar la descarga anterior; se reinició desde 0%.</string>
+    <string name="updates_later_button">Más tarde</string>
+    <string name="updates_modal_channel_stable">Estable</string>
+    <string name="updates_modal_channel_beta">Beta</string>
+    <string name="updates_modal_build">Build %1$d</string>
+    <string name="updates_modal_view_full_history">Ver historial completo</string>
+    <string name="updates_modal_cached_ready">Descarga verificada en caché. Lista para instalar cuando quieras.</string>
+    <string name="updates_installed_notification_title">elCAMBIO se actualizó a v%1$s</string>
+    <string name="updates_installed_notification_body">Toca para ver las novedades y el registro de cambios.</string>
+    <string name="updates_downloading_bytes">%1$s de %2$s (%3$d%%)</string>
+    <string name="updates_updated_banner_title">Actualizado a v%1$s</string>
+    <string name="updates_history_subtitle">Novedades y correcciones de cada versión.</string>
+    <string name="updates_history_current_badge">ACTUAL</string>
+    <string name="updates_history_previous_section">Versiones anteriores</string>
+    <string name="updates_history_close_cd">Cerrar registro de cambios</string>
+    <string name="updates_history_expand_cd">Mostrar detalles de la versión %1$s</string>
+    <string name="updates_history_collapse_cd">Ocultar detalles de la versión %1$s</string>
 </resources>

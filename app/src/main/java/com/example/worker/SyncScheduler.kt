@@ -47,7 +47,7 @@ class SyncScheduler @Inject constructor(
         )
     }
 
-    fun triggerImmediateSync(forceRefresh: Boolean = true) {
+    fun triggerImmediateSync(forceRefresh: Boolean = true, widgetRefresh: Boolean = false) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
@@ -55,7 +55,7 @@ class SyncScheduler @Inject constructor(
         val request = OneTimeWorkRequestBuilder<SyncRatesWorker>()
             .setConstraints(constraints)
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setInputData(workDataOf(SyncRatesWorker.KEY_FORCE_REFRESH to forceRefresh))
+            .setInputData(workDataOf(SyncRatesWorker.KEY_FORCE_REFRESH to forceRefresh, SyncRatesWorker.KEY_WIDGET_REFRESH to widgetRefresh))
             .build()
 
         workManager.enqueueUniqueWork(

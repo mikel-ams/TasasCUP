@@ -1,0 +1,1230 @@
+diff --git a/.github/workflows/android.yml b/.github/workflows/android.yml
+index 21e28ab..397b890 100644
+--- a/.github/workflows/android.yml
++++ b/.github/workflows/android.yml
+@@ -6,7 +6,7 @@ on:
+   push:
+     branches: [main]
+     tags:
+-      - 'v[0-9]+.[0-9]+.[0-9]+'
++      - 'v*'
+ 
+ permissions:
+   contents: read
+@@ -149,8 +149,11 @@ jobs:
+           retention-days: 14
+ 
+   release:
+-    name: Compilar, Verificar y Publicar Release Firmado
++    name: Compilar, Verificar y Preparar Borrador Firmado
+     needs: verify
++    concurrency:
++      group: elcambio-release-build
++      cancel-in-progress: false
+     if: startsWith(github.ref, 'refs/tags/v')
+     runs-on: ubuntu-latest
+     timeout-minutes: 20
+@@ -166,10 +169,12 @@ jobs:
+ 
+       - name: Validar versión SemVer, applicationId, versionName y versionCode
+         shell: bash
++        env:
++          GH_TOKEN: ${{ github.token }}
+         run: |
+           set -euo pipefail
+           TAG="${GITHUB_REF_NAME}"
+-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
++          if [[ ! "$TAG" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(beta|rc)\.(0|[1-9][0-9]*))?)$ ]]; then
+             echo "::error::El tag '$TAG' no cumple el formato SemVer vX.Y.Z"
+             exit 1
+           fi
+@@ -192,24 +197,34 @@ jobs:
+             exit 1
+           fi
+ 
+-          # Solo un 404 confirmado permite una primera publicación.
+-          PREV_RELEASE_JSON="$(mktemp)"
+-          trap 'rm -f "$PREV_RELEASE_JSON"' EXIT
+-          HTTP_STATUS="$(curl -sSL --retry 2 --max-time 30 -o "$PREV_RELEASE_JSON" -w '%{http_code}' \
+-            -H 'Accept: application/vnd.github+json' \
+-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest")"
+-          case "$HTTP_STATUS" in
+-            404) echo "::notice::No existe release estable previo." ;;
+-            200)
+-              PREV_MANIFEST_URL="$(jq -er '[.assets[] | select(.name == "update-manifest.json")] | if length == 1 then .[0].browser_download_url else error("manifest ausente o ambiguo") end' "$PREV_RELEASE_JSON")"
+-              PREV_VERSION_CODE="$(curl -fsSL --retry 2 --max-time 30 "$PREV_MANIFEST_URL" | jq -er '.versionCode | select(type == "number" and . > 0 and . == floor)')"
+-              if [[ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]]; then
+-                echo "::error::versionCode debe superar al último release estable."
+-                exit 1
+-              fi
+-              ;;
+-            *) echo "::error::No se pudo comprobar el release previo (HTTP $HTTP_STATUS)."; exit 1 ;;
+-          esac
++          # Inventario completo, también de betas y borradores. No reutilizar builds.
++          RELEASES_JSON="$(mktemp)"
++          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RELEASES_JSON"
++          jq -e 'type == "array" and all(.[]; type == "array")' "$RELEASES_JSON" >/dev/null
++          if jq -e --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | length > 0' "$RELEASES_JSON" >/dev/null; then
++            echo "::error::Ya existe una release o borrador para $TAG; no se reemplazan assets."
++            exit 1
++          fi
++          PREV_VERSION_CODE="$(jq -er '[.[][] | .name | capture(" — Build (?<code>[1-9][0-9]*)$").code | tonumber] | max // 0' "$RELEASES_JSON")"
++          if [[ "$(jq '[.[][]] | length' "$RELEASES_JSON")" != "$(jq '[.[][] | .name | select(test(" — Build [1-9][0-9]*$"))] | length' "$RELEASES_JSON")" ]]; then
++            echo "::error::Hay releases sin build canónico; auditar manualmente antes de continuar."
++            exit 1
++          fi
++          PREVIOUS_TAG="$(jq -r '[.[][] | select(.draft == false)] | sort_by(.name | capture(" — Build (?<code>[1-9][0-9]*)$").code | tonumber) | last | .tag_name // empty' "$RELEASES_JSON")"
++          echo "PREVIOUS_TAG=$PREVIOUS_TAG" >> "$GITHUB_ENV"
++          rm -f "$RELEASES_JSON"
++          if [[ "$VERSION_CODE" -le "$PREV_VERSION_CODE" || "$VERSION_CODE" -gt 2100000000 ]]; then
++            echo "::error::versionCode debe ser superior a todos los publicados y reservados."
++            exit 1
++          fi
++          cmp CHANGELOG.md app/src/main/assets/CHANGELOG.md
++          RELEASE_NOTES="$RUNNER_TEMP/elcambio-notes.md"
++          awk -v version="$VERSION_NAME" '
++            /^## / { if (found) exit; if (index($0, "## [" version "]") == 1) found=1; next }
++            found { print }
++          ' CHANGELOG.md > "$RELEASE_NOTES"
++          grep -qE '^[-*] ' "$RELEASE_NOTES" || { echo "::error::Faltan notas de cambios para $VERSION_NAME"; exit 1; }
++          echo "RELEASE_NOTES=$RELEASE_NOTES" >> "$GITHUB_ENV"
+ 
+           echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+@@ -289,13 +304,16 @@ jobs:
+           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+         run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
+ 
+-      - name: Verificar firma, certificado, generar SHA256SUMS.txt y update-manifest.json
++      - name: Verificar identidad, firma y SHA-256 del APK
+         shell: bash
+         env:
+           EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 }}
++          GH_TOKEN: ${{ github.token }}
+         run: |
+           set -euo pipefail
+-          APK_SOURCE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n1)"
++          mapfile -t APK_CANDIDATES < <(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk')
++          [[ "${#APK_CANDIDATES[@]}" == 1 ]] || { echo "::error::APK ambiguo o ausente"; exit 1; }
++          APK_SOURCE="${APK_CANDIDATES[0]}"
+           if [[ -z "$APK_SOURCE" || ! -f "$APK_SOURCE" ]]; then
+             echo "::error::No se encontró el APK release firmado."
+             exit 1
+@@ -341,53 +359,35 @@ jobs:
+             fi
+           fi
+ 
++          # Compare against the last public signed APK, even if no expected certificate secret is configured.
++          if [[ -n "${PREVIOUS_TAG:-}" ]]; then
++            PREV_DIR="$(mktemp -d)"
++            gh release download "$PREVIOUS_TAG" --pattern 'elCAMBIO_*.apk' --dir "$PREV_DIR"
++            mapfile -t PREVIOUS_APKS < <(find "$PREV_DIR" -maxdepth 1 -name '*.apk')
++            [[ "${#PREVIOUS_APKS[@]}" == 1 ]] || { echo "::error::APK anterior ambiguo"; exit 1; }
++            PREVIOUS_CERT="$("$APKSIGNER" verify --print-certs "${PREVIOUS_APKS[0]}" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\1/p' | head -n1 | tr -d ':' | tr 'A-F' 'a-f')"
++            [[ -n "$PREVIOUS_CERT" && "$PREVIOUS_CERT" == "$CERT_SHA256" ]] || { echo "::error::Firma distinta a la última release pública"; exit 1; }
++            rm -rf "$PREV_DIR"
++          fi
++
+           OUT_DIR="${RUNNER_TEMP}/release-artifacts"
+           mkdir -p "$OUT_DIR"
+-          APK_NAME="${APP_NAME_PREFIX}-${GITHUB_REF_NAME}-release.apk"
++          APK_NAME="${APP_NAME_PREFIX}_${VERSION_NAME}_${VERSION_CODE}.apk"
+           cp "$APK_SOURCE" "${OUT_DIR}/${APK_NAME}"
+-
+-          APK_SIZE="$(stat -c%s "${OUT_DIR}/${APK_NAME}")"
+-          APK_SHA256="$(sha256sum "${OUT_DIR}/${APK_NAME}" | awk '{print $1}')"
+-          PUBLISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${APK_NAME}"
+-
+-          (
+-            cd "$OUT_DIR"
+-            sha256sum "$APK_NAME" > SHA256SUMS.txt
+-          )
+-
+-          cat > "${OUT_DIR}/update-manifest.json" <<EOF
+-          {
+-            "schemaVersion": 1,
+-            "applicationId": "${APP_ID}",
+-            "versionName": "${VERSION_NAME}",
+-            "versionCode": ${VERSION_CODE},
+-            "channel": "stable",
+-            "publishedAt": "${PUBLISHED_AT}",
+-            "apk": {
+-              "name": "${APK_NAME}",
+-              "url": "${DOWNLOAD_URL}",
+-              "sizeBytes": ${APK_SIZE},
+-              "sha256": "${APK_SHA256}"
+-            },
+-            "signingCertificateSha256": "${CERT_SHA256}"
+-          }
+-          EOF
+-
+-          cat "${OUT_DIR}/SHA256SUMS.txt"
+-          cat "${OUT_DIR}/update-manifest.json"
++          sha256sum "${OUT_DIR}/${APK_NAME}"
++          echo "APK_PATH=${OUT_DIR}/${APK_NAME}" >> "$GITHUB_ENV"
+ 
+       - name: Eliminar keystore temporal
+         if: always()
+         shell: bash
+         run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
+ 
+-      - name: Publicar en GitHub Releases
++      - name: Preparar borrador con único APK
+         uses: softprops/action-gh-release@v2
+         with:
+-          name: "${{ env.APP_NAME_PREFIX }} ${{ github.ref_name }}"
+-          generate_release_notes: true
+-          files: |
+-            ${{ runner.temp }}/release-artifacts/${{ env.APP_NAME_PREFIX }}-${{ github.ref_name }}-release.apk
+-            ${{ runner.temp }}/release-artifacts/SHA256SUMS.txt
+-            ${{ runner.temp }}/release-artifacts/update-manifest.json
++          name: "${{ env.APP_NAME_PREFIX }} ${{ env.VERSION_NAME }} — Build ${{ env.VERSION_CODE }}"
++          body_path: ${{ env.RELEASE_NOTES }}
++          draft: true
++          prerelease: ${{ contains(env.VERSION_NAME, '-beta.') || contains(env.VERSION_NAME, '-rc.') }}
++          fail_on_unmatched_files: true
++          files: ${{ env.APK_PATH }}
+diff --git a/AGENTS.md b/AGENTS.md
+index 196500f..ccedc31 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -25,7 +25,7 @@ app/src/main/java/com/example/
+ │   └── repository/
+ │       ├── RatesRepository.kt      # Orquestación, fallback, frescura, deduplicación, histórico, concurrencia
+ │       ├── RatesFreshnessPolicy.kt # Cálculo centralizado de vigencia real por fuente y edad
+-│       └── AppUpdateManager.kt     # Verificación SHA-256, APK, packageId, versionCode, firma, canal estable
++│       └── AppUpdateManager.kt     # Verificación SHA-256, APK, packageId, versionCode, firma, canales estable y beta
+ ├── notifications/
+ │   └── RateAlertNotifier.kt        # Evaluación de umbrales y entrega con confirmación real del sistema
+ ├── worker/
+@@ -77,7 +77,7 @@ app/src/main/java/com/example/
+ 
+ - Repositorio oficial actual: `mikel-ams/TasasCUP` (`GitHubReleaseDataSource.REPO_SLUG`).
+ - Solo HTTPS hacia dominios permitidos (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación de redirecciones y límite de descarga (`100 MB`).
+-- Soporta `update-manifest.json` (`schemaVersion = 1`) con `versionCode` como criterio principal y canal `stable` separado de `prerelease`/`draft`.
++- Utiliza un único APK canónico, tag SemVer y título con Build; Estable excluye preliminares, Beta admite beta/RC y estables. Si existe un manifiesto histórico se valida estrictamente, pero no se exige ni se publica.
+ - Antes de instalar, `ApkVerifier` valida existencia, tamaño exacto, SHA-256 (cuando existe), integridad APK, `applicationId`, `versionCode` (sin downgrade) y compatibilidad de firma con la app instalada.
+ - Descargas en archivos `.part` con comprobación de espacio libre y limpieza de archivos obsoletos.
+ 
+@@ -104,4 +104,4 @@ app/src/main/java/com/example/
+ 1. Confirmar `applicationId = "com.ams.elcambio"`, `versionCode` estrictamente creciente y `versionName = "X.Y.Z"`.
+ 2. Ejecutar localmente `lintDebug`, `testDebugUnitTest` y `assembleDebug`.
+ 3. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_EXPECTED_CERT_SHA256`).
+-4. Crear y empujar tag `vX.Y.Z`. `.github/workflows/android.yml` compila, verifica firma, genera `SHA256SUMS.txt` y `update-manifest.json`, y publica `elCAMBIO-vX.Y.Z-release.apk`.
++4. Sincronizar CHANGELOG.md y app/src/main/assets/CHANGELOG.md; únicamente con autorización crear y empujar tag SemVer. El workflow verifica firma, calcula SHA-256 y prepara un borrador cuyo único asset es el APK canónico; publicación manual tras pruebas.
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+new file mode 100644
+index 0000000..b77fe18
+--- /dev/null
++++ b/CHANGELOG.md
+@@ -0,0 +1,13 @@
++# Registro de cambios
++
++## [1.0.0] — Candidata · Build 1
++
++### Añadido
++- Canales Estable y Beta, comprobaciones automáticas y notificaciones de nuevas versiones.
++- Registro de cambios sin conexión y aviso de novedades tras actualizar.
++
++### Cambiado
++- Actualizaciones mediante GitHub Releases con un único APK firmado.
++
++### Corregido
++- Selección inequívoca de la APK y validación de paquete, versión, tamaño, digest disponible y firma antes de instalar.
+diff --git a/README.md b/README.md
+index 8ecd451..a091e43 100644
+--- a/README.md
++++ b/README.md
+@@ -22,7 +22,7 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
+   - Temas `Sistema`, `Claro`, `Oscuro`, Material You y paletas de acento (incluyendo **Granate Pastel**, que cambia también el icono de la app, barra superior y widgets).
+   - Minijuego *Bolsa Express* (acceso manteniendo pulsada la galleta en **Acerca de**): velas OHLC, volumen, Compra/Venta/Máx/Mín, niveles, XP, misiones y 4 habilidades desbloqueables con persistencia local.
+ - **Actualizador interno (GitHub Releases):**
+-  - Consulta el repositorio `mikel-ams/TasasCUP`, lee `update-manifest.json` (si está publicado), verifica HTTPS/dominios/redirecciones, tamaño, SHA-256, validez del APK, `applicationId`, `versionCode` sin downgrades y compatibilidad de firma con la app instalada antes de abrir el instalador del sistema. Preparado arquitectónicamente para migrar el motor posteriormente a **AMS Updater Core**.
++  - Consulta el repositorio `mikel-ams/TasasCUP`, consulta metadatos del APK y comprueba el digest SHA-256 cuando existe, verifica HTTPS/dominios/redirecciones, tamaño, SHA-256, validez del APK, `applicationId`, `versionCode` sin downgrades y compatibilidad de firma con la app instalada antes de abrir el instalador del sistema. Preparado arquitectónicamente para migrar el motor posteriormente a **AMS Updater Core**.
+ 
+ ## Fuentes de datos
+ 
+@@ -50,14 +50,7 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
+ 
+ ## Publicación y verificación de Release
+ 
+-Los tags `vX.Y.Z` deben coincidir exactamente con `versionName` en `app/build.gradle.kts` (`versionCode` estrictamente creciente). El workflow `.github/workflows/android.yml` genera y verifica:
+-- `elCAMBIO-vX.Y.Z-release.apk`
+-- `SHA256SUMS.txt`
+-- `update-manifest.json` (con tamaño, SHA-256 y huella del certificado reales)
+-
+-```bash
+-sha256sum -c SHA256SUMS.txt
+-```
++Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (Beta) coinciden con Gradle. El título es `elCAMBIO X.Y.Z — Build N` y el único asset añadido es `elCAMBIO_X.Y.Z_N.apk`. El workflow comprueba el APK, calcula SHA-256 y prepara un borrador para aprobación manual. No modificar releases públicas. Sincronizar CHANGELOG.md y app/src/main/assets/CHANGELOG.md antes del tag.
+ 
+ ## Seguridad y privacidad
+ 
+diff --git a/SECURITY.md b/SECURITY.md
+index 47b5f98..21c8f79 100644
+--- a/SECURITY.md
++++ b/SECURITY.md
+@@ -11,7 +11,7 @@
+ - **Credenciales opcionales cifradas:** si alguna integración futura o heredada almacena tokens, se cifran con **Android Keystore (`AES/GCM/NoPadding`)** en `tasascup_secure_credentials.xml`, excluidas de copias de seguridad y transferencias entre dispositivos (`backup_rules.xml` y `data_extraction_rules.xml`).
+ - **Actualizador interno endurecido:**
+   - Solo conexiones **HTTPS** hacia dominios permitidos de GitHub (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación explícita de redirecciones.
+-  - Verificación obligatoria de tamaño, **SHA-256** (cuando el manifiesto `update-manifest.json` está presente), validez de archivo APK, `applicationId` (`com.ams.elcambio`), `versionCode` sin downgrades y compatibilidad del **certificado de firma** contra la aplicación instalada antes de abrir el instalador del sistema.
++  - Verificación obligatoria de tamaño, **SHA-256** (cuando GitHub proporciona el digest o existe un manifiesto histórico válido), validez de archivo APK, `applicationId` (`com.ams.elcambio`), `versionCode` sin downgrades y compatibilidad del **certificado de firma** contra la aplicación instalada antes de abrir el instalador del sistema.
+ - **Almacenamiento y componentes Android:**
+   - `FileProvider` no exportado (`android:exported="false"`) con rutas limitadas a `shared_apk/`, `apk_updates/` y `shared_summary/` en caché interna.
+   - Validación de extras de intents externos en `MainActivity`.
+diff --git a/app/src/main/assets/CHANGELOG.md b/app/src/main/assets/CHANGELOG.md
+new file mode 100644
+index 0000000..b77fe18
+--- /dev/null
++++ b/app/src/main/assets/CHANGELOG.md
+@@ -0,0 +1,13 @@
++# Registro de cambios
++
++## [1.0.0] — Candidata · Build 1
++
++### Añadido
++- Canales Estable y Beta, comprobaciones automáticas y notificaciones de nuevas versiones.
++- Registro de cambios sin conexión y aviso de novedades tras actualizar.
++
++### Cambiado
++- Actualizaciones mediante GitHub Releases con un único APK firmado.
++
++### Corregido
++- Selección inequívoca de la APK y validación de paquete, versión, tamaño, digest disponible y firma antes de instalar.
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index 32a92fc..ea40500 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -99,11 +99,12 @@ class MainActivity : ComponentActivity() {
+     }
+ 
+     private fun sanitizeTabExtra(raw: String?): String? =
+-        raw?.takeIf { it == TAB_CONVERTER || it == TAB_HISTORY }
++        raw?.takeIf { it == TAB_CONVERTER || it == TAB_HISTORY || it == TAB_SETTINGS }
+ 
+     companion object {
+         const val EXTRA_START_TAB = "extra_start_tab"
+         const val TAB_CONVERTER = "converter"
+         const val TAB_HISTORY = "history"
++        const val TAB_SETTINGS = "settings"
+     }
+ }
+diff --git a/app/src/main/java/com/example/TasasCupApplication.kt b/app/src/main/java/com/example/TasasCupApplication.kt
+index 3a002c7..10c5863 100644
+--- a/app/src/main/java/com/example/TasasCupApplication.kt
++++ b/app/src/main/java/com/example/TasasCupApplication.kt
+@@ -41,6 +41,7 @@ class TasasCupApplication : Application(), Configuration.Provider {
+     override fun onCreate() {
+         super.onCreate()
+         registerBackgroundIconSync()
++        com.example.worker.AppUpdateWorker.schedule(this)
+         appScope.launch {
+             val prefs = preferencesStore.getPreferencesOnce()
+             syncScheduler.schedulePeriodicSync(prefs.syncIntervalMinutes)
+diff --git a/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt b/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
+index 83c40f0..38ceb6a 100644
+--- a/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
+@@ -5,6 +5,8 @@ import com.example.domain.model.AppUpdateErrorKind
+ import com.example.domain.model.GitHubApkAsset
+ import com.example.domain.model.GitHubReleaseInfo
+ import com.example.domain.model.SemVer
++import com.example.domain.model.ReleaseVersion
++import kotlinx.serialization.builtins.ListSerializer
+ import com.example.domain.model.UpdateChannel
+ import com.example.domain.model.UpdateManifest
+ import com.example.domain.model.UpdateManifestDto
+@@ -44,7 +46,9 @@ internal data class GitHubAssetDto(
+     val browserDownloadUrl: String = "",
+     val size: Long = 0L,
+     @SerialName("content_type")
+-    val contentType: String = ""
++    val contentType: String = "",
++    val digest: String? = null,
++    val state: String = "uploaded"
+ )
+ 
+ @Serializable
+@@ -96,6 +100,35 @@ class GitHubReleaseDataSource(
+     suspend fun fetchLatestRelease(
+         expectedChannel: UpdateChannel = UpdateChannel.STABLE
+     ): GitHubReleaseInfo = withContext(ioDispatcher) {
++        if (expectedChannel == UpdateChannel.INTERNAL) {
++            throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Internal builds are not public")
++        }
++        if (expectedChannel == UpdateChannel.BETA) {
++            val candidates = mutableListOf<GitHubReleaseInfo>()
++            for (page in 1..5) {
++                val raw = executeValidatedGet(
++                    "${baseApiUrl.trimEnd('/')}/repos/$REPO_SLUG/releases?per_page=30&page=$page",
++                    "application/vnd.github+json", emptyMap(), MAX_JSON_RESPONSE_BYTES
++                ) { response ->
++                    if (!response.isSuccessful) throw AppUpdateException(AppUpdateErrorKind.NETWORK, "GitHub API HTTP ${response.code}")
++                    readBodyBounded(response, MAX_JSON_RESPONSE_BYTES)
++                }
++                val entries = json.decodeFromString(ListSerializer(GitHubReleaseDto.serializer()), raw)
++                for (entry in entries.filterNot { it.draft }) {
++                    try {
++                        candidates += resolveRelease(entry, expectedChannel)
++                    } catch (e: AppUpdateException) {
++                        if (e.kind == AppUpdateErrorKind.NETWORK) throw e
++                    }
++                }
++                if (entries.size < 30) break
++            }
++            return@withContext candidates.groupBy { it.versionCode }.values
++                .filter { it.size == 1 }.flatten()
++                .maxWithOrNull(compareBy<GitHubReleaseInfo> { ReleaseVersion.parse(it.tagName.removePrefix("v")) }
++                    .thenBy { it.versionCode })
++                ?: throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "No compatible public release")
++        }
+         val url = "${baseApiUrl.trimEnd('/')}/repos/$REPO_SLUG/releases/latest"
+         val bodyText = executeValidatedGet(
+             url = url,
+@@ -133,36 +166,66 @@ class GitHubReleaseDataSource(
+             throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Prerelease ignored on stable channel")
+         }
+ 
+-        // Política fail-closed (CEO-003): exigir siempre update-manifest.json v1 válido.
+-        val manifestAssets = dto.assets.filter { asset ->
+-            asset.name.trim().equals(MANIFEST_FILE_NAME, ignoreCase = true)
+-        }
+-        if (manifestAssets.size > 1) {
+-            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Ambiguous update manifest")
+-        }
+-        val manifestAsset = manifestAssets.firstOrNull()
+-            ?: throw AppUpdateException(
+-                AppUpdateErrorKind.COMPATIBILITY,
+-                "Release is missing required $MANIFEST_FILE_NAME"
+-            )
+-        val manifestUrl = manifestAsset.browserDownloadUrl.trim()
+-        if (!isAllowedUrl(manifestUrl)) {
+-            throw AppUpdateException(
+-                AppUpdateErrorKind.COMPATIBILITY,
+-                "Manifest download URL is not allowed"
+-            )
+-        }
+-        val manifest = fetchManifestStrict(manifestUrl)
+-        val matchingAsset = dto.assets.singleOrNull { asset ->
+-            asset.name.trim() == manifest.apkName &&
+-                asset.browserDownloadUrl.trim() == manifest.apkUrl &&
+-                asset.size == manifest.apkSizeBytes
++        resolveRelease(dto, expectedChannel)
++    }
++
++    private suspend fun resolveRelease(dto: GitHubReleaseDto, expectedChannel: UpdateChannel): GitHubReleaseInfo {
++        if (dto.draft || (expectedChannel == UpdateChannel.STABLE && dto.prerelease)) {
++            throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Release outside channel")
+         }
+-        if (matchingAsset == null) {
+-            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest APK does not match published asset")
++        val semantic = ReleaseVersion.parse(dto.tagName.removePrefix("v"))
++        if (semantic == null || semantic.pre.isNotEmpty() != dto.prerelease ||
++            semantic.pre.firstOrNull()?.let { it !in listOf("beta", "rc") } == true)
++            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Invalid public tag/channel")
++        val manifests = dto.assets.filter { it.name.equals(MANIFEST_FILE_NAME, ignoreCase = true) }
++        if (manifests.size > 1) throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Ambiguous manifest")
++        // Legacy compatibility: if a manifest exists, it must still validate. Never fall back on an invalid manifest.
++        val manifest = manifests.singleOrNull()?.let { fetchManifestStrict(it.browserDownloadUrl) }
++        if (manifest != null) {
++            val asset = dto.assets.singleOrNull {
++                it.name == manifest.apkName && it.browserDownloadUrl == manifest.apkUrl &&
++                    it.size == manifest.apkSizeBytes && it.state == "uploaded"
++            } ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Manifest APK does not match asset")
++            if (asset.digest != null && assetDigest(asset) != manifest.apkSha256)
++                throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Asset digest disagrees with manifest")
++            return buildReleaseInfo(dto, manifest, expectedChannel)
+         }
++        return apkOnlyRelease(dto, expectedChannel)
++    }
++
++    private fun assetDigest(asset: GitHubAssetDto): String? {
++        val raw = asset.digest ?: return null
++        return raw.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
++            ?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }?.lowercase()
++            ?: throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Invalid asset digest")
++    }
+ 
+-        buildReleaseInfo(dto = dto, manifest = manifest, expectedChannel = expectedChannel)
++    internal fun apkOnlyRelease(dto: GitHubReleaseDto, channel: UpdateChannel): GitHubReleaseInfo {
++        val versionName = dto.tagName.removePrefix("v")
++        val version = ReleaseVersion.parse(versionName)
++            ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Invalid release tag")
++        val preliminary = version.pre.isNotEmpty()
++        if (dto.tagName != "v${version.name}" || version.metadata.isNotEmpty() ||
++            (preliminary && (version.pre.size != 2 || version.pre.first() !in listOf("beta", "rc") || !version.pre[1].all { it in '0'..'9' })) ||
++            dto.prerelease != preliminary || dto.draft ||
++            (preliminary && channel != UpdateChannel.BETA) || channel == UpdateChannel.INTERNAL)
++            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Release channel mismatch")
++        val title = Regex("""elCAMBIO ${Regex.escape(versionName)} — Build ([1-9][0-9]*)""")
++        val code = title.matchEntire(dto.name)?.groupValues?.get(1)?.toLongOrNull()
++            ?.takeIf { it in 1..2100000000L }
++            ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Missing or invalid build")
++        val asset = dto.assets.singleOrNull { it.name.endsWith(".apk", ignoreCase = true) }
++            ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Missing or ambiguous APK")
++        if (asset.name != "elCAMBIO_${versionName}_${code}.apk" || asset.state != "uploaded" ||
++            asset.size !in 1..maxDownloadBytes || !isAllowedUrl(asset.browserDownloadUrl))
++            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "APK does not match release")
++        if (requireHttps && asset.browserDownloadUrl != "$RELEASES_PAGE_URL/download/${dto.tagName}/${asset.name}")
++            throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "APK is not in official repository")
++        return GitHubReleaseInfo(dto.tagName, SemVer(version.major, version.minor, version.patch),
++            dto.name, dto.body, "$RELEASES_PAGE_URL/tag/${dto.tagName}", dto.publishedAt,
++            GitHubApkAsset(asset.name, asset.browserDownloadUrl, asset.size, assetDigest(asset)),
++            versionCode = code, channel = if (preliminary) UpdateChannel.BETA else UpdateChannel.STABLE,
++            isPrerelease = preliminary)
+     }
+ 
+     internal fun parseReleaseJson(
+@@ -228,7 +291,8 @@ class GitHubReleaseDataSource(
+         if (expectedChannel == UpdateChannel.STABLE && dto.prerelease) {
+             throw AppUpdateException(AppUpdateErrorKind.NO_RELEASES, "Prerelease ignored on stable channel")
+         }
+-        if (manifest != null && manifest.channel != expectedChannel) {
++        if (manifest != null && (manifest.channel == UpdateChannel.INTERNAL ||
++            manifest.channel != (if (dto.prerelease) UpdateChannel.BETA else UpdateChannel.STABLE))) {
+             throw AppUpdateException(
+                 AppUpdateErrorKind.COMPATIBILITY,
+                 "Manifest channel ${manifest.channel} does not match $expectedChannel"
+@@ -241,7 +305,7 @@ class GitHubReleaseDataSource(
+         if (manifest != null) {
+             val manifestSemVer = SemVer.parse(manifest.versionName)
+                 ?: throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "Invalid manifest versionName: ${manifest.versionName}")
+-            if (manifestSemVer != version) {
++            if (manifestSemVer != version || manifest.versionName != tagName.removePrefix("v")) {
+                 throw AppUpdateException(
+                     AppUpdateErrorKind.COMPATIBILITY,
+                     "Manifest versionName (${manifest.versionName}) does not match release tag ($tagName)"
+@@ -492,7 +556,8 @@ class GitHubReleaseDataSource(
+         } else {
+             parsed.scheme == "https" || (parsed.scheme == "http" && parsed.host in LOOPBACK_HOSTS)
+         }
+-        if (!schemeOk) return false
++        if (!schemeOk || parsed.username.isNotEmpty() || parsed.password.isNotEmpty() ||
++            (requireHttps && parsed.port != 443)) return false
+         val host = parsed.host.lowercase()
+         if (host in allowedHosts) return true
+         return !requireHttps && host in LOOPBACK_HOSTS
+diff --git a/app/src/main/java/com/example/data/repository/AppUpdateManager.kt b/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
+index de5be24..ba51ca9 100644
+--- a/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
++++ b/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
+@@ -13,6 +13,7 @@ import com.example.domain.model.AppUpdateErrorKind
+ import com.example.domain.model.AppUpdateState
+ import com.example.domain.model.GitHubReleaseInfo
+ import com.example.domain.model.SemVer
++import com.example.domain.model.ReleaseVersion
+ import com.example.domain.model.UpdateChannel
+ import com.example.util.ApkShareHelper
+ import dagger.hilt.android.qualifiers.ApplicationContext
+@@ -73,6 +74,31 @@ class AppUpdateManager(
+     )
+ 
+     private val operationMutex = Mutex()
++    private val preferences = context.getSharedPreferences("app_update_preferences", Context.MODE_PRIVATE)
++    private val _channel = MutableStateFlow(UpdateChannel.fromWire(preferences.getString("channel", null))
++        ?.takeUnless { it == UpdateChannel.INTERNAL } ?:
++        if (ReleaseVersion.parse(BuildConfig.VERSION_NAME)?.pre?.firstOrNull() in listOf("beta", "rc"))
++            UpdateChannel.BETA else expectedChannel)
++    val channel = _channel.asStateFlow()
++    private val _automatic = MutableStateFlow(preferences.getBoolean("automatic", true))
++    val automatic = _automatic.asStateFlow()
++    private val _lastCheck = MutableStateFlow(preferences.getLong("last_check", 0L))
++    val lastCheck = _lastCheck.asStateFlow()
++    fun setAutomatic(enabled: Boolean) {
++        preferences.edit().putBoolean("automatic", enabled).apply()
++        _automatic.value = enabled
++    }
++    suspend fun changeChannel(value: UpdateChannel) {
++        if (value == UpdateChannel.INTERNAL || !operationMutex.tryLock()) return
++        try {
++            preferences.edit().putString("channel", value.wireValue).remove("last_check").apply()
++            _lastCheck.value = 0L
++            _channel.value = value
++            _state.value = AppUpdateState.Idle
++            cleanupObsoleteFiles(null)
++        } finally { operationMutex.unlock() }
++        checkForUpdates()
++    }
+     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
+ 
+@@ -84,9 +110,9 @@ class AppUpdateManager(
+         operationMutex.withLock {
+             _state.value = AppUpdateState.Checking
+             try {
+-                val release = releaseDataSource.fetchLatestRelease(expectedChannel = expectedChannel)
++                val release = releaseDataSource.fetchLatestRelease(expectedChannel = channel.value)
+                 val manifest = release.manifest
+-                if (manifest == null || manifest.applicationId != expectedPackageName) {
++                if (manifest != null && manifest.applicationId != expectedPackageName) {
+                     _state.value = AppUpdateState.Error(
+                         message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
+                         release = null,
+@@ -96,6 +122,9 @@ class AppUpdateManager(
+                     return@withLock
+                 }
+ 
++                val checkedAt = System.currentTimeMillis()
++                preferences.edit().putLong("last_check", checkedAt).apply()
++                _lastCheck.value = checkedAt
+                 val currentVersionStr = currentVersionProvider()
+                 val installedCode = currentVersionCodeProvider()
+                 val isNewer = isReleaseNewer(release, currentVersionStr, installedCode)
+@@ -141,16 +170,16 @@ class AppUpdateManager(
+     }
+ 
+     suspend fun downloadUpdate() {
+-        val release = when (val current = _state.value) {
++        if (!operationMutex.tryLock()) return
++        try {
++            val release = when (val current = _state.value) {
+             is AppUpdateState.UpdateAvailable -> current.release
+             is AppUpdateState.Error -> current.release
+             is AppUpdateState.ReadyToInstall -> current.release
+             else -> null
+         } ?: return
+         val asset = release.apkAsset ?: return
+-        if (operationMutex.isLocked) return
+-
+-        operationMutex.withLock {
++        run {
+             val targetFile = targetApkFile(release, asset.name)
+             _state.value = AppUpdateState.Downloading(
+                 release = release,
+@@ -179,8 +208,8 @@ class AppUpdateManager(
+                         installedVersionCode = installedCode,
+                         requireStrictlyNewerVersionCode = true,
+                         expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+-                        expectedVersionCodeFromManifest = release.manifest?.versionCode,
+-                        expectedVersionNameFromManifest = release.manifest?.versionName
++                        expectedVersionCodeFromManifest = release.versionCode,
++                        expectedVersionNameFromManifest = release.manifest?.versionName ?: release.tagName.removePrefix("v")
+                     )
+                 }
+                 if (verification is ApkVerificationResult.Invalid) {
+@@ -191,7 +220,7 @@ class AppUpdateManager(
+                         isDownloadError = true,
+                         errorKind = verification.kind
+                     )
+-                    return@withLock
++                    return@run
+                 }
+ 
+                 cleanupObsoleteFiles(keepFile = targetFile)
+@@ -227,6 +256,7 @@ class AppUpdateManager(
+                 )
+             }
+         }
++        } finally { operationMutex.unlock() }
+     }
+ 
+     fun refreshInstallPermission() {
+@@ -241,12 +271,23 @@ class AppUpdateManager(
+ 
+     fun canInstallPackages(): Boolean = installPermissionChecker()
+ 
+-    fun buildInstallIntent(apkFile: File): Intent {
++    suspend fun buildInstallIntent(apkFile: File): Intent = operationMutex.withLock {
++        withContext(ioDispatcher) {
++        val ready = _state.value as? AppUpdateState.ReadyToInstall
++            ?: error("No verified update ready")
++        require(ready.apkFile == apkFile && canInstallPackages())
++        val release = ready.release
++        require(channel.value == UpdateChannel.BETA || !release.isPrerelease)
++        val asset = requireNotNull(release.apkAsset)
++        require(apkVerifier.verify(apkFile, expectedPackageName, asset.sizeBytes, asset.sha256,
++            currentVersionCodeProvider(), true, release.manifest?.signingCertificateSha256,
++            release.versionCode, release.manifest?.versionName ?: release.tagName.removePrefix("v")) is ApkVerificationResult.Valid)
+         val uri = ApkShareHelper.uriForApkFile(context, apkFile)
+-        return Intent(Intent.ACTION_VIEW).apply {
++        Intent(Intent.ACTION_VIEW).apply {
+             setDataAndType(uri, APK_MIME_TYPE)
+             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+         }
++        }
+     }
+ 
+     fun buildInstallPermissionIntent(): Intent {
+@@ -267,7 +308,9 @@ class AppUpdateManager(
+     ): Boolean {
+         val remoteVersionCode = release.versionCode
+         if (remoteVersionCode != null && remoteVersionCode > 0L) {
+-            return remoteVersionCode > installedVersionCode
++            val remote = ReleaseVersion.parse(release.tagName.removePrefix("v"))
++            val local = ReleaseVersion.parse(currentVersionStr)
++            return remoteVersionCode > installedVersionCode && (remote == null || local == null || remote >= local)
+         }
+         val currentSemVer = SemVer.parse(currentVersionStr)
+         return currentSemVer == null || release.version > currentSemVer
+@@ -295,8 +338,8 @@ class AppUpdateManager(
+             installedVersionCode = installedVersionCode,
+             requireStrictlyNewerVersionCode = true,
+             expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+-            expectedVersionCodeFromManifest = release.manifest?.versionCode,
+-            expectedVersionNameFromManifest = release.manifest?.versionName
++            expectedVersionCodeFromManifest = release.versionCode,
++            expectedVersionNameFromManifest = release.manifest?.versionName ?: release.tagName.removePrefix("v")
+         )
+         if (result is ApkVerificationResult.Valid) {
+             file
+diff --git a/app/src/main/java/com/example/domain/model/ReleaseVersion.kt b/app/src/main/java/com/example/domain/model/ReleaseVersion.kt
+new file mode 100644
+index 0000000..159b2ae
+--- /dev/null
++++ b/app/src/main/java/com/example/domain/model/ReleaseVersion.kt
+@@ -0,0 +1,39 @@
++package com.example.domain.model
++
++
++/** SemVer precedence excludes metadata. Numeric core overflow is rejected; prerelease
++ * numbers are compared by length and lexically, without integer conversion. */
++internal data class ReleaseVersion(
++    val major: Int, val minor: Int, val patch: Int,
++    val pre: List<String> = emptyList(), val metadata: List<String> = emptyList()
++) : Comparable<ReleaseVersion> {
++    val name: String get() = "$major.$minor.$patch" +
++        (if (pre.isEmpty()) "" else "-" + pre.joinToString(".")) +
++        (if (metadata.isEmpty()) "" else "+" + metadata.joinToString("."))
++    override fun compareTo(other: ReleaseVersion): Int {
++        compareValuesBy(this, other, { it.major }, { it.minor }, { it.patch }).let { if (it != 0) return it }
++        if (pre.isEmpty() || other.pre.isEmpty()) return pre.isEmpty().compareTo(other.pre.isEmpty())
++        for (i in 0 until minOf(pre.size, other.pre.size)) {
++            val a = pre[i]; val b = other.pre[i]
++            val an = a.all { it in '0'..'9' }; val bn = b.all { it in '0'..'9' }
++            val cmp = when {
++                an && bn -> a.length.compareTo(b.length).takeIf { it != 0 } ?: a.compareTo(b)
++                an != bn -> if (an) -1 else 1
++                else -> a.compareTo(b)
++            }
++            if (cmp != 0) return cmp
++        }
++        return pre.size.compareTo(other.pre.size)
++    }
++    companion object {
++        private val pattern = Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?""")
++        fun parse(value: String): ReleaseVersion? {
++            val m = pattern.matchEntire(value) ?: return null
++            val pre = m.groupValues[4].takeIf(String::isNotEmpty)?.split('.') ?: emptyList()
++            if (pre.any { it.length > 1 && it[0] == '0' && it.all { c -> c in '0'..'9' } }) return null
++            return ReleaseVersion(m.groupValues[1].toIntOrNull() ?: return null,
++                m.groupValues[2].toIntOrNull() ?: return null, m.groupValues[3].toIntOrNull() ?: return null,
++                pre, m.groupValues[5].takeIf(String::isNotEmpty)?.split('.') ?: emptyList())
++        }
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/TasasCupApp.kt b/app/src/main/java/com/example/ui/TasasCupApp.kt
+index 3e44a58..bcb2e39 100644
+--- a/app/src/main/java/com/example/ui/TasasCupApp.kt
++++ b/app/src/main/java/com/example/ui/TasasCupApp.kt
+@@ -44,6 +44,10 @@ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.layout.widthIn
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Badge
++import androidx.compose.material3.BadgedBox
++import androidx.compose.material3.TextButton
+ import androidx.compose.material3.NavigationRail
+ import androidx.compose.material3.NavigationRailItem
+ import androidx.compose.material3.NavigationRailItemDefaults
+@@ -58,6 +62,10 @@ import androidx.compose.runtime.mutableIntStateOf
+ import androidx.compose.runtime.mutableStateMapOf
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.CancellationException
++import com.example.domain.model.AppUpdateState
+ import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.runtime.setValue
+ import androidx.compose.runtime.withFrameNanos
+@@ -200,17 +208,30 @@ fun TasasCupApp(
+     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+     val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
+     val updateState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
++    val updateChannel by appUpdateViewModel.channel.collectAsStateWithLifecycle()
++    val automaticUpdates by appUpdateViewModel.automatic.collectAsStateWithLifecycle()
++    val lastUpdateCheck by appUpdateViewModel.lastCheck.collectAsStateWithLifecycle()
++    LaunchedEffect(automaticUpdates) {
++        if (automaticUpdates) com.example.worker.AppUpdateWorker.onOpen(context)
++    }
++    com.example.ui.components.UpdateWhatsNew()
++
+     val installLaunchErrorMsg = stringResource(R.string.updates_install_launch_error)
+     val isOnHome = currentDestination?.hasRoute<HomeRoute>() == true
+     var pendingPrimaryCurrency by rememberSaveable { mutableStateOf<String?>(null) }
+     var showStockGameFromFab by rememberSaveable { mutableStateOf(false) }
+     val detailCache = remember { DetailOverlayCache() }
+ 
++    val installScope = rememberCoroutineScope()
+     fun launchApkInstaller(apkFile: File) {
+-        try {
+-            context.startActivity(appUpdateViewModel.buildInstallIntent(apkFile))
+-        } catch (_: Exception) {
+-            Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
++        installScope.launch {
++            try {
++                context.startActivity(appUpdateViewModel.buildInstallIntent(apkFile))
++            } catch (ce: CancellationException) {
++                throw ce
++            } catch (_: Exception) {
++                Toast.makeText(context, installLaunchErrorMsg, Toast.LENGTH_SHORT).show()
++            }
+         }
+     }
+ 
+@@ -265,12 +286,38 @@ fun TasasCupApp(
+         }
+     }
+ 
++    val pendingRelease = when (val state = updateState) {
++        is AppUpdateState.UpdateAvailable -> state.release
++        is AppUpdateState.ReadyToInstall -> state.release
++        else -> null
++    }
++    val hasUpdate = pendingRelease != null
++    var dismissedBuild by rememberSaveable { mutableStateOf<Long?>(null) }
++    val candidateBuild = pendingRelease?.versionCode
++    if (automaticUpdates && candidateBuild != null && dismissedBuild != candidateBuild &&
++        currentDestination != null && currentDestination?.hasRoute<SettingsRoute>() != true &&
++        currentDestination?.hasRoute<AboutRoute>() != true) {
++        AlertDialog(
++            onDismissRequest = { dismissedBuild = candidateBuild },
++            title = { Text(stringResource(R.string.updates_available_title, pendingRelease!!.tagName)) },
++            text = { Text(pendingRelease!!.body.take(800), maxLines = 9, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
++            confirmButton = { TextButton(onClick = { dismissedBuild = candidateBuild; navigateTo(SettingsRoute) }) {
++                Text(stringResource(R.string.updates_view_details))
++            } },
++            dismissButton = { TextButton(onClick = { dismissedBuild = candidateBuild }) { Text(stringResource(android.R.string.cancel)) } }
++        )
++    }
++
+     LaunchedEffect(initialTabExtra) {
+         when (initialTabExtra) {
+             com.example.MainActivity.TAB_CONVERTER -> {
+                 navigateTo(ConverterRoute)
+                 onConsumeTabExtra()
+             }
++            com.example.MainActivity.TAB_SETTINGS -> {
++                navigateTo(SettingsRoute)
++                onConsumeTabExtra()
++            }
+             com.example.MainActivity.TAB_HISTORY -> {
+                 navigateTo(HistoryRoute)
+                 onConsumeTabExtra()
+@@ -319,6 +366,7 @@ fun TasasCupApp(
+                                     indicatorColor = MaterialTheme.colorScheme.primary
+                                 ),
+                                 icon = {
++                                    BadgedBox(badge = { if (hasUpdate && dest.route == SettingsRoute) Badge() }) {
+                                     AnimatedNavIcon(
+                                         destination = dest,
+                                         selected = selected,
+@@ -330,6 +378,7 @@ fun TasasCupApp(
+                                             MaterialTheme.colorScheme.onSurfaceVariant
+                                         }
+                                     )
++                                    }
+                                 },
+                                 label = { Text(stringResource(dest.labelRes), maxLines = 1) },
+                                 alwaysShowLabel = false,
+@@ -477,6 +526,11 @@ fun TasasCupApp(
+                                 onSetRateAlertsEnabled = settingsViewModel::setRateAlertsEnabled,
+                                 onUpdateRateAlertConfig = settingsViewModel::updateRateAlertConfig,
+                                 onSetIncludeBccOfficial = settingsViewModel::setIncludeBccOfficial,
++                                updateChannel = updateChannel,
++                                automaticUpdates = automaticUpdates,
++                                lastUpdateCheck = lastUpdateCheck,
++                                onUpdateChannel = appUpdateViewModel::changeChannel,
++                                onAutomaticUpdates = appUpdateViewModel::setAutomatic,
+                                 updateState = updateState,
+                                 onCheckForUpdates = appUpdateViewModel::checkForUpdates,
+                                 onDownloadUpdate = appUpdateViewModel::downloadUpdate,
+@@ -522,6 +576,7 @@ fun TasasCupApp(
+                         FloatingBottomNavBar(
+                             currentDestination = currentDestination,
+                             hazeState = hazeState,
++                            hasUpdate = hasUpdate,
+                             onSelectDestination = { dest ->
+                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                 navigateTo(dest.route)
+@@ -600,7 +655,8 @@ private fun FloatingBottomNavBar(
+     currentDestination: NavDestination?,
+     hazeState: HazeState,
+     onSelectDestination: (TopDestination) -> Unit,
+-    modifier: Modifier = Modifier
++    modifier: Modifier = Modifier,
++    hasUpdate: Boolean = false
+ ) {
+     val reduceMotion = LocalReduceMotion.current
+     val density = LocalDensity.current
+@@ -852,6 +908,7 @@ private fun FloatingBottomNavBar(
+                             verticalAlignment = Alignment.CenterVertically,
+                             horizontalArrangement = Arrangement.Center
+                         ) {
++                            BadgedBox(badge = { if (hasUpdate && dest.route == SettingsRoute) Badge() }) {
+                             AnimatedNavIcon(
+                                 destination = dest,
+                                 selected = isSelected,
+@@ -859,6 +916,7 @@ private fun FloatingBottomNavBar(
+                                 tapTrigger = tapTrigger,
+                                 tint = contentColor
+                             )
++                            }
+                             AnimatedVisibility(
+                                 visible = isSelected,
+                                 enter = if (reduceMotion) fadeIn(snap()) else {
+diff --git a/app/src/main/java/com/example/ui/components/UpdatePreferences.kt b/app/src/main/java/com/example/ui/components/UpdatePreferences.kt
+new file mode 100644
+index 0000000..5e79dbe
+--- /dev/null
++++ b/app/src/main/java/com/example/ui/components/UpdatePreferences.kt
+@@ -0,0 +1,106 @@
++package com.example.ui.components
++
++import android.Manifest
++import android.content.Context
++import android.os.Build
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import com.example.BuildConfig
++import com.example.R
++import com.example.domain.model.UpdateChannel
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++
++@Composable
++fun UpdatePreferences(channel: UpdateChannel, automatic: Boolean, busy: Boolean, lastCheck: Long,
++    onChannel: (UpdateChannel) -> Unit, onAutomatic: (Boolean) -> Unit) {
++    var showHistory by remember { mutableStateOf(false) }
++    var confirmBeta by remember { mutableStateOf(false) }
++    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
++    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text(stringResource(R.string.updates_auto), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
++            Switch(checked = automatic, onCheckedChange = onAutomatic)
++        }
++        if (Build.VERSION.SDK_INT >= 33 && automatic) {
++            TextButton(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
++                Text(stringResource(R.string.updates_notification_permission))
++            }
++        }
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            FilterChip(selected = channel == UpdateChannel.STABLE, enabled = !busy,
++                onClick = { onChannel(UpdateChannel.STABLE) }, label = { Text(stringResource(R.string.updates_stable)) })
++            FilterChip(selected = channel == UpdateChannel.BETA, enabled = !busy,
++                onClick = { if (channel != UpdateChannel.BETA) confirmBeta = true },
++                label = { Text(stringResource(R.string.updates_beta)) })
++        }
++        if (lastCheck > 0L) {
++            val instant = java.time.Instant.ofEpochMilli(lastCheck)
++            val time = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
++                .withZone(com.example.util.HavanaTime.displayZoneFor(instant)).format(instant)
++            Text(stringResource(R.string.updates_last_check, time), style = MaterialTheme.typography.bodySmall)
++        }
++        TextButton(onClick = { showHistory = true }) { Text(stringResource(R.string.updates_history)) }
++    }
++    if (confirmBeta) AlertDialog(onDismissRequest = { confirmBeta = false },
++        title = { Text(stringResource(R.string.updates_beta)) },
++        text = { Text(stringResource(R.string.updates_beta_confirm)) },
++        confirmButton = { TextButton(onClick = { confirmBeta = false; onChannel(UpdateChannel.BETA) }) { Text(stringResource(android.R.string.ok)) } },
++        dismissButton = { TextButton(onClick = { confirmBeta = false }) { Text(stringResource(android.R.string.cancel)) } })
++    if (showHistory) UpdateHistoryDialog { showHistory = false }
++}
++
++@Composable
++private fun UpdateHistoryDialog(onDismiss: () -> Unit, latestOnly: Boolean = false) {
++    val ctx = LocalContext.current
++    var markdown by remember { mutableStateOf<String?>(null) }
++    LaunchedEffect(latestOnly) {
++        markdown = withContext(Dispatchers.IO) {
++            try {
++                val raw = ctx.assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
++                if (latestOnly) raw.split(Regex("(?m)(?=^## )")).firstOrNull { it.startsWith("## ") }.orEmpty() else raw
++            } catch (_: java.io.IOException) { "" }
++        }
++    }
++    AlertDialog(onDismissRequest = onDismiss,
++        title = { Text(stringResource(if (latestOnly) R.string.updates_whats_new else R.string.updates_history)) },
++        text = {
++            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
++                val content = markdown
++                if (content == null) CircularProgressIndicator()
++                else if (content.isBlank()) Text(stringResource(R.string.updates_history_empty))
++                else content.lineSequence().filter { it.isNotBlank() }.forEach { line ->
++                    Text(line.trimStart('#', ' ').replace("**", ""),
++                        style = if (line.startsWith("#")) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
++                }
++            }
++        },
++        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) } })
++}
++
++@Composable
++fun UpdateWhatsNew() {
++    val ctx = LocalContext.current
++    val prefs = remember { ctx.getSharedPreferences("app_update_preferences", Context.MODE_PRIVATE) }
++    var show by remember { mutableStateOf(false) }
++    LaunchedEffect(Unit) {
++        val code = BuildConfig.VERSION_CODE
++        val previous = prefs.getInt("seen_build", 0)
++        if (previous == 0) prefs.edit().putInt("seen_build", code).apply()
++        else if (code > previous) show = true
++    }
++    if (show) UpdateHistoryDialog(onDismiss = {
++        prefs.edit().putInt("seen_build", BuildConfig.VERSION_CODE).apply()
++        show = false
++    }, latestOnly = true)
++}
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+index b035a7a..df1353a 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -141,7 +141,12 @@ fun SettingsScreen(
+     onInstallUpdate: (File) -> Unit = {},
+     onOpenInstallPermissionSettings: () -> Unit = {},
+     onRefreshInstallPermission: () -> Unit = {},
+-    modifier: Modifier = Modifier
++    modifier: Modifier = Modifier,
++    updateChannel: com.example.domain.model.UpdateChannel = com.example.domain.model.UpdateChannel.STABLE,
++    automaticUpdates: Boolean = true,
++    lastUpdateCheck: Long = 0L,
++    onUpdateChannel: (com.example.domain.model.UpdateChannel) -> Unit = {},
++    onAutomaticUpdates: (Boolean) -> Unit = {}
+ ) {
+     val context = LocalContext.current
+     val haptic = LocalHapticFeedback.current
+@@ -1000,6 +1005,14 @@ fun SettingsScreen(
+                 icon = Icons.Rounded.SystemUpdate,
+                 title = stringResource(R.string.settings_section_updates)
+             ) {
++                com.example.ui.components.UpdatePreferences(
++                    channel = updateChannel,
++                    automatic = automaticUpdates,
++                    lastCheck = lastUpdateCheck,
++                    busy = updateState is AppUpdateState.Checking || updateState is AppUpdateState.Downloading,
++                    onChannel = onUpdateChannel,
++                    onAutomatic = onAutomaticUpdates
++                )
+                 AppUpdateContent(
+                     updateState = updateState,
+                     onCheckForUpdates = onCheckForUpdates,
+diff --git a/app/src/main/java/com/example/ui/viewmodel/AppUpdateViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/AppUpdateViewModel.kt
+index f6c2e42..6c6b7ed 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/AppUpdateViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/AppUpdateViewModel.kt
+@@ -21,6 +21,13 @@ class AppUpdateViewModel @Inject constructor(
+     val uiState: StateFlow<AppUpdateState> = updateManager.state
+     val autoInstallRequests: SharedFlow<File> = updateManager.autoInstallRequests
+ 
++    val channel = updateManager.channel
++    val automatic = updateManager.automatic
++    val lastCheck = updateManager.lastCheck
++    fun setAutomatic(enabled: Boolean) = updateManager.setAutomatic(enabled)
++    fun changeChannel(value: com.example.domain.model.UpdateChannel) {
++        viewModelScope.launch { updateManager.changeChannel(value) }
++    }
+     private var activeJob: Job? = null
+ 
+     fun checkForUpdates() {
+@@ -54,7 +61,7 @@ class AppUpdateViewModel @Inject constructor(
+ 
+     fun canInstallPackages(): Boolean = updateManager.canInstallPackages()
+ 
+-    fun buildInstallIntent(apkFile: File): Intent = updateManager.buildInstallIntent(apkFile)
++    suspend fun buildInstallIntent(apkFile: File): Intent = updateManager.buildInstallIntent(apkFile)
+ 
+     fun buildInstallPermissionIntent(): Intent = updateManager.buildInstallPermissionIntent()
+ }
+diff --git a/app/src/main/java/com/example/worker/AppUpdateWorker.kt b/app/src/main/java/com/example/worker/AppUpdateWorker.kt
+new file mode 100644
+index 0000000..ff63641
+--- /dev/null
++++ b/app/src/main/java/com/example/worker/AppUpdateWorker.kt
+@@ -0,0 +1,77 @@
++package com.example.worker
++
++import android.Manifest
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.os.Build
++import androidx.core.app.NotificationCompat
++import androidx.core.app.NotificationManagerCompat
++import androidx.core.content.ContextCompat
++import androidx.hilt.work.HiltWorker
++import androidx.work.*
++import com.example.MainActivity
++import com.example.R
++import com.example.data.repository.AppUpdateManager
++import com.example.domain.model.AppUpdateState
++import dagger.assisted.Assisted
++import dagger.assisted.AssistedInject
++import java.util.concurrent.TimeUnit
++
++@HiltWorker
++class AppUpdateWorker @AssistedInject constructor(
++    @Assisted context: Context, @Assisted params: WorkerParameters,
++    private val manager: AppUpdateManager
++) : CoroutineWorker(context, params) {
++    override suspend fun doWork(): Result {
++        if (!manager.automatic.value) return Result.success()
++        manager.checkForUpdates()
++        val release = when (val state = manager.state.value) {
++            is AppUpdateState.UpdateAvailable -> state.release
++            is AppUpdateState.ReadyToInstall -> state.release
++            is AppUpdateState.Error -> return if (state.errorKind == com.example.domain.model.AppUpdateErrorKind.NETWORK && runAttemptCount < 2) Result.retry() else Result.success()
++            else -> return Result.success()
++        }
++        val ctx = applicationContext
++        if (!manager.automatic.value || (release.isPrerelease && manager.channel.value != com.example.domain.model.UpdateChannel.BETA)) return Result.success()
++        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return Result.success()
++        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return Result.success()
++        nm.createNotificationChannel(NotificationChannel(CHANNEL, ctx.getString(R.string.settings_section_updates), NotificationManager.IMPORTANCE_DEFAULT))
++        val notifications = NotificationManagerCompat.from(ctx)
++        if (!notifications.areNotificationsEnabled() || nm.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return Result.success()
++        val prefs = ctx.getSharedPreferences("app_update_preferences", Context.MODE_PRIVATE)
++        val key = "notified_" + manager.channel.value.wireValue
++        val code = release.versionCode ?: return Result.success()
++        if (prefs.getLong(key, 0) >= code) return Result.success()
++        val intent = Intent(ctx, MainActivity::class.java).apply {
++            putExtra(MainActivity.EXTRA_START_TAB, MainActivity.TAB_SETTINGS)
++            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
++        }
++        val pending = PendingIntent.getActivity(ctx, 905, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
++        try {
++            notifications.notify(905, NotificationCompat.Builder(ctx, CHANNEL)
++                .setSmallIcon(R.drawable.ic_stat_tasascup)
++                .setContentTitle(ctx.getString(R.string.updates_notification_title))
++                .setContentText(release.name).setContentIntent(pending).setAutoCancel(true).build())
++            prefs.edit().putLong(key, code).apply()
++        } catch (_: SecurityException) { /* Permission revoked between check and delivery. */ }
++        return Result.success()
++    }
++
++    companion object {
++        const val CHANNEL = "app_updates"
++        private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
++        fun schedule(context: Context) {
++            WorkManager.getInstance(context).enqueueUniquePeriodicWork("app_update_periodic",
++                ExistingPeriodicWorkPolicy.KEEP,
++                PeriodicWorkRequestBuilder<AppUpdateWorker>(24, TimeUnit.HOURS).setConstraints(network).build())
++        }
++        fun onOpen(context: Context) {
++            WorkManager.getInstance(context).enqueueUniqueWork("app_update_open", ExistingWorkPolicy.KEEP,
++                OneTimeWorkRequestBuilder<AppUpdateWorker>().setConstraints(network).build())
++        }
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index e32aefa..1414f1b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -499,4 +499,15 @@
+     <string name="updates_error_compatibility">El APK no corresponde a elCAMBIO o es una versión anterior a la instalada.</string>
+     <string name="updates_error_storage">No hay espacio suficiente para descargar la actualización.</string>
+     <string name="updates_install_launch_error">No se pudo abrir el instalador de paquetes del sistema.</string>
++    <string name="updates_notification_title">Actualización de elCAMBIO disponible</string>
++    <string name="updates_auto">Buscar actualizaciones automáticamente</string>
++    <string name="updates_notification_permission">Permitir notificaciones de actualización</string>
++    <string name="updates_stable">Estable</string>
++    <string name="updates_beta">Beta</string>
++    <string name="updates_beta_confirm">Las versiones preliminares pueden contener errores. Puedes volver al canal estable sin desinstalar; no se instalarán versiones anteriores.</string>
++    <string name="updates_history">Registro de cambios</string>
++    <string name="updates_whats_new">Novedades de esta versión</string>
++    <string name="updates_history_empty">Registro no disponible.</string>
++    <string name="updates_view_details">Ver actualización</string>
++    <string name="updates_last_check">Última comprobación: %1$s</string>
+ </resources>
+diff --git a/app/src/test/java/com/example/ApkOnlyReleaseContractTest.kt b/app/src/test/java/com/example/ApkOnlyReleaseContractTest.kt
+new file mode 100644
+index 0000000..5e5d131
+--- /dev/null
++++ b/app/src/test/java/com/example/ApkOnlyReleaseContractTest.kt
+@@ -0,0 +1,58 @@
++package com.example
++
++import com.example.data.remote.source.AppUpdateException
++import com.example.data.remote.source.GitHubAssetDto
++import com.example.data.remote.source.GitHubReleaseDataSource
++import com.example.data.remote.source.GitHubReleaseDto
++import com.example.domain.model.ReleaseVersion
++import com.example.domain.model.UpdateChannel
++import kotlinx.serialization.json.Json
++import okhttp3.OkHttpClient
++import org.junit.Assert.*
++import org.junit.Test
++
++class ApkOnlyReleaseContractTest {
++    private val source = GitHubReleaseDataSource(OkHttpClient(), Json { ignoreUnknownKeys = true })
++    private fun release(version: String = "1.2.0", build: Int = 12, preliminary: Boolean = false): GitHubReleaseDto {
++        val apk = "elCAMBIO_${version}_${build}.apk"
++        return GitHubReleaseDto(tagName = "v$version", name = "elCAMBIO $version — Build $build",
++            prerelease = preliminary, assets = listOf(GitHubAssetDto(name = apk,
++                browserDownloadUrl = "https://github.com/mikel-ams/TasasCUP/releases/download/v$version/$apk",
++                size = 12345, digest = "sha256:" + "a".repeat(64))))
++    }
++
++    private fun rejects(block: () -> Unit) {
++        try { block(); fail("Expected rejection") } catch (_: AppUpdateException) {}
++    }
++
++    @Test fun acceptsSingleApkAndOptionalDigest() {
++        val dto = release()
++        val result = source.apkOnlyRelease(dto, UpdateChannel.STABLE)
++        assertEquals(12L, result.versionCode!!)
++        assertEquals("a".repeat(64), result.apkAsset?.sha256)
++        assertNull(result.manifest)
++        assertNull(source.apkOnlyRelease(dto.copy(assets = listOf(dto.assets[0].copy(digest = null))),
++            UpdateChannel.STABLE).apkAsset?.sha256)
++    }
++
++    @Test fun rejectsAmbiguousForeignAndMalformedAssets() {
++        val dto = release()
++        val asset = dto.assets.single()
++        rejects { source.apkOnlyRelease(dto.copy(assets = listOf(asset, asset)), UpdateChannel.STABLE) }
++        rejects { source.apkOnlyRelease(dto.copy(assets = listOf(asset.copy(browserDownloadUrl = asset.browserDownloadUrl.replace("mikel-ams", "other")))), UpdateChannel.STABLE) }
++        rejects { source.apkOnlyRelease(dto.copy(assets = listOf(asset.copy(digest = "md5:abcd"))), UpdateChannel.STABLE) }
++        rejects { source.apkOnlyRelease(dto.copy(name = "elCAMBIO 1.2.0 — Build 13"), UpdateChannel.STABLE) }
++        rejects { source.apkOnlyRelease(dto.copy(draft = true), UpdateChannel.BETA) }
++    }
++
++    @Test fun channelsAndSemVerPrecedence() {
++        val beta = release("1.2.0-beta.12", preliminary = true)
++        rejects { source.apkOnlyRelease(beta, UpdateChannel.STABLE) }
++        assertEquals(UpdateChannel.BETA, source.apkOnlyRelease(beta, UpdateChannel.BETA).channel)
++        assertEquals(UpdateChannel.STABLE, source.apkOnlyRelease(release(), UpdateChannel.BETA).channel)
++        rejects { source.apkOnlyRelease(release("1.2.0-dev.1", preliminary = true), UpdateChannel.BETA) }
++        rejects { source.apkOnlyRelease(beta.copy(prerelease = false), UpdateChannel.BETA) }
++        assertTrue(ReleaseVersion.parse("1.2.0-beta.12")!! > ReleaseVersion.parse("1.2.0-beta.2")!!)
++        assertTrue(ReleaseVersion.parse("1.2.0")!! > ReleaseVersion.parse("1.2.0-rc.1")!!)
++    }
++}
+diff --git a/app/src/test/java/com/example/AuditRegressionWaveTest.kt b/app/src/test/java/com/example/AuditRegressionWaveTest.kt
+index 9c76a00..1be8e66 100644
+--- a/app/src/test/java/com/example/AuditRegressionWaveTest.kt
++++ b/app/src/test/java/com/example/AuditRegressionWaveTest.kt
+@@ -48,7 +48,7 @@ class AuditRegressionWaveTest {
+         .build()
+ 
+     @Test
+-    fun `manifest v1 strict policy fails closed on missing corrupt 503 and wrong channel`() = runTest {
++    fun `legacy manifest policy fails closed on noncanonical missing corrupt 503 and wrong channel`() = runTest {
+         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+         try {
+             val port = server.address.port

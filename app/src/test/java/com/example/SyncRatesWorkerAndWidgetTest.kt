@@ -15,7 +15,6 @@ import com.example.ui.viewmodel.HomeViewModel
 import com.example.util.Formatters
 import com.example.util.HavanaTime
 import com.example.widget.WidgetLayoutBucket
-import com.example.widget.WidgetRefreshCoordinator
 import com.example.widget.WidgetUiData
 import com.example.widget.buildOrderedRates
 import com.example.widget.computeWidgetTypeScale
@@ -97,7 +96,8 @@ class SyncRatesWorkerAndWidgetTest {
             preferencesStore = harness.preferencesStore,
             widgetUpdater = updater,
             forceRefresh = true,
-            runAttemptCount = 0
+            runAttemptCount = 0,
+            widgetRefresh = true
         )
         assertEquals(ListenableWorker.Result.retry(), attempt0)
         assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
@@ -117,7 +117,8 @@ class SyncRatesWorkerAndWidgetTest {
             preferencesStore = harness.preferencesStore,
             widgetUpdater = updater,
             forceRefresh = true,
-            runAttemptCount = SyncRatesWorker.MAX_RETRY_ATTEMPTS
+            runAttemptCount = SyncRatesWorker.MAX_RETRY_ATTEMPTS,
+            widgetRefresh = true
         )
         assertEquals(ListenableWorker.Result.failure(), attemptExhausted)
         assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
@@ -125,45 +126,42 @@ class SyncRatesWorkerAndWidgetTest {
     }
 
     @Test
-    fun `widget refresh coordinator always clears loading indicator on success error and cancellation`() = runTest {
-        val loadingHistory = mutableListOf<Boolean>()
-        var updateCalls = 0
-
-        WidgetRefreshCoordinator.runRefresh(
-            setWidgetLoading = { loadingHistory += it },
-            updateWidgets = { updateCalls++ },
-            syncAction = { /* ok */ }
+    fun `widget worker owns loading and periodic worker cannot clear it`() = runTest {
+        val harness = createTestPrefsHarness(context, backgroundScope, "widget_owner")
+        harness.preferencesStore.setIncludeBccOfficial(false)
+        var cancel = false
+        val api = FakeTasasCupApiDataSource(ratesHandler = { _, _, _ ->
+            if (cancel) throw CancellationException("cancel")
+            sampleWorkerResult()
+        })
+        val updater = object : WidgetUpdater {
+            override suspend fun updateAllWidgets() = Unit
+        }
+        val repo = RatesRepository(
+            dao = database.tasasDao(),
+            preferencesStore = harness.preferencesStore,
+            apiDataSource = api,
+            cubaDivisasFallback = FakeRatesDataSource(DataSourceType.CUBADIVISAS) { FetchOutcome.NotModified },
+            bccDataSource = null,
+            widgetUpdater = updater
         )
-        assertEquals(listOf(true, false), loadingHistory)
-        assertEquals(2, updateCalls)
-
-        loadingHistory.clear()
-        var threwSyncError = false
+        harness.preferencesStore.setWidgetLoading(true)
+        SyncRatesWorker.runSyncWork(repo, harness.preferencesStore, updater, true, 0, widgetRefresh = false)
+        assertTrue(harness.preferencesStore.isWidgetLoadingFlow.first())
+        var scheduled = 0
+        SyncRatesWorker.runSyncWork(repo, harness.preferencesStore, updater, true, 0,
+            widgetRefresh = true, scheduleWidgetRepaint = { scheduled++ })
+        assertEquals(1, scheduled)
+        assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
+        cancel = true
+        var cancelled = false
         try {
-            WidgetRefreshCoordinator.runRefresh(
-                setWidgetLoading = { loadingHistory += it },
-                updateWidgets = { throw RuntimeException("Widget crash") },
-                syncAction = { throw IOException("Sync crash") }
-            )
-        } catch (_: IOException) {
-            threwSyncError = true
-        }
-        assertTrue(threwSyncError)
-        assertEquals(listOf(true, false), loadingHistory)
-
-        loadingHistory.clear()
-        var threwCancel = false
-        try {
-            WidgetRefreshCoordinator.runRefresh(
-                setWidgetLoading = { loadingHistory += it },
-                updateWidgets = { },
-                syncAction = { throw CancellationException("User cancelled") }
-            )
+            SyncRatesWorker.runSyncWork(repo, harness.preferencesStore, updater, true, 0, widgetRefresh = true)
         } catch (_: CancellationException) {
-            threwCancel = true
+            cancelled = true
         }
-        assertTrue(threwCancel)
-        assertEquals(listOf(true, false), loadingHistory)
+        assertTrue(cancelled)
+        assertFalse(harness.preferencesStore.isWidgetLoadingFlow.first())
     }
 
     @Test

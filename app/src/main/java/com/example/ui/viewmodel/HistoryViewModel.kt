@@ -1,5 +1,9 @@
 package com.example.ui.viewmodel
 
+import androidx.annotation.StringRes
+import com.example.R
+import com.example.util.HavanaTime
+import java.time.Instant
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.prefs.UserPreferencesStore
@@ -61,7 +65,7 @@ data class HistoryUiState(
     val requestedHistoryDays: Int? = null,
     val isIncompleteHistory: Boolean = false,
     val isLoadingRange: Boolean = false,
-    val rangeErrorMessage: String? = null
+    @StringRes val rangeErrorMessage: Int? = null
 ) {
     companion object {
         val MAJOR_COMPARISON_CURRENCIES: List<String> = listOf("USD", "EUR", "MLC")
@@ -87,8 +91,7 @@ class HistoryViewModel @Inject constructor(
     private val visibleOfficialComparison =
         MutableStateFlow<Set<String>>(emptySet())
     private val activeRangeSyncCount = MutableStateFlow(0)
-    private val rangeErrorMessage = MutableStateFlow<String?>(null)
-    private val syncedRangeDays = mutableSetOf<Int>()
+    private val rangeErrorMessage = MutableStateFlow<Int?>(null)
     private val inFlightRangeDays = mutableSetOf<Int>()
 
     init {
@@ -221,8 +224,10 @@ class HistoryViewModel @Inject constructor(
         comparisonHistoryFlow,
         workerHistoryMetaFlow
     ) { filters, meta, taggedSingle, taggedComparison, workerHistoryMeta ->
+        val now = Instant.now()
+        val today = HavanaTime.localDateFor(now)
         val cutoff = filters.range.days?.let { days ->
-            System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
+            HavanaTime.localDateTimeToInstant(today.minusDays(days - 1).atStartOfDay()).toEpochMilli()
         }
         val rawPoints = if (
             taggedSingle.mode == filters.marketMode &&
@@ -271,12 +276,14 @@ class HistoryViewModel @Inject constructor(
             ((deltaCup / firstCup) * 100.0).takeIf { it.isFinite() }
         } else null
 
-        val availableDays = workerHistoryMeta.availableDays
         val requestedDays = filters.range.days?.toInt()
+        val availableDays = if (filters.marketMode == HistoryMarketMode.INFORMAL && requestedDays != null) {
+            val series = if (filters.chartMode == HistoryChartMode.SINGLE) listOf(filtered)
+                else visibleCodes.map { filteredComparison[it].orEmpty() }
+            series.minOfOrNull { coveredHistoryDays(it, cutoff!!, now.toEpochMilli()) } ?: 0
+        } else workerHistoryMeta.availableDays
         val isIncomplete = filters.marketMode == HistoryMarketMode.INFORMAL &&
-            requestedDays != null &&
-            availableDays != null &&
-            availableDays < requestedDays
+            requestedDays != null && availableDays != null && availableDays < requestedDays
 
         HistoryUiState(
             marketMode = filters.marketMode,
@@ -299,7 +306,7 @@ class HistoryViewModel @Inject constructor(
             requestedHistoryDays = requestedDays,
             isIncompleteHistory = isIncomplete,
             isLoadingRange = workerHistoryMeta.isLoading,
-            rangeErrorMessage = workerHistoryMeta.errorMessage
+            rangeErrorMessage = workerHistoryMeta.errorMessage.takeIf { filters.marketMode == HistoryMarketMode.INFORMAL }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -309,6 +316,7 @@ class HistoryViewModel @Inject constructor(
 
     fun selectMarketMode(mode: HistoryMarketMode) {
         marketMode.value = mode
+        rangeErrorMessage.value = null
     }
 
     fun selectBccSegment(segment: String) {
@@ -336,22 +344,22 @@ class HistoryViewModel @Inject constructor(
         rangeErrorMessage.value = null
         val days = range.days?.toInt() ?: return
         if (marketMode.value == HistoryMarketMode.INFORMAL && days >= 90 &&
-            days !in syncedRangeDays && days !in inFlightRangeDays
+            days !in inFlightRangeDays &&
+            !(uiState.value.selectedRange == range && uiState.value.marketMode == HistoryMarketMode.INFORMAL &&
+                uiState.value.availableHistoryDays == days && !uiState.value.isIncompleteHistory)
         ) {
             inFlightRangeDays.add(days)
             activeRangeSyncCount.update { it + 1 }
             viewModelScope.launch {
                 try {
                     val result = repository.syncHistoryForRange(days)
-                    if (result.isSuccess && (preferencesStore.getPreferencesOnce().workerAvailableHistoryDays ?: 0) >= days) {
-                        syncedRangeDays.add(days)
-                    } else if (selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) {
-                        rangeErrorMessage.value = "Historial incompleto o no disponible para $days días. Intenta otra vez."
+                    if (result.isFailure && selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) {
+                        rangeErrorMessage.value = R.string.history_range_load_error
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
-                    if (selectedRange.value == range) rangeErrorMessage.value = "No se pudo ampliar el historial. Intenta otra vez."
+                    if (selectedRange.value == range && marketMode.value == HistoryMarketMode.INFORMAL) rangeErrorMessage.value = R.string.history_range_load_error
                 } finally {
                     inFlightRangeDays.remove(days)
                     activeRangeSyncCount.update { (it - 1).coerceAtLeast(0) }
@@ -426,6 +434,11 @@ class HistoryViewModel @Inject constructor(
         val availableDays: Int?,
         val requestedDays: Int?,
         val isLoading: Boolean,
-        val errorMessage: String?
+        val errorMessage: Int?
     )
 }
+
+/** Count actual covered Havana calendar days, not the global count declared by the server. */
+internal fun coveredHistoryDays(points: List<RateHistoryPoint>, startMillis: Long, endMillis: Long): Int =
+    points.asSequence().filter { it.timestampEpochMillis in startMillis..endMillis }
+        .map { HavanaTime.localDateFor(Instant.ofEpochMilli(it.timestampEpochMillis)) }.distinct().count()

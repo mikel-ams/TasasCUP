@@ -54,9 +54,9 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.db.TasasDatabase
 import com.example.data.local.prefs.UserPreferencesStore
-import com.example.data.repository.RatesRepository
 import com.example.util.HavanaTime
 import com.example.data.repository.WidgetUpdater
+import com.example.data.repository.RatesRepository
 import com.example.domain.model.AppAccentPalette
 import com.example.domain.model.DataSourceType
 import com.example.domain.model.RateEntry
@@ -72,9 +72,7 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZonedDateTime
 import javax.inject.Inject
@@ -121,40 +119,6 @@ private suspend inline fun runCatchingIgnoreCancellation(block: () -> Unit) {
     }
 }
 
-/**
- * Coordina el refresco manual del widget garantizando que el indicador de carga
- * siempre vuelva a `false` incluso ante errores de red, fallos de actualización de
- * RemoteViews o cancelación de corrutinas.
- */
-object WidgetRefreshCoordinator {
-    suspend fun runRefresh(
-        setWidgetLoading: suspend (Boolean) -> Unit,
-        updateWidgets: suspend () -> Unit,
-        syncAction: suspend () -> Unit
-    ) {
-        try {
-            setWidgetLoading(true)
-            runCatchingIgnoreCancellation { updateWidgets() }
-            syncAction()
-        } finally {
-            withContext(NonCancellable) {
-                runCatching { setWidgetLoading(false) }
-                runCatching { updateWidgets() }
-            }
-        }
-    }
-
-    private suspend inline fun runCatchingIgnoreCancellation(block: () -> Unit) {
-        try {
-            block()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            // Un error pintando el estado intermedio no debe abortar la sincronización ni la limpieza.
-        }
-    }
-}
-
 class RefreshWidgetAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
@@ -162,18 +126,8 @@ class RefreshWidgetAction : ActionCallback {
         parameters: ActionParameters
     ) {
         val entryPoint = EntryPointAccessors.fromApplication(context, WidgetEntryPoint::class.java)
-        val prefs = entryPoint.preferencesStore()
-        prefs.setWidgetLoading(true)
-        try {
-            updateAllTasasWidgets(context)
-            entryPoint.syncScheduler().triggerImmediateSync(forceRefresh = true)
-        } catch (ce: CancellationException) {
-            withContext(NonCancellable) { prefs.setWidgetLoading(false) }
-            throw ce
-        } catch (_: Exception) {
-            prefs.setWidgetLoading(false)
-            updateAllTasasWidgets(context)
-        }
+        // KEEP coalesces repeated taps. Only the accepted, running worker owns loading.
+        entryPoint.syncScheduler().triggerImmediateSync(forceRefresh = true, widgetRefresh = true)
     }
 }
 
@@ -372,15 +326,7 @@ open class TasasGlanceWidget(
         val fullTs = (zonedTimestamp?.let(Formatters::formatCompactDateTime) ?: "--") + staleSuffix
 
         val primaryCode = com.example.domain.model.AlertCurrencies.normalizeCode(prefs.primaryCurrency)
-        val history = dao.observeHistoryForCurrency(primaryCode).first().takeLast(14).map {
-            RateHistoryPoint(
-                code = it.code,
-                cup = it.cup,
-                delta24h = it.delta24h,
-                timestampEpochMillis = it.timestampEpochMillis,
-                source = it.source
-            )
-        }
+        val history = entryPoint.ratesRepository().observeHistoryForCurrency(primaryCode).first().takeLast(14)
 
         val data = WidgetUiData(
             primaryCode = primaryCode,
