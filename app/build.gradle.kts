@@ -12,7 +12,7 @@ plugins {
 
 android {
   namespace = "com.example"
-  compileSdk = 37
+  compileSdk = 36
 
   defaultConfig {
     applicationId = "com.ams.elcambio"

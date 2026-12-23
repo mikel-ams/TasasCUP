@@ -1,6 +1,7 @@
 name: Android CI & Release
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
   push:
@@ -17,7 +18,7 @@ concurrency:
 
 env:
   JAVA_VERSION: '17'
-  COMPILE_SDK_API: '37'
+  COMPILE_SDK_API: '36'
   BUILD_TOOLS_VERSION: '36.0.0'
   APP_ID: 'com.ams.elcambio'
   APP_NAME_PREFIX: 'elCAMBIO'
@@ -43,46 +44,40 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Instalar Android SDK sin paquete obsoleto tools
+      - name: Instalar Android SDK estable y verificar herramientas
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-
-          # Localizar sdkmanager en cmdline-tools; si falta, instalar cmdline-tools oficial
-          SDKMANAGER=""
-          if [[ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
-            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          else
-            FOUND="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
-            if [[ -n "$FOUND" && -x "$FOUND" ]]; then
-              SDKMANAGER="$FOUND"
-            fi
+          DECLARED_SDK="$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          [[ "$DECLARED_SDK" == "$COMPILE_SDK_API" ]] || { echo "::error::compileSdk de Gradle no coincide con el SDK del workflow"; exit 1; }
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
           fi
-
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "::error::No se encontró sdkmanager en ${SDK_ROOT}/cmdline-tools."
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --update > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" \
-            "build-tools;${BUILD_TOOLS_VERSION}"
-          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-${COMPILE_SDK_API}"; then
-            echo "::notice::platforms;android-${COMPILE_SDK_API} no disponible en canal estable; intentando canal beta/canary..."
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=1 --install "platforms;android-${COMPILE_SDK_API}" || \
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=2 --install "platforms;android-${COMPILE_SDK_API}" || \
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-${COMPILE_SDK_API}"
-          fi
+          [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]] || { echo "::error::sdkmanager no disponible"; exit 1; }
+          # La salida de yes puede ser SIGPIPE cuando sdkmanager termina; validar sdkmanager, no yes.
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 --install \
+            "platform-tools" "build-tools;${BUILD_TOOLS_VERSION}" "platforms;android-${COMPILE_SDK_API}"
+          test -f "$SDK_ROOT/platforms/android-${COMPILE_SDK_API}/android.jar"
+          test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
 
       - name: Configurar Gradle con caché
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Ejecutar Android Lint (Debug)
+        run: ./gradlew --no-daemon :app:lintDebug --stacktrace
+
+      - name: Ejecutar pruebas unitarias y Robolectric
+        run: ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
 
       - name: Asegurar debug.keystore para compilación Debug
         shell: bash
@@ -105,12 +100,6 @@ jobs:
             echo "::error::No se encontró debug.keystore, debug.keystore.base64 ni el secreto DEBUG_KEYSTORE_BASE64."
             exit 1
           fi
-
-      - name: Ejecutar Android Lint (Debug)
-        run: ./gradlew --no-daemon :app:lintDebug --stacktrace
-
-      - name: Ejecutar pruebas unitarias y Robolectric
-        run: ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
 
       - name: Compilar APK Debug
         run: ./gradlew --no-daemon :app:assembleDebug --stacktrace
@@ -249,40 +238,29 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Instalar Android SDK sin paquete obsoleto tools
+      - name: Instalar Android SDK estable y verificar herramientas
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-
-          SDKMANAGER=""
-          if [[ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
-            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          else
-            FOUND="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
-            if [[ -n "$FOUND" && -x "$FOUND" ]]; then
-              SDKMANAGER="$FOUND"
-            fi
+          DECLARED_SDK="$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          [[ "$DECLARED_SDK" == "$COMPILE_SDK_API" ]] || { echo "::error::compileSdk de Gradle no coincide con el SDK del workflow"; exit 1; }
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
           fi
-
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "::error::No se encontró sdkmanager en ${SDK_ROOT}/cmdline-tools."
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --update > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" \
-            "build-tools;${BUILD_TOOLS_VERSION}"
-          if ! "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-${COMPILE_SDK_API}"; then
-            echo "::notice::platforms;android-${COMPILE_SDK_API} no disponible en canal estable; intentando canal beta/canary..."
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=1 --install "platforms;android-${COMPILE_SDK_API}" || \
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=2 --install "platforms;android-${COMPILE_SDK_API}" || \
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=3 --install "platforms;android-${COMPILE_SDK_API}"
-          fi
+          [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]] || { echo "::error::sdkmanager no disponible"; exit 1; }
+          # La salida de yes puede ser SIGPIPE cuando sdkmanager termina; validar sdkmanager, no yes.
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 --install \
+            "platform-tools" "build-tools;${BUILD_TOOLS_VERSION}" "platforms;android-${COMPILE_SDK_API}"
+          test -f "$SDK_ROOT/platforms/android-${COMPILE_SDK_API}/android.jar"
+          test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
 
       - name: Configurar Gradle con caché
         uses: gradle/actions/setup-gradle@v4
@@ -332,13 +310,13 @@ jobs:
             exit 1
           fi
 
-          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)"
+          APKSIGNER="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
           if [[ -z "$APKSIGNER" || ! -x "$APKSIGNER" ]]; then
             echo "::error::No se encontró apksigner en ANDROID_HOME/build-tools."
             exit 1
           fi
 
-          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n1)"
+          AAPT2="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
           if [[ -z "$AAPT2" || ! -x "$AAPT2" ]]; then
             echo "::error::aapt2 no disponible; no se puede verificar el APK."
             exit 1
@@ -396,11 +374,13 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
 
       - name: Preparar borrador con único APK
-        uses: softprops/action-gh-release@v2
-        with:
-          name: "${{ env.APP_NAME_PREFIX }} ${{ env.VERSION_NAME }} — Build ${{ env.VERSION_CODE }}"
-          body_path: ${{ env.RELEASE_NOTES }}
-          draft: true
-          prerelease: ${{ contains(env.VERSION_NAME, '-beta.') || contains(env.VERSION_NAME, '-rc.') }}
-          fail_on_unmatched_files: true
-          files: ${{ env.APK_PATH }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RELEASE_FLAGS=(--draft --verify-tag --title "$APP_NAME_PREFIX $VERSION_NAME — Build $VERSION_CODE" --notes-file "$RELEASE_NOTES")
+          if [[ "$VERSION_NAME" == *-beta.* || "$VERSION_NAME" == *-rc.* ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "$APK_PATH" "${RELEASE_FLAGS[@]}"
