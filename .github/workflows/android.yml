@@ -396,7 +396,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
 
       - name: Preparar borrador con único APK
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: "${{ env.APP_NAME_PREFIX }} ${{ env.VERSION_NAME }} — Build ${{ env.VERSION_CODE }}"
           body_path: ${{ env.RELEASE_NOTES }}
