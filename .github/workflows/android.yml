@@ -18,7 +18,7 @@ concurrency:
 
 env:
   JAVA_VERSION: '17'
-  COMPILE_SDK_API: '36'
+  COMPILE_SDK_API: '37'
   BUILD_TOOLS_VERSION: '36.0.0'
   APP_ID: 'com.ams.elcambio'
   APP_NAME_PREFIX: 'elCAMBIO'
@@ -44,7 +44,7 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Instalar Android SDK estable y verificar herramientas
+      - name: Verificar SDK preinstalado e instalar solo componentes ausentes
         shell: bash
         run: |
           set -euo pipefail
@@ -58,12 +58,23 @@ jobs:
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
           fi
           [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]] || { echo "::error::sdkmanager no disponible"; exit 1; }
-          # La salida de yes puede ser SIGPIPE cuando sdkmanager termina; validar sdkmanager, no yes.
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
-          set -o pipefail
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 --install \
-            "platform-tools" "build-tools;${BUILD_TOOLS_VERSION}" "platforms;android-${COMPILE_SDK_API}"
+          # Como en MegasCU, conservar los SDK que ya aporta la imagen del runner.
+          # No pedir a sdkmanager un paquete instalado: puede no figurar en su catálogo.
+          echo "SDK preinstalados:"
+          ls -1 "$SDK_ROOT/platforms" || true
+          missing=()
+          [[ -x "$SDK_ROOT/platform-tools/adb" ]] || missing+=("platform-tools")
+          if [[ ! -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner" || ! -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2" ]]; then
+            missing+=("build-tools;${BUILD_TOOLS_VERSION}")
+          fi
+          [[ -s "$SDK_ROOT/platforms/android-${COMPILE_SDK_API}/android.jar" ]] || missing+=("platforms;android-${COMPILE_SDK_API}")
+          if (( ${#missing[@]} > 0 )); then
+            # La salida de yes puede ser SIGPIPE; validar sdkmanager, no yes.
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 --install "${missing[@]}"
+          fi
           test -f "$SDK_ROOT/platforms/android-${COMPILE_SDK_API}/android.jar"
           test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
           test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
@@ -238,7 +249,7 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Instalar Android SDK estable y verificar herramientas
+      - name: Verificar SDK preinstalado e instalar solo componentes ausentes
         shell: bash
         run: |
           set -euo pipefail
@@ -252,12 +263,23 @@ jobs:
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
           fi
           [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]] || { echo "::error::sdkmanager no disponible"; exit 1; }
-          # La salida de yes puede ser SIGPIPE cuando sdkmanager termina; validar sdkmanager, no yes.
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
-          set -o pipefail
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 --install \
-            "platform-tools" "build-tools;${BUILD_TOOLS_VERSION}" "platforms;android-${COMPILE_SDK_API}"
+          # Como en MegasCU, conservar los SDK que ya aporta la imagen del runner.
+          # No pedir a sdkmanager un paquete instalado: puede no figurar en su catálogo.
+          echo "SDK preinstalados:"
+          ls -1 "$SDK_ROOT/platforms" || true
+          missing=()
+          [[ -x "$SDK_ROOT/platform-tools/adb" ]] || missing+=("platform-tools")
+          if [[ ! -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner" || ! -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2" ]]; then
+            missing+=("build-tools;${BUILD_TOOLS_VERSION}")
+          fi
+          [[ -s "$SDK_ROOT/platforms/android-${COMPILE_SDK_API}/android.jar" ]] || missing+=("platforms;android-${COMPILE_SDK_API}")
+          if (( ${#missing[@]} > 0 )); then
+            # La salida de yes puede ser SIGPIPE; validar sdkmanager, no yes.
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 --install "${missing[@]}"
+          fi
           test -f "$SDK_ROOT/platforms/android-${COMPILE_SDK_API}/android.jar"
           test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
           test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
