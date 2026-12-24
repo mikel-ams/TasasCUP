@@ -145,6 +145,7 @@ class AppUpdateManager(
                 if (manifest != null && manifest.applicationId != expectedPackageName) {
                     clearCachedReleaseMeta()
                     cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                    onClearObsoleteNotification()
                     _state.value = AppUpdateState.Error(
                         message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
                         release = null,
@@ -233,6 +234,7 @@ class AppUpdateManager(
             } catch (_: Exception) {
                 clearCachedReleaseMeta()
                 cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                onClearObsoleteNotification()
                 _state.value = AppUpdateState.Error(
                     message = errorMessageFor(AppUpdateErrorKind.INTEGRITY),
                     errorKind = AppUpdateErrorKind.INTEGRITY

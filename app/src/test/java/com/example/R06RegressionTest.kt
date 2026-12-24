@@ -277,18 +277,42 @@ class R06RegressionTest {
         val rootText = rootFile.readText()
         assertEquals(rootText, assetText)
 
-        assertTrue(assetText.contains("## [1.0.0] — Primera versión pública · Build 1"))
-        assertTrue(assetText.contains("### Primera versión pública"))
-        assertTrue(assetText.contains("**Características y funcionalidades:**"))
-        assertFalse(assetText.contains("### Añadido"))
-        assertFalse(assetText.contains("### Cambiado"))
-        assertFalse(assetText.contains("### Corregido"))
-        assertFalse(assetText.contains("Candidata", ignoreCase = true))
+        assertFirstPublicReleaseContract(assetText)
+    }
 
-        val entries = parseChangelogEntries(assetText)
-        assertEquals(1, entries.size)
-        assertEquals("1.0.0", entries.first().version)
-        assertEquals("Build 1", entries.first().buildLabel)
-        assertEquals("Primera versión pública", entries.first().groups.first().title)
+    @Test
+    fun initial_release_contract_accepts_later_changelog_entries() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val assetText = context.assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
+        // The historical 1.0.0 entry remains valid when new versions and categories are added.
+        val futureEntry = """
+            ## [9.9.9] — Build 999
+
+            ### Añadido
+            - Nueva característica de prueba.
+
+            ### Cambiado
+            - Cambio de prueba.
+
+            ### Corregido
+            - Corrección de prueba.
+        """.trimIndent()
+        assertFirstPublicReleaseContract(futureEntry + "\n\n" + assetText)
+    }
+
+    private fun assertFirstPublicReleaseContract(markdown: String) {
+        val header = "## [1.0.0] — Primera versión pública · Build 1"
+        val sections = markdown.split(Regex("(?m)(?=^## )"))
+        val firstPublicSection = sections.single { it.lineSequence().firstOrNull()?.trimEnd() == header }
+        assertTrue(firstPublicSection.contains("### Primera versión pública"))
+        assertTrue(firstPublicSection.contains("**Características y funcionalidades:**"))
+        assertFalse(firstPublicSection.contains("### Añadido"))
+        assertFalse(firstPublicSection.contains("### Cambiado"))
+        assertFalse(firstPublicSection.contains("### Corregido"))
+        assertFalse(firstPublicSection.contains("Candidata", ignoreCase = true))
+
+        val firstPublicEntry = parseChangelogEntries(markdown).single { it.version == "1.0.0" }
+        assertEquals("Build 1", firstPublicEntry.buildLabel)
+        assertEquals("Primera versión pública", firstPublicEntry.groups.first().title)
     }
 }
