@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validar Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v4
+        uses: gradle/actions/wrapper-validation@v6
 
       - name: Configurar Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -87,7 +87,7 @@ jobs:
           test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
 
       - name: Configurar Gradle con caché
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
@@ -132,7 +132,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validar Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v4
+        uses: gradle/actions/wrapper-validation@v6
 
       - name: Validar versión SemVer, applicationId, versionName y versionCode
         shell: bash
@@ -269,7 +269,7 @@ jobs:
           test -x "$SDK_ROOT/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
 
       - name: Configurar Gradle con caché
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Decodificar keystore temporal de firma
         shell: bash
