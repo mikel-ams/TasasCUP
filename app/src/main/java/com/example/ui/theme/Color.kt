@@ -511,3 +511,6 @@ val DarkTrendColors = TrendColors(
 )
 
 val LocalTrendColors = staticCompositionLocalOf { LightTrendColors }
+
+val UpdateBadgeRed = Color(0xFFE53935)
+

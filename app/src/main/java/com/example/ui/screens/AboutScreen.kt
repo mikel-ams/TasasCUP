@@ -9,8 +9,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -73,6 +71,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,18 +82,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -160,6 +156,7 @@ fun AboutScreen(
     onInstallUpdate: (File) -> Unit = {},
     onOpenInstallPermissionSettings: () -> Unit = {},
     onRefreshInstallPermission: () -> Unit = {},
+    onUnlockDeveloperTools: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -174,7 +171,20 @@ fun AboutScreen(
     var isCookieHeld by remember { mutableStateOf(false) }
     var holdProgress by remember { mutableFloatStateOf(0f) }
     var cookieSpin by remember { mutableFloatStateOf(0f) }
-    var showStockGame by rememberSaveable { mutableStateOf(false) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastVersionTapAtMs by remember { mutableLongStateOf(0L) }
+
+    val onVersionTap: () -> Unit = {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val nextCount = if (now - lastVersionTapAtMs <= 3_000L) versionTapCount + 1 else 1
+        lastVersionTapAtMs = now
+        if (nextCount >= 7) {
+            versionTapCount = 0
+            onUnlockDeveloperTools()
+        } else {
+            versionTapCount = nextCount
+        }
+    }
 
     val currentHeld by androidx.compose.runtime.rememberUpdatedState(isCookieHeld)
     val currentReduceMotion by androidx.compose.runtime.rememberUpdatedState(reduceMotion)
@@ -241,13 +251,7 @@ fun AboutScreen(
         }
     }
 
-    LaunchedEffect(showStockGame) {
-        if (showStockGame) {
-            isCookieHeld = false
-            holdProgress = 0f
-            runCatching { vibrator?.cancel() }
-            return@LaunchedEffect
-        }
+    LaunchedEffect(Unit) {
         var lastFrameNs = 0L
         var vibrationAccumulator = 0f
         var angularVelocity = 20f // 360° / 18s en reposo
@@ -267,7 +271,6 @@ fun AboutScreen(
                         isCookieHeld = false
                         holdProgress = 0f
                         vibrationAccumulator = 0f
-                        showStockGame = true
                     } else {
                         // La vibración se intensifica y acelera de forma progresiva según holdProgress
                         val eased = holdProgress * holdProgress
@@ -365,7 +368,7 @@ fun AboutScreen(
                 RotatedPolygonShape(MaterialShapes.Cookie9Sided, cookieSpin)
             }
 
-            // Galleta giratoria (sin anillo de progreso); mantener 7 s acelera y abre Bolsa Express
+            // Galleta giratoria interactiva (mantener acelera la rotación; no lanza el minijuego)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -374,7 +377,7 @@ fun AboutScreen(
                         scaleX = cookiePressScale
                         scaleY = cookiePressScale
                     }
-                    .pointerInput(showStockGame) {
+                    .pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             isCookieHeld = true
@@ -749,7 +752,15 @@ fun AboutScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onVersionTap
+                            )
+                            .testTag("about_version_tap_target")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Verified,
@@ -833,136 +844,15 @@ fun AboutScreen(
             maxContentWidth = 560.dp,
             centerTitle = true,
             testTag = "about_fixed_header",
+            titleModifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onVersionTap
+                )
+                .testTag("about_header_version_tap_target"),
             modifier = Modifier.align(Alignment.TopCenter)
         )
-
-        if (showStockGame) {
-            Dialog(
-                onDismissRequest = { showStockGame = false },
-                properties = DialogProperties(
-                    usePlatformDefaultWidth = false,
-                    decorFitsSystemWindows = false
-                )
-            ) {
-                CookieZoomRevealContainer(
-                    cookieColor = cookieBgColor,
-                    iconRes = cookieIconRes,
-                    reduceMotion = reduceMotion,
-                    onCloseRequested = { showStockGame = false }
-                ) { requestClose ->
-                    StockMiniGameOverlay(onDismiss = requestClose)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun CookieZoomRevealContainer(
-    cookieColor: Color,
-    @DrawableRes iconRes: Int,
-    reduceMotion: Boolean,
-    onCloseRequested: () -> Unit,
-    content: @Composable (requestClose: () -> Unit) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val revealProgress = remember { Animatable(if (reduceMotion) 1f else 0f) }
-    val exitAlpha = remember { Animatable(1f) }
-    var isClosing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        if (reduceMotion) {
-            revealProgress.snapTo(1f)
-        } else {
-            revealProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
-            )
-        }
-    }
-
-    val requestClose: () -> Unit = {
-        if (!isClosing) {
-            isClosing = true
-            scope.launch {
-                if (!reduceMotion) {
-                    exitAlpha.animateTo(0f, tween(durationMillis = 200))
-                }
-                onCloseRequested()
-            }
-        }
-    }
-
-    val p = revealProgress.value
-    // Fase 1 (0 -> 0.55): la galleta escala hasta cubrir toda la pantalla
-    val zoomFraction = (p / 0.55f).coerceIn(0f, 1f)
-    val cookieScale = 1f + zoomFraction * 13f
-    val cookieRotation = zoomFraction * 220f
-    // Fase 2 (0.40 -> 1.0): fade con blur revelando el juego mientras se desvanece la galleta
-    val contentFraction = ((p - 0.40f) / 0.60f).coerceIn(0f, 1f)
-    val blurDp = ((1f - contentFraction) * 24f).dp
-    val cookieAlpha = (1f - contentFraction).coerceIn(0f, 1f)
-    val scallopedShape = remember { PolygonShape(MaterialShapes.Cookie9Sided) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = exitAlpha.value }
-    ) {
-        // Contenido del minijuego con fade y blur dinámico
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = contentFraction
-                    renderEffect = if (!reduceMotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.2.dp) {
-                        val px = blurDp.toPx()
-                        BlurEffect(px, px, TileMode.Decal)
-                    } else {
-                        null
-                    }
-                }
-        ) {
-            content(requestClose)
-        }
-
-        // Capa zoom reveal de la galleta a pantalla completa
-        if (cookieAlpha > 0.01f) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = cookieAlpha }
-                    .background(cookieColor.copy(alpha = (zoomFraction * 0.92f).coerceIn(0f, 1f)))
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(202.dp)
-                        .graphicsLayer {
-                            scaleX = cookieScale
-                            scaleY = cookieScale
-                            rotationZ = cookieRotation
-                        }
-                        .clip(scallopedShape)
-                        .background(cookieColor)
-                ) {
-                    Image(
-                        painter = painterResource(id = iconRes),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize(0.88f)
-                            .graphicsLayer {
-                                scaleX = 1.62f
-                                scaleY = 1.62f
-                                alpha = (1f - zoomFraction * 0.85f).coerceIn(0f, 1f)
-                            }
-                    )
-                }
-            }
-        }
     }
 }
 

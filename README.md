@@ -17,10 +17,10 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
 - **Alertas locales de umbral:**
   - Reglas por divisa (`cuando llegue a X CUP` y `cuando suba +X CUP`) evaluadas únicamente con tasas válidas y vigentes; solo se marcan como disparadas tras entrega efectiva al sistema de notificaciones.
 - **Widgets adaptables (Jetpack Glance):**
-  - Formatos `Ajustable`, `2×1`, `2×2` y `2×4`, con sparkline en Bitmap, rotación de divisa principal, acceso directo al conversor y sincronización con tema e icono **Granate Pastel**.
+  - Formatos `Ajustable (3×2)`, `2×1`, `2×2` y `4×2` (con vistas previas independientes y vistas dinámicas de Glance en Android compatible), sparkline en Bitmap, rotación de divisa principal, acceso directo al conversor y sincronización con tema e icono **Granate Pastel**.
 - **Ajustes, apariencia y minijuego:**
   - Temas `Sistema`, `Claro`, `Oscuro`, Material You y paletas de acento (incluyendo **Granate Pastel**, que cambia también el icono de la app, barra superior y widgets).
-  - Minijuego *Bolsa Express* (acceso manteniendo pulsada la galleta en **Acerca de**): velas OHLC, volumen, Compra/Venta/Máx/Mín, niveles, XP, misiones y 4 habilidades desbloqueables con persistencia local.
+  - Minijuego *Bolsa Express* (acceso desde el menú del botón flotante en **Inicio**): velas OHLC, volumen, Compra/Venta/Máx/Mín, niveles, XP, misiones y 4 habilidades desbloqueables con persistencia local.
 - **Actualizador interno (GitHub Releases):**
   - Consulta el repositorio `mikel-ams/TasasCUP`, consulta metadatos del APK y comprueba el digest SHA-256 cuando existe, verifica HTTPS/dominios/redirecciones, tamaño, SHA-256, validez del APK, `applicationId`, `versionCode` sin downgrades y compatibilidad de firma con la app instalada antes de abrir el instalador del sistema. Preparado arquitectónicamente para migrar el motor posteriormente a **AMS Updater Core**.
 
@@ -33,8 +33,8 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
 
 ## Requisitos y comandos
 
-- **JDK:** 17 (bytecode Java 11).
-- **Android SDK:** `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
+- **JDK:** 21 (bytecode Java 11).
+- **Android SDK:** `compileSdk 37` (`android-37.0`, Build Tools `37.0.0`), `targetSdk 36`, `minSdk 26`.
 - **Stack:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.4.21`, KSP `2.3.14`, Compose BOM `2026.12.00`, Material 3 `1.5.0`.
 
 ```bash
@@ -44,13 +44,15 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
 # Pruebas unitarias y Robolectric
 ./gradlew --no-daemon :app:testDebugUnitTest
 
-# Compilación APK Debug (con R8 habilitado según buildTypes actuales)
+# Compilación APK Debug solo en AI Studio (usa su clave local)
 ./gradlew --no-daemon :app:assembleDebug
 ```
 
+GitHub Actions ejecuta Android Lint y todas las pruebas unitarias/Robolectric con Java 21 y SDK `android-37.0`, sin `DEBUG_KEYSTORE_BASE64` ni compilación de APK Debug. La firma Debug local queda reservada exclusivamente al emulador de Google AI Studio. Para generar un APK Release firmado de prueba con la clave Release de GitHub, ejecutar manualmente el workflow en `main` con `build_signed_apk=true`; se entrega como artifact de Actions sin crear tag ni release.
+
 ## Publicación y verificación de Release
 
-Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (Beta) coinciden con Gradle. El título es `elCAMBIO X.Y.Z — Build N` y el único asset añadido es `elCAMBIO_X.Y.Z_N.apk`. El workflow comprueba el APK, calcula SHA-256 y prepara un borrador para aprobación manual. No modificar releases públicas. Sincronizar CHANGELOG.md y app/src/main/assets/CHANGELOG.md antes del tag.
+La app pública consulta únicamente el canal Estable. Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (compatibilidad del motor con preliminares) deben coincidir con `versionName` en Gradle. El título del borrador es `elCAMBIO X.Y.Z — Build N` y se distribuye un único archivo adjunto `elCAMBIO_X.Y.Z_N.apk` (sin manifiestos JSON ni archivos SHA-256 adicionales). El workflow valida identidad, firma y SHA-256, extrae las notas desde `CHANGELOG.md` y crea el borrador mediante `gh release create` sin sobrescribir releases existentes; la publicación final es siempre manual. Sincronizar `CHANGELOG.md` y `app/src/main/assets/CHANGELOG.md` de forma idéntica antes de crear cada tag.
 
 ## Seguridad y privacidad
 

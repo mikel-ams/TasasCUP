@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -17,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.ui.screens.StockMiniGameOverlay
 import com.example.ui.screens.minigame.GAME_PREFS_NAME
 import com.example.ui.screens.minigame.GUIDED_TOUR_STEPS
+import com.example.ui.screens.minigame.KEY_SEEN_GUIDED_TOUR
 import com.example.ui.screens.minigame.KEY_SEEN_TUTORIAL
 import com.example.ui.theme.LocalReduceMotion
 import org.junit.Assert.assertTrue
@@ -36,7 +38,10 @@ class BrokerGuidedTourTest {
     private fun markTutorialSeen() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences(GAME_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().clear().putBoolean(KEY_SEEN_TUTORIAL, true).commit()
+        prefs.edit().clear()
+            .putBoolean(KEY_SEEN_TUTORIAL, true)
+            .putBoolean(KEY_SEEN_GUIDED_TOUR, true)
+            .commit()
     }
 
     private fun clearGamePrefs() {
@@ -62,7 +67,9 @@ class BrokerGuidedTourTest {
         }
         composeRule.waitForIdle()
 
-        // Lanzar la guía interactiva desde su botón propio (sin tocar el tutorial resumen)
+        // Abrir el menú desplegable del SplitButton y lanzar la guía interactiva
+        composeRule.onNodeWithTag("game_header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("game_guided_tour_button").performClick()
         composeRule.waitForIdle()
 
@@ -98,7 +105,7 @@ class BrokerGuidedTourTest {
 
     @Test
     @Config(qualifiers = "w412dp-h915dp-port-xhdpi")
-    fun summaryTutorial_remainsIntactAndCanLaunchGuidedTour() {
+    fun firstLaunch_opensGuidedTourFirst_andMenuCanStillOpenSummaryTutorial() {
         clearGamePrefs()
 
         composeRule.setContent {
@@ -112,27 +119,67 @@ class BrokerGuidedTourTest {
         }
         composeRule.waitForIdle()
 
-        // El tutorial resumen original sigue apareciendo en el primer inicio
-        composeRule.onNodeWithTag("game_tutorial_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("game_tutorial_launch_guide").performClick()
-        composeRule.waitForIdle()
-
-        // Al pulsar "Recorrido guiado" se cierra el tutorial resumen y abre la guía interactiva
+        // Al abrir el juego por primera vez, el recorrido guiado es lo primero que sale
+        composeRule.onNodeWithTag("game_guided_tour_overlay").assertIsDisplayed()
         assertTrue(
             composeRule.onAllNodesWithTag("game_tutorial_card").fetchSemanticsNodes().isEmpty()
         )
-        composeRule.onNodeWithTag("game_guided_tour_overlay").assertIsDisplayed()
 
-        // Cerrar la guía interactiva y verificar que "?" sigue abriendo el tutorial resumen original
+        // Omitir la guía interactiva y comprobar que el menú sigue abriendo el tutorial resumen
         composeRule.onNodeWithTag("game_guide_skip").performClick()
         composeRule.waitForIdle()
         assertTrue(
             composeRule.onAllNodesWithTag("game_guided_tour_overlay").fetchSemanticsNodes().isEmpty()
         )
 
+        composeRule.onNodeWithTag("game_header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("game_tutorial_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("game_tutorial_card").assertIsDisplayed()
+
+        // Desde el tutorial resumen también se puede relanzar el recorrido guiado
+        composeRule.onNodeWithTag("game_tutorial_launch_guide").performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag("game_tutorial_card").fetchSemanticsNodes().isEmpty()
+        )
+        composeRule.onNodeWithTag("game_guided_tour_overlay").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-port-xhdpi")
+    fun guidedTour_doesNotOverflowOnNarrowPhoneAcrossSteps() {
+        clearGamePrefs()
+
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalReduceMotion provides true) {
+                    Box(modifier = Modifier.size(width = 360.dp, height = 740.dp)) {
+                        StockMiniGameOverlay(onDismiss = {})
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        repeat(GUIDED_TOUR_STEPS.size) { index ->
+            val bounds = composeRule.onNodeWithTag("game_guided_tour_card")
+                .assertIsDisplayed()
+                .getUnclippedBoundsInRoot()
+            assertTrue(
+                "Step $index overflows horizontally: left=${bounds.left}, right=${bounds.right}",
+                bounds.left >= (-0.5).dp && bounds.right <= 360.5.dp
+            )
+            assertTrue(
+                "Step $index overflows vertically: top=${bounds.top}, bottom=${bounds.bottom}",
+                bounds.top >= (-0.5).dp && bounds.bottom <= 740.5.dp
+            )
+            if (index < GUIDED_TOUR_STEPS.lastIndex) {
+                composeRule.onNodeWithTag("game_guide_next").performClick()
+                composeRule.waitForIdle()
+            }
+        }
     }
 
     @Test
@@ -151,6 +198,8 @@ class BrokerGuidedTourTest {
         }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("game_header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("game_guided_tour_button").performClick()
         composeRule.waitForIdle()
 

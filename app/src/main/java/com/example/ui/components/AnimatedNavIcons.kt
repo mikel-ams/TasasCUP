@@ -3,8 +3,13 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -44,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.theme.UpdateBadgeRed
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -680,3 +686,107 @@ private fun AboutBounceInfoIcon(
         )
     }
 }
+
+/**
+ * Punto rojo sólido de actualización con flecha descendente blanca que se dibuja
+ * repetidamente de arriba hacia abajo (respetando reducción de movimiento).
+ */
+@Composable
+fun AnimatedUpdateNavBadge(
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val cycleProgress = if (reduceMotion) {
+        0.75f
+    } else {
+        val transition = rememberInfiniteTransition(label = "updateNavBadgeArrow")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "updateNavBadgeProgress"
+        )
+        animated
+    }
+
+    val shaftFraction = if (reduceMotion) {
+        1f
+    } else {
+        ((cycleProgress / 0.42f).coerceIn(0f, 1f)).let { FastOutSlowInEasing.transform(it) }
+    }
+    val wingsFraction = if (reduceMotion) {
+        1f
+    } else {
+        (((cycleProgress - 0.36f) / 0.34f).coerceIn(0f, 1f)).let { FastOutSlowInEasing.transform(it) }
+    }
+    val arrowAlpha = if (reduceMotion) {
+        1f
+    } else if (cycleProgress > 0.86f) {
+        (1f - (cycleProgress - 0.86f) / 0.14f).coerceIn(0f, 1f)
+    } else {
+        1f
+    }
+
+    Canvas(
+        modifier = modifier
+            .size(13.dp)
+            .semantics { this.contentDescription = contentDescription }
+    ) {
+        val radius = size.minDimension / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+
+        // Punto rojo sólido de alto contraste sin borde exterior
+        drawCircle(
+            color = UpdateBadgeRed,
+            radius = radius,
+            center = center
+        )
+
+        // Flecha descendente blanca dibujada progresivamente de arriba hacia abajo
+        if (arrowAlpha > 0.01f) {
+            val arrowColor = Color.White.copy(alpha = arrowAlpha)
+            val strokePx = 1.45.dp.toPx().coerceAtMost(radius * 0.32f)
+            val topY = center.y - radius * 0.48f
+            val tipY = center.y + radius * 0.48f
+            val wingStartY = center.y + radius * 0.06f
+            val wingHalfW = radius * 0.40f
+
+            if (shaftFraction > 0.01f) {
+                val currentShaftEndY = topY + (tipY - topY) * shaftFraction
+                drawLine(
+                    color = arrowColor,
+                    start = Offset(center.x, topY),
+                    end = Offset(center.x, currentShaftEndY),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            if (wingsFraction > 0.01f) {
+                val leftCurrentX = (center.x - wingHalfW) + wingHalfW * wingsFraction
+                val rightCurrentX = (center.x + wingHalfW) - wingHalfW * wingsFraction
+                val currentWingY = wingStartY + (tipY - wingStartY) * wingsFraction
+
+                drawLine(
+                    color = arrowColor,
+                    start = Offset(center.x - wingHalfW, wingStartY),
+                    end = Offset(leftCurrentX, currentWingY),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = arrowColor,
+                    start = Offset(center.x + wingHalfW, wingStartY),
+                    end = Offset(rightCurrentX, currentWingY),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    }
+}
+

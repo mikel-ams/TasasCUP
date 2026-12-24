@@ -174,7 +174,7 @@ fun UpdateHistoryDialog(
 fun UpdateWhatsNew(
     forceShowFromNotification: Boolean = false,
     onConsumeNotificationFlag: () -> Unit = {}
-) {
+): Boolean {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences(com.example.worker.AppUpdateWorker.PREFS_NAME, Context.MODE_PRIVATE) }
     var show by remember { mutableStateOf(false) }
@@ -220,4 +220,5 @@ fun UpdateWhatsNew(
             versionName = displayVersion
         )
     }
+    return show
 }

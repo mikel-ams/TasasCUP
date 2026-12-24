@@ -2,6 +2,21 @@ package com.example.ui.components
 
 import android.content.Context
 import android.text.format.Formatter
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,6 +70,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.remote.source.GitHubReleaseDataSource
 import com.example.domain.model.AppUpdateState
+import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.TabularNumericStyle
 import java.io.File
 
@@ -142,6 +158,8 @@ fun AppUpdateContent(
         }
     }
 
+    val reduceMotion = LocalReduceMotion.current
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -152,15 +170,66 @@ fun AppUpdateContent(
             color = MaterialTheme.colorScheme.onSurface
         )
 
-        when (updateState) {
-            is AppUpdateState.Idle -> {
-                CheckUpdatesButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCheckForUpdates()
+        AnimatedContent(
+            targetState = updateState,
+            contentKey = { state ->
+                when (state) {
+                    is AppUpdateState.Idle -> "idle"
+                    is AppUpdateState.Checking -> "checking"
+                    is AppUpdateState.UpToDate -> "up_to_date_${state.currentVersion}"
+                    is AppUpdateState.UpdateAvailable -> "available_${state.release.tagName}"
+                    is AppUpdateState.Downloading -> "downloading"
+                    is AppUpdateState.ReadyToInstall -> "ready_${state.release.tagName}_${state.canInstallPackages}"
+                    is AppUpdateState.Error -> "error_${state.isDownloadError}_${state.message}"
+                }
+            },
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                        expandVertically(
+                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            expandFrom = Alignment.Top
+                        ) +
+                        scaleIn(
+                            initialScale = 0.96f,
+                            animationSpec = tween(240, easing = FastOutSlowInEasing)
+                        )) togetherWith
+                        (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                            shrinkVertically(
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                shrinkTowards = Alignment.Top
+                            ) +
+                            scaleOut(
+                                targetScale = 0.98f,
+                                animationSpec = tween(170, easing = FastOutSlowInEasing)
+                            )) using SizeTransform(
+                        clip = false,
+                        sizeAnimationSpec = { _, _ ->
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        }
+                    )
+                }
+            },
+            label = "appUpdateStateTransition"
+        ) { state ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (state) {
+                    is AppUpdateState.Idle -> {
+                        CheckUpdatesButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCheckForUpdates()
+                            }
+                        )
                     }
-                )
-            }
 
             is AppUpdateState.Checking -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -201,7 +270,7 @@ fun AppUpdateContent(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = stringResource(R.string.updates_up_to_date, updateState.currentVersion),
+                            text = stringResource(R.string.updates_up_to_date, state.currentVersion),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -216,7 +285,7 @@ fun AppUpdateContent(
             }
 
             is AppUpdateState.UpdateAvailable -> {
-                val release = updateState.release
+                val release = state.release
                 val bannerShape = RoundedCornerShape(18.dp)
                 Surface(
                     shape = bannerShape,
@@ -254,7 +323,10 @@ fun AppUpdateContent(
                             )
                         } else {
                             Text(
-                                text = stringResource(R.string.updates_no_apk_asset),
+                                text = stringResource(
+                                    if (release.htmlUrl.isBlank()) R.string.updates_simulation_notice
+                                    else R.string.updates_no_apk_asset
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -301,9 +373,9 @@ fun AppUpdateContent(
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            val dlLabel = if (updateState.partialBytes > 0L) {
-                                val partialText = remember(updateState.partialBytes, context) {
-                                    Formatter.formatShortFileSize(context, updateState.partialBytes)
+                            val dlLabel = if (state.partialBytes > 0L) {
+                                val partialText = remember(state.partialBytes, context) {
+                                    Formatter.formatShortFileSize(context, state.partialBytes)
                                 }
                                 stringResource(R.string.updates_resume_button, partialText)
                             } else {
@@ -318,20 +390,26 @@ fun AppUpdateContent(
                         }
                     }
 
-                    OpenReleaseBrowserButton(
-                        url = release.htmlUrl,
-                        context = context,
-                        noBrowserMsg = noBrowserMsg,
-                        modifier = if (release.apkAsset == null) Modifier.fillMaxWidth() else Modifier
-                    )
+                    if (release.htmlUrl.isNotBlank()) {
+                        OpenReleaseBrowserButton(
+                            url = release.htmlUrl,
+                            context = context,
+                            noBrowserMsg = noBrowserMsg,
+                            modifier = if (release.apkAsset == null) Modifier.fillMaxWidth() else Modifier
+                        )
+                    }
                 }
             }
 
             is AppUpdateState.Downloading -> {
-                val total = updateState.totalBytes
-                val downloaded = updateState.downloadedBytes
+                val total = state.totalBytes
+                val downloaded = state.downloadedBytes
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (updateState.restartedFromZero) {
+                    AnimatedVisibility(
+                        visible = state.restartedFromZero,
+                        enter = if (reduceMotion) fadeIn(snap()) else fadeIn(tween(200)) + expandVertically(),
+                        exit = if (reduceMotion) fadeOut(snap()) else fadeOut(tween(150)) + shrinkVertically()
+                    ) {
                         UpdateNoticeBanner(
                             text = stringResource(R.string.updates_restart_notice),
                             isError = false,
@@ -390,7 +468,7 @@ fun AppUpdateContent(
                 val readyShape = RoundedCornerShape(16.dp)
                 Surface(
                     shape = readyShape,
-                    color = if (updateState.canInstallPackages) {
+                    color = if (state.canInstallPackages) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                     } else {
                         MaterialTheme.colorScheme.tertiaryContainer
@@ -409,13 +487,13 @@ fun AppUpdateContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = if (updateState.canInstallPackages) {
+                                imageVector = if (state.canInstallPackages) {
                                     Icons.Rounded.InstallMobile
                                 } else {
                                     Icons.Rounded.Security
                                 },
                                 contentDescription = null,
-                                tint = if (updateState.canInstallPackages) {
+                                tint = if (state.canInstallPackages) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onTertiaryContainer
@@ -423,16 +501,16 @@ fun AppUpdateContent(
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = stringResource(R.string.updates_ready_title, updateState.release.tagName),
+                                text = stringResource(R.string.updates_ready_title, state.release.tagName),
                                 style = MaterialTheme.typography.titleSmall,
-                                color = if (updateState.canInstallPackages) {
+                                color = if (state.canInstallPackages) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onTertiaryContainer
                                 }
                             )
                         }
-                        if (!updateState.canInstallPackages) {
+                        if (!state.canInstallPackages) {
                             Text(
                                 text = stringResource(R.string.updates_permission_needed),
                                 style = MaterialTheme.typography.bodySmall,
@@ -446,13 +524,13 @@ fun AppUpdateContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (updateState.canInstallPackages) {
+                    if (state.canInstallPackages) {
                         val installInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         val installShape = rememberMorphingPillShape(interactionSource = installInteraction)
                         GlassMorphButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onInstallApk(updateState.apkFile)
+                                onInstallApk(state.apkFile)
                             },
                             interactionSource = installInteraction,
                             shape = installShape,
@@ -505,7 +583,7 @@ fun AppUpdateContent(
                     }
 
                     OpenReleaseBrowserButton(
-                        url = updateState.release.htmlUrl,
+                        url = state.release.htmlUrl,
                         context = context,
                         noBrowserMsg = noBrowserMsg
                     )
@@ -534,7 +612,7 @@ fun AppUpdateContent(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = updateState.message,
+                            text = state.message,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -545,7 +623,7 @@ fun AppUpdateContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (updateState.isDownloadError && updateState.release?.apkAsset != null) {
+                    if (state.isDownloadError && state.release?.apkAsset != null) {
                         FilledTonalButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -556,9 +634,9 @@ fun AppUpdateContent(
                                 .height(48.dp)
                                 .testTag("updates_retry_download_button")
                         ) {
-                            val retryLabel = if (updateState.partialBytes > 0L) {
-                                val partialText = remember(updateState.partialBytes, context) {
-                                    Formatter.formatShortFileSize(context, updateState.partialBytes)
+                            val retryLabel = if (state.partialBytes > 0L) {
+                                val partialText = remember(state.partialBytes, context) {
+                                    Formatter.formatShortFileSize(context, state.partialBytes)
                                 }
                                 stringResource(R.string.updates_resume_button, partialText)
                             } else {
@@ -577,10 +655,12 @@ fun AppUpdateContent(
                     }
 
                     OpenReleaseBrowserButton(
-                        url = updateState.release?.htmlUrl ?: GitHubReleaseDataSource.RELEASES_PAGE_URL,
+                        url = state.release?.htmlUrl ?: GitHubReleaseDataSource.RELEASES_PAGE_URL,
                         context = context,
                         noBrowserMsg = noBrowserMsg
                     )
+                }
+            }
                 }
             }
         }

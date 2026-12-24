@@ -37,8 +37,10 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -146,7 +148,13 @@ fun SettingsScreen(
     automaticUpdates: Boolean = true,
     lastUpdateCheck: Long = 0L,
     onUpdateChannel: (com.example.domain.model.UpdateChannel) -> Unit = {},
-    onAutomaticUpdates: (Boolean) -> Unit = {}
+    onAutomaticUpdates: (Boolean) -> Unit = {},
+    developerToolsEnabled: Boolean = false,
+    isSimulatingUpdate: Boolean = false,
+    nextSimulatedVersionName: String = "",
+    onToggleSimulateUpdate: (Boolean) -> Unit = {},
+    onOpenSimulatedUpdateModal: () -> Unit = {},
+    onDisableDeveloperTools: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1022,6 +1030,94 @@ fun SettingsScreen(
                     onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
                     onRefreshInstallPermission = onRefreshInstallPermission
                 )
+            }
+
+            AnimatedVisibility(visible = developerToolsEnabled) {
+                SettingsCard(
+                    icon = Icons.Rounded.DeveloperMode,
+                    title = stringResource(R.string.dev_tools_title),
+                    iconTint = MaterialTheme.colorScheme.tertiary
+                ) {
+                    Text(
+                        text = stringResource(R.string.dev_tools_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.dev_tools_simulate_update_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.dev_tools_simulate_update_desc,
+                                    nextSimulatedVersionName.ifBlank { "x.x.x" }
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = isSimulatingUpdate,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleSimulateUpdate(enabled)
+                            },
+                            modifier = Modifier.testTag("dev_tools_simulate_update_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = isSimulatingUpdate) {
+                        FilledTonalButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenSimulatedUpdateModal()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("dev_tools_open_modal_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.dev_tools_open_simulated_modal))
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDisableDeveloperTools()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dev_tools_disable_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.dev_tools_disable_button))
+                    }
+                }
             }
 
             Spacer(Modifier.height(100.dp))

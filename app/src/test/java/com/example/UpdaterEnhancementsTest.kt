@@ -230,6 +230,76 @@ class UpdaterEnhancementsTest {
     }
 
     @Test
+    fun downloadApk_restarts_when_206_has_no_matching_strong_etag() = runTest {
+        val payload = ByteArray(512) { (it % 127).toByte() }
+        val calls = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/apk") { exchange ->
+            if (calls.incrementAndGet() == 1) {
+                val tail = payload.copyOfRange(128, payload.size)
+                exchange.responseHeaders.add("Content-Range", "bytes 128-511/512")
+                // No ETag: even a syntactically valid range must not be appended.
+                exchange.sendResponseHeaders(206, tail.size.toLong())
+                exchange.responseBody.use { it.write(tail) }
+            } else {
+                exchange.responseHeaders.add("ETag", "\"fresh\"")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+        }
+        val dir = Files.createTempDirectory("resume_missing_validator").toFile()
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/apk"
+            val target = File(dir, "elCAMBIO.apk")
+            File(dir, "elCAMBIO.apk.part").writeBytes(ByteArray(128))
+            File(dir, "elCAMBIO.apk.part.meta").writeText(json.encodeToString(
+                PartialDownloadMeta.serializer(), PartialDownloadMeta(url, 512L, null, "\"stale\"")
+            ))
+            val ds = GitHubReleaseDataSource(OkHttpClient(), json, requireHttps = false)
+            var restarts = 0
+            ds.downloadApk(GitHubApkAsset("elCAMBIO.apk", url, 512L), target,
+                onRestartedFromZero = { restarts++ }, onProgress = { _, _ -> })
+            assertEquals(2, calls.get())
+            assertEquals(1, restarts)
+            assertArrayEquals(payload, target.readBytes())
+        } finally {
+            server.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadApk_incomplete_chunked_response_is_never_promoted_and_can_resume() = runTest {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/apk") { exchange ->
+            exchange.responseHeaders.add("ETag", "\"strong\"")
+            // Chunked transfer ends cleanly but is shorter than the release asset.
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { it.write(ByteArray(128)) }
+        }
+        val dir = Files.createTempDirectory("resume_short").toFile()
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/apk"
+            val target = File(dir, "elCAMBIO.apk")
+            val asset = GitHubApkAsset("elCAMBIO.apk", url, 512L)
+            val ds = GitHubReleaseDataSource(OkHttpClient(), json, requireHttps = false)
+            try {
+                ds.downloadApk(asset, target) { _, _ -> }
+                org.junit.Assert.fail("Expected incomplete response error")
+            } catch (e: com.example.data.remote.source.AppUpdateException) {
+                assertEquals(com.example.domain.model.AppUpdateErrorKind.NETWORK, e.kind)
+            }
+            assertFalse(target.exists())
+            assertEquals(128L, ds.partialDownloadBytes(asset, target))
+        } finally {
+            server.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun package_replaced_marks_whats_new_and_cleans_only_obsolete_cached_apk() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val prefs = ctx.getSharedPreferences(AppUpdateWorker.PREFS_NAME, Context.MODE_PRIVATE)

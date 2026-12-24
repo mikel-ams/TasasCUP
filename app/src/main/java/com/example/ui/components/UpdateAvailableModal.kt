@@ -1,6 +1,19 @@
 package com.example.ui.components
 
 import android.text.format.Formatter
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.AppUpdateState
 import com.example.domain.model.GitHubReleaseInfo
+import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.TabularNumericStyle
 import java.io.File
 
@@ -122,76 +136,114 @@ fun UpdateAvailableModal(
                     )
                 }
 
-                when (updateState) {
-                    is AppUpdateState.Downloading -> {
-                        if (updateState.restartedFromZero) {
-                            UpdateNoticeBanner(
-                                text = stringResource(R.string.updates_restart_notice),
-                                isError = false,
-                                testTag = "update_modal_restart_notice"
-                            )
+                val reduceMotion = LocalReduceMotion.current
+                AnimatedContent(
+                    targetState = updateState,
+                    contentKey = { state ->
+                        when (state) {
+                            is AppUpdateState.Downloading -> "downloading"
+                            is AppUpdateState.ReadyToInstall -> "ready_${state.canInstallPackages}"
+                            is AppUpdateState.Error -> "error_${state.isDownloadError}_${state.message}"
+                            else -> "other"
                         }
-                        val total = updateState.totalBytes
-                        val downloaded = updateState.downloadedBytes
-                        if (total != null && total > 0L) {
-                            val progress = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                            val percent = (progress * 100f).toInt().coerceIn(0, 100)
-                            val dlLabel = remember(downloaded, context) {
-                                Formatter.formatShortFileSize(context, downloaded)
-                            }
-                            val totalLabel = remember(total, context) {
-                                Formatter.formatShortFileSize(context, total)
-                            }
-                            LinearWavyProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .testTag("update_modal_progress")
-                            )
-                            Text(
-                                text = stringResource(R.string.updates_downloading_bytes, dlLabel, totalLabel, percent),
-                                style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    },
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
                         } else {
-                            val dlLabel = remember(downloaded, context) {
-                                Formatter.formatShortFileSize(context, downloaded)
+                            (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                expandVertically(tween(240, easing = FastOutSlowInEasing))) togetherWith
+                                (fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                                    shrinkVertically(tween(180, easing = FastOutSlowInEasing))) using
+                                SizeTransform(
+                                    clip = false,
+                                    sizeAnimationSpec = { _, _ ->
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    }
+                                )
+                        }
+                    },
+                    label = "updateModalStateBody"
+                ) { state ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when (state) {
+                            is AppUpdateState.Downloading -> {
+                                if (state.restartedFromZero) {
+                                    UpdateNoticeBanner(
+                                        text = stringResource(R.string.updates_restart_notice),
+                                        isError = false,
+                                        testTag = "update_modal_restart_notice"
+                                    )
+                                }
+                                val total = state.totalBytes
+                                val downloaded = state.downloadedBytes
+                                if (total != null && total > 0L) {
+                                    val progress = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                    val percent = (progress * 100f).toInt().coerceIn(0, 100)
+                                    val dlLabel = remember(downloaded, context) {
+                                        Formatter.formatShortFileSize(context, downloaded)
+                                    }
+                                    val totalLabel = remember(total, context) {
+                                        Formatter.formatShortFileSize(context, total)
+                                    }
+                                    LinearWavyProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .testTag("update_modal_progress")
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.updates_downloading_bytes, dlLabel, totalLabel, percent),
+                                        style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    val dlLabel = remember(downloaded, context) {
+                                        Formatter.formatShortFileSize(context, downloaded)
+                                    }
+                                    LinearWavyProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .testTag("update_modal_progress")
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.updates_downloading_indeterminate, dlLabel),
+                                        style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            LinearWavyProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .testTag("update_modal_progress")
-                            )
-                            Text(
-                                text = stringResource(R.string.updates_downloading_indeterminate, dlLabel),
-                                style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+
+                            is AppUpdateState.ReadyToInstall -> {
+                                UpdateNoticeBanner(
+                                    text = stringResource(
+                                        if (state.canInstallPackages) R.string.updates_modal_cached_ready
+                                        else R.string.updates_permission_needed
+                                    ),
+                                    isError = false,
+                                    testTag = "update_modal_ready_notice"
+                                )
+                            }
+
+                            is AppUpdateState.Error -> {
+                                UpdateNoticeBanner(
+                                    text = state.message,
+                                    isError = true,
+                                    testTag = "update_modal_error_notice"
+                                )
+                            }
+
+                            else -> Unit
                         }
                     }
-
-                    is AppUpdateState.ReadyToInstall -> {
-                        UpdateNoticeBanner(
-                            text = stringResource(
-                                if (updateState.canInstallPackages) R.string.updates_modal_cached_ready
-                                else R.string.updates_permission_needed
-                            ),
-                            isError = false,
-                            testTag = "update_modal_ready_notice"
-                        )
-                    }
-
-                    is AppUpdateState.Error -> {
-                        UpdateNoticeBanner(
-                            text = updateState.message,
-                            isError = true,
-                            testTag = "update_modal_error_notice"
-                        )
-                    }
-
-                    else -> Unit
                 }
 
                 if (release.body.isNotBlank()) {
@@ -219,103 +271,132 @@ fun UpdateAvailableModal(
             }
         },
         confirmButton = {
-            when (updateState) {
-                is AppUpdateState.Downloading -> {
-                    Button(
-                        onClick = onCancelDownload,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("update_modal_cancel_button")
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                        Text(stringResource(R.string.updates_cancel_download))
+            val reduceMotion = LocalReduceMotion.current
+            AnimatedContent(
+                targetState = updateState,
+                contentKey = { state ->
+                    when (state) {
+                        is AppUpdateState.Downloading -> "btn_downloading"
+                        is AppUpdateState.ReadyToInstall -> "btn_ready_${state.canInstallPackages}"
+                        is AppUpdateState.UpdateAvailable -> "btn_available_${release.apkAsset != null}_${state.partialBytes > 0L}"
+                        is AppUpdateState.Error -> "btn_error_${state.isDownloadError}_${state.partialBytes > 0L}"
+                        else -> "btn_other"
                     }
-                }
+                },
+                transitionSpec = {
+                    if (reduceMotion) fadeIn(snap()) togetherWith fadeOut(snap())
+                    else fadeIn(tween(190, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(130, easing = FastOutSlowInEasing))
+                },
+                label = "updateModalConfirmBtn"
+            ) { state ->
+                when (state) {
+                    is AppUpdateState.Downloading -> {
+                        Button(
+                            onClick = onCancelDownload,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("update_modal_cancel_button")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                            Text(stringResource(R.string.updates_cancel_download))
+                        }
+                    }
 
-                is AppUpdateState.ReadyToInstall -> {
-                    Button(
-                        onClick = {
-                            if (updateState.canInstallPackages) onInstallApk(updateState.apkFile)
-                            else onOpenInstallPermissionSettings()
-                        },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("update_modal_install_button")
-                    ) {
-                        Icon(
-                            if (updateState.canInstallPackages) Icons.Rounded.InstallMobile else Icons.Rounded.Security,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                        Text(
-                            stringResource(
-                                if (updateState.canInstallPackages) R.string.updates_install_button
-                                else R.string.updates_grant_permission_button
+                    is AppUpdateState.ReadyToInstall -> {
+                        Button(
+                            onClick = {
+                                if (state.canInstallPackages) onInstallApk(state.apkFile)
+                                else onOpenInstallPermissionSettings()
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("update_modal_install_button")
+                        ) {
+                            Icon(
+                                if (state.canInstallPackages) Icons.Rounded.InstallMobile else Icons.Rounded.Security,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
-                        )
-                    }
-                }
-
-                is AppUpdateState.UpdateAvailable -> {
-                    if (release.apkAsset != null) {
-                        val partial = updateState.partialBytes
-                        val label = if (partial > 0L) {
-                            val partialLabel = remember(partial, context) {
-                                Formatter.formatShortFileSize(context, partial)
-                            }
-                            stringResource(R.string.updates_resume_button, partialLabel)
-                        } else {
-                            stringResource(R.string.updates_download_button)
-                        }
-                        Button(
-                            onClick = onDownloadUpdate,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("update_modal_download_button")
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            Text(label)
-                        }
-                    } else {
-                        TextButton(
-                            onClick = onDismissLater,
-                            modifier = Modifier.height(48.dp)
-                        ) {
-                            Text(stringResource(android.R.string.ok))
+                            Text(
+                                stringResource(
+                                    if (state.canInstallPackages) R.string.updates_install_button
+                                    else R.string.updates_grant_permission_button
+                                )
+                            )
                         }
                     }
-                }
 
-                is AppUpdateState.Error -> {
-                    if (updateState.isDownloadError && release.apkAsset != null) {
-                        val partial = updateState.partialBytes
-                        val label = if (partial > 0L) {
-                            val partialLabel = remember(partial, context) {
-                                Formatter.formatShortFileSize(context, partial)
+                    is AppUpdateState.UpdateAvailable -> {
+                        if (release.apkAsset != null) {
+                            val partial = state.partialBytes
+                            val label = if (partial > 0L) {
+                                val partialLabel = remember(partial, context) {
+                                    Formatter.formatShortFileSize(context, partial)
+                                }
+                                stringResource(R.string.updates_resume_button, partialLabel)
+                            } else {
+                                stringResource(R.string.updates_download_button)
                             }
-                            stringResource(R.string.updates_resume_button, partialLabel)
+                            Button(
+                                onClick = onDownloadUpdate,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("update_modal_download_button")
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                                Text(label)
+                            }
                         } else {
-                            stringResource(R.string.updates_download_button)
-                        }
-                        Button(
-                            onClick = onDownloadUpdate,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("update_modal_retry_button")
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            Text(label)
+                            TextButton(
+                                onClick = onDismissLater,
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(stringResource(android.R.string.ok))
+                            }
                         }
                     }
+
+                    is AppUpdateState.Error -> {
+                        if (state.isDownloadError && release.apkAsset != null) {
+                            val partial = state.partialBytes
+                            val label = if (partial > 0L) {
+                                val partialLabel = remember(partial, context) {
+                                    Formatter.formatShortFileSize(context, partial)
+                                }
+                                stringResource(R.string.updates_resume_button, partialLabel)
+                            } else {
+                                stringResource(R.string.updates_download_button)
+                            }
+                            Button(
+                                onClick = onDownloadUpdate,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("update_modal_retry_button")
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                                Text(label)
+                            }
+                        }
+                    }
+
+                    AppUpdateState.Idle,
+                    AppUpdateState.Checking,
+                    is AppUpdateState.UpToDate -> Unit
                 }
             }
         },
         dismissButton = {
-            if (updateState !is AppUpdateState.Downloading) {
+            val reduceMotion = LocalReduceMotion.current
+            AnimatedVisibility(
+                visible = updateState !is AppUpdateState.Downloading,
+                enter = if (reduceMotion) fadeIn(snap()) else fadeIn(tween(180)),
+                exit = if (reduceMotion) fadeOut(snap()) else fadeOut(tween(130))
+            ) {
                 TextButton(
                     onClick = onDismissLater,
                     modifier = Modifier

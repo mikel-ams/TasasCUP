@@ -15,6 +15,7 @@ internal const val KEY_LANDSCAPE_MODE = "broker_landscape_mode"
 internal const val KEY_HAPTICS_ENABLED = "broker_haptics_enabled"
 internal const val KEY_SHOW_SMA = "broker_show_sma"
 internal const val KEY_CANDLE_WINDOW = "broker_candle_window"
+internal const val KEY_PORTFOLIO_EXPANDED = "broker_portfolio_expanded"
 private const val KEY_SAVE_PREFIX = "broker_save_slot_"
 private const val SAVE_SCHEMA_VERSION = 2
 private val SAVE_TIME_FORMATTER: DateTimeFormatter =
@@ -105,6 +106,13 @@ internal object BrokerSaveManager {
         prefs.edit().putInt(KEY_CANDLE_WINDOW, safe).apply()
     }
 
+    fun loadPortfolioExpanded(prefs: SharedPreferences, defaultValue: Boolean): Boolean =
+        if (prefs.contains(KEY_PORTFOLIO_EXPANDED)) prefs.getBoolean(KEY_PORTFOLIO_EXPANDED, defaultValue) else defaultValue
+
+    fun savePortfolioExpanded(prefs: SharedPreferences, expanded: Boolean) {
+        prefs.edit().putBoolean(KEY_PORTFOLIO_EXPANDED, expanded).apply()
+    }
+
     private fun writeSnapshot(prefs: SharedPreferences, slotId: Int, snapshot: GameSnapshot): Boolean =
         runCatching {
             val encoded = encodeSnapshot(snapshot)
@@ -182,6 +190,20 @@ internal fun encodeSnapshot(snapshot: GameSnapshot): String {
     )
     root.put("newsTicker", snapshot.newsTicker)
     root.put("tickCount", snapshot.tickCount.coerceAtLeast(0L))
+    if (snapshot.activeSkillRemainingTicks.isNotEmpty()) {
+        val activeObj = JSONObject()
+        snapshot.activeSkillRemainingTicks.forEach { (id, ticks) ->
+            if (ticks > 0) activeObj.put(id, ticks)
+        }
+        root.put("activeSkillRemainingTicks", activeObj)
+    }
+    if (snapshot.activeSkillCooldownTicks.isNotEmpty()) {
+        val cdObj = JSONObject()
+        snapshot.activeSkillCooldownTicks.forEach { (id, ticks) ->
+            if (ticks > 0) cdObj.put(id, ticks)
+        }
+        root.put("activeSkillCooldownTicks", cdObj)
+    }
 
     val progressObj = JSONObject().apply {
         put("level", snapshot.progress.level.coerceIn(1, 999))
@@ -214,6 +236,7 @@ internal fun encodeSnapshot(snapshot: GameSnapshot): String {
                 put("progress", m.progress.coerceAtLeast(0))
                 put("xpReward", m.xpReward.coerceAtLeast(0))
                 put("cashReward", m.cashReward.coerceAtLeast(0))
+                put("isSide", m.isSide)
             }
         )
     }
@@ -349,14 +372,14 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
         )
 
         val roundsArr = root.optJSONArray("missionRounds")
-        val missionRounds = (0 until 3).map { idx ->
+        val missionRounds = (0 until TOTAL_MISSION_SLOTS).map { idx ->
             roundsArr?.optInt(idx, 0)?.coerceAtLeast(0) ?: 0
         }
 
         val missionsArr = root.optJSONArray("missions")
         val missions = mutableListOf<BrokerMission>()
         if (missionsArr != null) {
-            for (i in 0 until missionsArr.length().coerceAtMost(3)) {
+            for (i in 0 until missionsArr.length().coerceAtMost(TOTAL_MISSION_SLOTS)) {
                 val mObj = missionsArr.optJSONObject(i) ?: continue
                 val kindName = mObj.optString("kind", "")
                 val kind = MissionKind.entries.firstOrNull { it.name == kindName } ?: continue
@@ -364,6 +387,7 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
                 val title = mObj.optString("title", "").ifBlank {
                     createMissionForSlot(i, missionRounds.getOrElse(i) { 0 }).title
                 }
+                val isSide = mObj.optBoolean("isSide", i >= MAIN_MISSION_SLOTS)
                 missions += BrokerMission(
                     id = mObj.optInt("id", i * 100),
                     kind = kind,
@@ -372,14 +396,15 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
                     target = target,
                     progress = mObj.optInt("progress", 0).coerceAtLeast(0),
                     xpReward = mObj.optInt("xpReward", 40).coerceAtLeast(1),
-                    cashReward = mObj.optInt("cashReward", 30).coerceAtLeast(1)
+                    cashReward = mObj.optInt("cashReward", 30).coerceAtLeast(1),
+                    isSide = isSide
                 )
             }
         }
-        val finalMissions = if (missions.size == 3) {
+        val finalMissions = if (missions.size == TOTAL_MISSION_SLOTS) {
             missions
         } else {
-            (0 until 3).map { slot ->
+            (0 until TOTAL_MISSION_SLOTS).map { slot ->
                 missions.getOrNull(slot) ?: createMissionForSlot(slot, missionRounds[slot])
             }
         }
@@ -390,6 +415,29 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
         val candleWindow = if (rawWindow in setOf(16, 28, 40)) rawWindow else 28
         val rawQty = root.optInt("orderQtyMode", 1)
         val orderQtyMode = if (rawQty in ORDER_QTY_OPTIONS) rawQty else 1
+
+        val activeTicksObj = root.optJSONObject("activeSkillRemainingTicks")
+        val activeSkillRemainingTicks = buildMap {
+            if (activeTicksObj != null) {
+                val keys = activeTicksObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = activeTicksObj.optInt(key, 0).coerceIn(0, 999)
+                    if (key in validSkillIds && value > 0) put(key, value)
+                }
+            }
+        }
+        val cooldownObj = root.optJSONObject("activeSkillCooldownTicks")
+        val activeSkillCooldownTicks = buildMap {
+            if (cooldownObj != null) {
+                val keys = cooldownObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = cooldownObj.optInt(key, 0).coerceIn(0, 999)
+                    if (key in validSkillIds && value > 0) put(key, value)
+                }
+            }
+        }
 
         GameSnapshot(
             assets = mergedAssets,
@@ -411,7 +459,9 @@ internal fun decodeSnapshot(rawJson: String): GameSnapshot? {
                 .takeIf { it.isFinite() && it >= 0.0 && it <= MAX_REASONABLE_CASH } ?: 0.0,
             newsTicker = root.optString("newsTicker", ""),
             tickCount = root.optLong("tickCount", 0L).coerceAtLeast(0L),
-            savedAtMillis = savedAtMillis
+            savedAtMillis = savedAtMillis,
+            activeSkillRemainingTicks = activeSkillRemainingTicks,
+            activeSkillCooldownTicks = activeSkillCooldownTicks
         )
     }.getOrNull()
 }

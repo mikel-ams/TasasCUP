@@ -70,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -301,13 +302,14 @@ internal fun BrokerGuidedTourOverlay(
             val localRawRect = targetsInRoot[step.target]
                 ?.translate(-overlayOriginInRoot)
                 ?.let { raw ->
-                    if (raw.width > 2f && raw.height > 2f) {
-                        Rect(
-                            left = (raw.left - padPx).coerceAtLeast(2f),
-                            top = (raw.top - padPx).coerceAtLeast(2f),
-                            right = (raw.right + padPx).coerceAtMost(containerWidthPx - 2f),
-                            bottom = (raw.bottom + padPx).coerceAtMost(containerHeightPx - 2f)
-                        )
+                    val intersects = raw.right > 4f && raw.bottom > 4f &&
+                        raw.left < containerWidthPx - 4f && raw.top < containerHeightPx - 4f
+                    if (intersects && raw.width > 2f && raw.height > 2f) {
+                        val l = (raw.left - padPx).coerceIn(2f, (containerWidthPx - 6f).coerceAtLeast(2f))
+                        val t = (raw.top - padPx).coerceIn(2f, (containerHeightPx - 6f).coerceAtLeast(2f))
+                        val r = (raw.right + padPx).coerceIn(l + 4f, (containerWidthPx - 2f).coerceAtLeast(l + 4f))
+                        val b = (raw.bottom + padPx).coerceIn(t + 4f, (containerHeightPx - 2f).coerceAtLeast(t + 4f))
+                        Rect(left = l, top = t, right = r, bottom = b)
                     } else null
                 }
 
@@ -382,66 +384,65 @@ internal fun BrokerGuidedTourOverlay(
                 var safeOriginInRoot by remember { mutableIntStateOf(0) }
                 var safeOriginOffset by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
 
-                val maxCardWidthDp = if (isSafeLandscape) 336.dp else 440.dp
-                val maxCardHeightDp = if (isCompactHeight) 270.dp else 420.dp
+                val availableCardWidthDp = (maxWidth - 24.dp).coerceAtLeast(180.dp)
+                val availableCardHeightDp = (maxHeight - 24.dp).coerceAtLeast(160.dp)
+                val maxCardWidthDp = minOf(if (isSafeLandscape) 336.dp else 400.dp, availableCardWidthDp)
+                val minCardWidthDp = minOf(220.dp, maxCardWidthDp)
+                val maxCardHeightDp = minOf(if (isCompactHeight) 270.dp else 420.dp, availableCardHeightDp)
 
                 val targetInSafe = targetsInRoot[step.target]
                     ?.translate(-safeOriginOffset)
                     ?.let { raw ->
-                        if (raw.width > 2f && raw.height > 2f) {
-                            Rect(
-                                left = (raw.left - padPx).coerceAtLeast(2f),
-                                top = (raw.top - padPx).coerceAtLeast(2f),
-                                right = (raw.right + padPx).coerceAtMost(safeWidthPx - 2f),
-                                bottom = (raw.bottom + padPx).coerceAtMost(safeHeightPx - 2f)
-                            )
+                        val intersects = raw.right > 4f && raw.bottom > 4f &&
+                            raw.left < safeWidthPx - 4f && raw.top < safeHeightPx - 4f
+                        if (intersects && raw.width > 2f && raw.height > 2f) {
+                            val l = (raw.left - padPx).coerceIn(2f, (safeWidthPx - 6f).coerceAtLeast(2f))
+                            val t = (raw.top - padPx).coerceIn(2f, (safeHeightPx - 6f).coerceAtLeast(2f))
+                            val r = (raw.right + padPx).coerceIn(l + 4f, (safeWidthPx - 2f).coerceAtLeast(l + 4f))
+                            val b = (raw.bottom + padPx).coerceIn(t + 4f, (safeHeightPx - 2f).coerceAtLeast(t + 4f))
+                            Rect(left = l, top = t, right = r, bottom = b)
                         } else null
                     }
 
                 val useSidePlacement = isSafeLandscape && targetInSafe != null && run {
                     val spaceRight = safeWidthPx - targetInSafe.right - gapPx - marginPx
                     val spaceLeft = targetInSafe.left - gapPx - marginPx
-                    val minSidePx = with(density) { 250.dp.toPx() }
+                    val minSidePx = with(density) { 230.dp.toPx() }
                     spaceRight >= minSidePx || spaceLeft >= minSidePx
                 }
 
-                val cardOffset = if (targetInSafe == null || cardWidthPx == 0 || cardHeightPx == 0 || safeOriginInRoot == 0) {
+                val isMeasured = cardWidthPx > 0 && cardHeightPx > 0
+                val maxX = (safeWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx)
+                val maxY = (safeHeightPx - cardHeightPx - marginPx).coerceAtLeast(marginPx)
+                val cardOffset = if (!isMeasured || safeOriginInRoot == 0) {
+                    IntOffset(marginPx.roundToInt(), marginPx.roundToInt())
+                } else if (targetInSafe == null) {
                     IntOffset(
-                        x = ((safeWidthPx - cardWidthPx) / 2f).roundToInt().coerceAtLeast(marginPx.roundToInt()),
-                        y = ((safeHeightPx - cardHeightPx) / 2f).roundToInt().coerceAtLeast(marginPx.roundToInt())
+                        x = ((safeWidthPx - cardWidthPx) / 2f).coerceIn(marginPx, maxX).roundToInt(),
+                        y = ((safeHeightPx - cardHeightPx) / 2f).coerceIn(marginPx, maxY).roundToInt()
                     )
                 } else if (useSidePlacement) {
                     val spaceRight = safeWidthPx - targetInSafe.right - gapPx - marginPx
                     val placeRight = spaceRight >= cardWidthPx.toFloat() ||
                         spaceRight >= (targetInSafe.left - gapPx - marginPx)
                     val x = if (placeRight) {
-                        (targetInSafe.right + gapPx)
-                            .coerceAtMost((safeWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx))
+                        (targetInSafe.right + gapPx).coerceIn(marginPx, maxX)
                     } else {
-                        (targetInSafe.left - gapPx - cardWidthPx)
-                            .coerceAtLeast(marginPx)
+                        (targetInSafe.left - gapPx - cardWidthPx).coerceIn(marginPx, maxX)
                     }
                     val desiredY = targetInSafe.center.y - cardHeightPx / 2f
-                    val y = desiredY.coerceIn(
-                        marginPx,
-                        (safeHeightPx - cardHeightPx - marginPx).coerceAtLeast(marginPx)
-                    )
+                    val y = desiredY.coerceIn(marginPx, maxY)
                     IntOffset(x.roundToInt(), y.roundToInt())
                 } else {
                     val desiredX = targetInSafe.center.x - cardWidthPx / 2f
-                    val x = desiredX.coerceIn(
-                        marginPx,
-                        (safeWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx)
-                    )
+                    val x = desiredX.coerceIn(marginPx, maxX)
                     val spaceBelow = safeHeightPx - targetInSafe.bottom - gapPx - marginPx
                     val spaceAbove = targetInSafe.top - gapPx - marginPx
                     val placeBelow = spaceBelow >= cardHeightPx || spaceBelow >= spaceAbove
                     val y = if (placeBelow) {
-                        (targetInSafe.bottom + gapPx)
-                            .coerceAtMost((safeHeightPx - cardHeightPx - marginPx).coerceAtLeast(marginPx))
+                        (targetInSafe.bottom + gapPx).coerceIn(marginPx, maxY)
                     } else {
-                        (targetInSafe.top - gapPx - cardHeightPx)
-                            .coerceAtLeast(marginPx)
+                        (targetInSafe.top - gapPx - cardHeightPx).coerceIn(marginPx, maxY)
                     }
                     IntOffset(x.roundToInt(), y.roundToInt())
                 }
@@ -464,9 +465,9 @@ internal fun BrokerGuidedTourOverlay(
                     elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
                     modifier = Modifier
                         .offset { cardOffset }
-                        .widthIn(min = 240.dp, max = maxCardWidthDp)
+                        .alpha(if (isMeasured) 1f else 0f)
+                        .widthIn(min = minCardWidthDp, max = maxCardWidthDp)
                         .heightIn(max = maxCardHeightDp)
-                        .padding(horizontal = 4.dp)
                         .onSizeChanged {
                             cardWidthPx = it.width
                             cardHeightPx = it.height
@@ -521,7 +522,7 @@ internal fun BrokerGuidedTourOverlay(
                             IconButton(
                                 onClick = onDismiss,
                                 modifier = Modifier
-                                    .size(if (isCompactHeight) 36.dp else 48.dp)
+                                    .size(48.dp)
                                     .semantics { contentDescription = closeCd }
                                     .testTag("game_guide_skip")
                             ) {
@@ -587,16 +588,15 @@ internal fun BrokerGuidedTourOverlay(
                         // Indicador visual compacto de progreso
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             GUIDED_TOUR_STEPS.forEachIndexed { idx, _ ->
                                 val active = idx == safeIndex
                                 Box(
                                     modifier = Modifier
-                                        .padding(horizontal = 2.dp)
                                         .height(5.dp)
-                                        .width(if (active) 16.dp else 5.dp)
+                                        .width(if (active) 14.dp else 5.dp)
                                         .clip(CircleShape)
                                         .background(
                                             if (active) MaterialTheme.colorScheme.primary
@@ -636,7 +636,8 @@ internal fun BrokerGuidedTourOverlay(
                                         Text(
                                             text = stringResource(R.string.game_guide_prev),
                                             style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -652,7 +653,7 @@ internal fun BrokerGuidedTourOverlay(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                                 minHeight = navMinHeight,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag(if (isLast) "game_guide_finish" else "game_guide_next")
@@ -662,7 +663,8 @@ internal fun BrokerGuidedTourOverlay(
                                         if (isLast) R.string.game_guide_finish else R.string.game_guide_next
                                     ),
                                     style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 if (!isLast) {
                                     Icon(

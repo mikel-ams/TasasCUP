@@ -227,7 +227,7 @@ class GitHubReleaseDataSource(
         if (asset.name != "elCAMBIO_${versionName}_${code}.apk" || asset.state != "uploaded" ||
             asset.size !in 1..maxDownloadBytes || !isAllowedUrl(asset.browserDownloadUrl))
             throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "APK does not match release")
-        if (requireHttps && asset.browserDownloadUrl != "$RELEASES_PAGE_URL/download/${dto.tagName}/${asset.name}")
+        if (!isCanonicalApkUrl(dto.tagName, asset.name, asset.browserDownloadUrl))
             throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "APK is not in official repository")
         return GitHubReleaseInfo(dto.tagName, SemVer(version.major, version.minor, version.patch),
             dto.name, dto.body, "$RELEASES_PAGE_URL/tag/${dto.tagName}", dto.publishedAt,
@@ -459,8 +459,11 @@ class GitHubReleaseDataSource(
         ) {
             val body = response.body
                 ?: throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty APK download body")
-            val requiredTotal = expectedTotal ?: body.contentLength().takeIf { it > 0L }
-                ?: asset.sizeBytes.takeIf { it > 0L }
+            val requiredTotal = asset.sizeBytes.takeIf { it > 0L } ?: expectedTotal
+                ?: body.contentLength().takeIf { it > 0L }
+            if (requiredTotal != null && expectedTotal != null && requiredTotal != expectedTotal) {
+                throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "APK size disagrees with release metadata")
+            }
             if (requiredTotal != null && requiredTotal > maxDownloadBytes) {
                 throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response exceeds maximum APK size")
             }
@@ -501,7 +504,7 @@ class GitHubReleaseDataSource(
                             val read = input.read(buffer)
                             if (read < 0) break
                             downloaded += read
-                            if (downloaded > maxDownloadBytes) {
+                            if (downloaded > maxDownloadBytes || (requiredTotal != null && downloaded > requiredTotal)) {
                                 throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Downloaded bytes exceeded limit")
                             }
                             output.write(buffer, 0, read)
@@ -514,12 +517,12 @@ class GitHubReleaseDataSource(
                         onProgress(downloaded, requiredTotal)
                     }
                 }
-                if (targetFile.exists()) {
-                    targetFile.delete()
+                if (requiredTotal != null && downloaded != requiredTotal) {
+                    throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Incomplete APK response")
                 }
+                // Both paths are in the same cache directory. Never copy a partial APK to the final path.
                 if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
+                    throw AppUpdateException(AppUpdateErrorKind.STORAGE, "Unable to promote completed APK")
                 }
                 runCatching { metaFile.delete() }
             } catch (ce: CancellationException) {
@@ -569,13 +572,13 @@ class GitHubReleaseDataSource(
                     206 -> {
                         val contentRange = parseContentRange(response.header("Content-Range"))
                         val responseValidator = extractStrongValidator(response)
-                        val validatorMatches = responseValidator == null || responseValidator == resumeMeta.validator
+                        val validatorMatches = responseValidator != null && responseValidator == resumeMeta.validator
                         val rangeMatches = contentRange != null &&
                             contentRange.start == existingBytes &&
                             contentRange.total == resumeMeta.expectedSizeBytes &&
-                            contentRange.end >= contentRange.start &&
-                            contentRange.end < contentRange.total
-                        if (validatorMatches && rangeMatches) {
+                            contentRange.end == contentRange.total - 1L &&
+                            (response.body?.contentLength()?.let { it < 0L || it == contentRange.total - existingBytes } == true)
+                        if (validatorMatches && rangeMatches && contentRange != null) {
                             streamResponseToFile(
                                 response = response,
                                 startOffset = existingBytes,
@@ -627,7 +630,7 @@ class GitHubReleaseDataSource(
                 }
             }
 
-            if (!response.isSuccessful) {
+            if (response.code != 200) {
                 throw AppUpdateException(AppUpdateErrorKind.NETWORK, "APK download HTTP $code")
             }
             val validator = extractStrongValidator(response)
@@ -649,7 +652,7 @@ class GitHubReleaseDataSource(
                 extraHeaders = emptyMap(),
                 maxBytes = maxDownloadBytes
             ) { response ->
-                if (!response.isSuccessful) {
+                if (response.code != 200) {
                     throw AppUpdateException(AppUpdateErrorKind.NETWORK, "APK download HTTP ${response.code}")
                 }
                 val validator = extractStrongValidator(response)
@@ -679,7 +682,7 @@ class GitHubReleaseDataSource(
             meta.expectedSizeBytes > 0L &&
             (asset.sizeBytes <= 0L || meta.expectedSizeBytes == asset.sizeBytes) &&
             meta.expectedSha256 == asset.sha256 &&
-            meta.validator.isNotBlank()
+            isStrongETag(meta.validator)
 
     private fun readPartialMeta(metaFile: File): PartialDownloadMeta? = try {
         if (!metaFile.exists() || !metaFile.isFile || metaFile.length() > MAX_PART_META_BYTES) {
@@ -697,13 +700,12 @@ class GitHubReleaseDataSource(
         }
     }
 
-    private fun extractStrongValidator(response: Response): String? {
-        val etag = response.header("ETag")?.trim()
-        if (!etag.isNullOrBlank() && !etag.startsWith("W/", ignoreCase = true)) {
-            return etag
-        }
-        return response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
-    }
+    private fun isStrongETag(value: String): Boolean =
+        value.length >= 2 && value.first() == '"' && value.last() == '"' &&
+            value.substring(1, value.lastIndex).all { it.code == 0x21 || it.code in 0x23..0x7e || it.code in 0x80..0xff }
+
+    private fun extractStrongValidator(response: Response): String? =
+        response.header("ETag")?.trim()?.takeIf(::isStrongETag)
 
     private data class ContentRangeSpec(val start: Long, val end: Long, val total: Long)
 
@@ -734,6 +736,7 @@ class GitHubReleaseDataSource(
                 .header("Accept", accept)
                 .header("User-Agent", "elCAMBIO-Android")
                 .get()
+            if (accept == "application/octet-stream") requestBuilder.header("Accept-Encoding", "identity")
             extraHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
 
             val call = noRedirectClient.newCall(requestBuilder.build())
@@ -805,6 +808,9 @@ class GitHubReleaseDataSource(
         if (text.isBlank()) throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty response body")
         return text
     }
+
+    internal fun isCanonicalApkUrl(tag: String, name: String, url: String): Boolean =
+        isAllowedUrl(url) && (!requireHttps || url == "$RELEASES_PAGE_URL/download/$tag/$name")
 
     internal fun isAllowedUrl(url: String): Boolean {
         val parsed: HttpUrl = url.toHttpUrlOrNull() ?: return false

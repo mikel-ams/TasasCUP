@@ -344,17 +344,17 @@ fun currencyPolygonFor(code: String): RoundedPolygon {
         "EUR" -> MaterialShapes.Cookie7Sided
         "MLC" -> MaterialShapes.Sunny
         "CLA", "CLASICA", "CLÁSICA", "ECU" -> MaterialShapes.Cookie12Sided
-        "CAD" -> MaterialShapes.Clover4Leaf
+        "CAD" -> MaterialShapes.Slanted
         "ZELLE" -> MaterialShapes.Pill
         "MXN", "DOP", "COP", "ARS", "CLP", "UYU", "PHP" -> MaterialShapes.SoftBurst
         "GBP" -> MaterialShapes.Cookie6Sided
-        "CHF" -> MaterialShapes.Flower
+        "CHF" -> MaterialShapes.Square
         "RUB" -> MaterialShapes.ClamShell
         "INR" -> MaterialShapes.Puffy
         "BRL" -> MaterialShapes.VerySunny
-        "JPY", "CNY" -> MaterialShapes.Clover8Leaf
+        "JPY", "CNY" -> MaterialShapes.Oval
         "USDT", "USDT_TRC20" -> MaterialShapes.Pentagon
-        "BTC" -> MaterialShapes.SoftBoom
+        "BTC" -> MaterialShapes.Gem
         "CUP" -> MaterialShapes.Circle
         else -> {
             val idx = abs(normalized.hashCode()) % ExtraSoftCurrencyShapes.size

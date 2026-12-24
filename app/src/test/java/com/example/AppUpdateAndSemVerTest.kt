@@ -61,6 +61,56 @@ class AppUpdateAndSemVerTest {
     }
 
     @Test
+    fun cached_update_cannot_downgrade_semver_and_is_invalidated_on_withdrawal() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("app_update_preferences", Context.MODE_PRIVATE)
+        val dir = java.io.File(context.cacheDir, "apk_updates").apply { mkdirs() }
+        val file = java.io.File(dir, "cached.apk")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/repos/mikel-ams/TasasCUP/releases/latest") { exchange ->
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            fun seedCache(version: String) {
+                file.writeText("fake signed APK")
+                prefs.edit().clear()
+                    .putString("cached_release_tag", "v$version")
+                    .putString("cached_release_name", "elCAMBIO $version — Build 10")
+                    .putString("cached_release_asset_name", "elCAMBIO_${version}_10.apk")
+                    .putString("cached_release_asset_url", "$baseUrl/apk")
+                    .putLong("cached_release_asset_size", file.length())
+                    .putLong("cached_release_version_code", 10L)
+                    .putString("cached_release_channel", "stable")
+                    .putString("cached_release_apk_path", file.absolutePath)
+                    .commit()
+            }
+            val source = GitHubReleaseDataSource(testOkHttpClient(), json, baseApiUrl = baseUrl, requireHttps = false)
+            val manager = AppUpdateManager(context, source,
+                currentVersionProvider = { "2.0.0" }, currentVersionCodeProvider = { 2L },
+                apkVerifier = passThroughVerifier)
+            seedCache("1.9.0")
+            manager.restoreCachedUpdateIfValid()
+            assertTrue(manager.state.value is AppUpdateState.Idle)
+            assertFalse(file.exists())
+            seedCache("2.1.0")
+            manager.restoreCachedUpdateIfValid()
+            assertTrue(manager.state.value is AppUpdateState.ReadyToInstall)
+            assertNotNull(prefs.getString("cached_release_asset_sha256", null))
+            manager.checkForUpdates()
+            assertTrue(manager.state.value is AppUpdateState.Error)
+            assertFalse(file.exists())
+            assertFalse(prefs.contains("cached_release_tag"))
+        } finally {
+            server.stop(0)
+            file.delete()
+            prefs.edit().clear().commit()
+        }
+    }
+
+    @Test
     fun `SemVer parses 2-part and 3-part tags and compares accurately`() {
         val v10 = SemVer.parse("1.0")
         val v100 = SemVer.parse("v1.0.0")

@@ -43,6 +43,7 @@ class ApkShareAndAboutResourcesTest {
         assertTrue(uri.toString().contains(".fileprovider/shared_apk/"))
     }
 
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
     @Test
     fun `about other apps strings and bundled drawables and fonts resolve`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -104,6 +105,19 @@ class ApkShareAndAboutResourcesTest {
         val primaryShapes = listOf("USD", "EUR", "MLC", "CLA", "CAD", "ZELLE", "MXN", "GBP")
             .map { com.example.ui.components.currencyPolygonFor(it) }
         assertEquals(primaryShapes.size, primaryShapes.toSet().size)
+
+        val forbiddenShapes = setOf(
+            androidx.compose.material3.MaterialShapes.Boom,
+            androidx.compose.material3.MaterialShapes.SoftBoom,
+            androidx.compose.material3.MaterialShapes.Flower
+        )
+        listOf("USD", "EUR", "MLC", "CLA", "CAD", "ZELLE", "MXN", "GBP", "CHF", "RUB", "INR", "BRL", "JPY", "CNY", "USDT", "BTC", "CUP")
+            .forEach { code ->
+                assertTrue(
+                    "Forbidden shape used for $code",
+                    com.example.ui.components.currencyPolygonFor(code) !in forbiddenShapes
+                )
+            }
 
         // Verify updated labels and mini-game resources
         assertEquals("Mercado Informal", context.getString(R.string.market_informal))

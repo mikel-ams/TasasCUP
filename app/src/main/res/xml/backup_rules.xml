@@ -7,5 +7,6 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="tasascup_secure_credentials.xml" />
+    <exclude domain="sharedpref" path="tasascup_developer_tools.xml" />
     <exclude domain="file" path="datastore/tasascup_prefs.preferences_pb" />
 </full-backup-content>

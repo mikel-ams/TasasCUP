@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.remote.source.AppUpdateException
@@ -48,6 +49,11 @@ class AppUpdateManager(
             context.packageManager.canRequestPackageInstalls()
         } else {
             true
+        }
+    },
+    private val onClearObsoleteNotification: () -> Unit = {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_AVAILABLE)
         }
     }
 ) {
@@ -137,6 +143,8 @@ class AppUpdateManager(
                 val release = releaseDataSource.fetchLatestRelease(expectedChannel = channel.value)
                 val manifest = release.manifest
                 if (manifest != null && manifest.applicationId != expectedPackageName) {
+                    clearCachedReleaseMeta()
+                    cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
                     _state.value = AppUpdateState.Error(
                         message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
                         release = null,
@@ -155,16 +163,17 @@ class AppUpdateManager(
                 if (!isNewer) {
                     clearCachedReleaseMeta()
                     cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                    onClearObsoleteNotification()
                     _state.value = AppUpdateState.UpToDate(currentVersionStr)
                     return@withLock
                 }
 
                 val existingApk = findVerifiedCachedApk(release, installedCode)
                 if (existingApk != null) {
-                    saveCachedReleaseMeta(release, existingApk)
+                    val verifiedRelease = saveCachedReleaseMeta(release, existingApk)
                     cleanupObsoleteFiles(keepFile = existingApk, keepPartBase = null)
                     _state.value = AppUpdateState.ReadyToInstall(
-                        release = release,
+                        release = verifiedRelease,
                         apkFile = existingApk,
                         canInstallPackages = canInstallPackages()
                     )
@@ -174,6 +183,7 @@ class AppUpdateManager(
                     val partial = if (asset != null && target != null) {
                         withContext(ioDispatcher) { releaseDataSource.partialDownloadBytes(asset, target) }
                     } else 0L
+                    clearCachedReleaseMeta()
                     cleanupObsoleteFiles(keepFile = null, keepPartBase = target.takeIf { partial > 0L })
                     _state.value = AppUpdateState.UpdateAvailable(release = release, partialBytes = partial)
                 }
@@ -193,6 +203,10 @@ class AppUpdateManager(
                         )
                         return@withLock
                     }
+                } else {
+                    clearCachedReleaseMeta()
+                    cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                    onClearObsoleteNotification()
                 }
                 _state.value = AppUpdateState.Error(
                     message = errorMessageFor(aue.kind),
@@ -200,7 +214,7 @@ class AppUpdateManager(
                     isDownloadError = false,
                     errorKind = aue.kind
                 )
-            } catch (_: Throwable) {
+            } catch (_: java.io.IOException) {
                 val cached = loadVerifiedCachedUpdate(currentVersionCodeProvider())
                 if (cached != null) {
                     _state.value = AppUpdateState.ReadyToInstall(
@@ -215,6 +229,13 @@ class AppUpdateManager(
                     release = null,
                     isDownloadError = false,
                     errorKind = AppUpdateErrorKind.NETWORK
+                )
+            } catch (_: Exception) {
+                clearCachedReleaseMeta()
+                cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                _state.value = AppUpdateState.Error(
+                    message = errorMessageFor(AppUpdateErrorKind.INTEGRITY),
+                    errorKind = AppUpdateErrorKind.INTEGRITY
                 )
             }
         }
@@ -292,11 +313,11 @@ class AppUpdateManager(
                     return@run
                 }
 
-                saveCachedReleaseMeta(release, targetFile)
+                val verifiedRelease = saveCachedReleaseMeta(release, targetFile)
                 cleanupObsoleteFiles(keepFile = targetFile, keepPartBase = null)
                 val canInstall = canInstallPackages()
                 _state.value = AppUpdateState.ReadyToInstall(
-                    release = release,
+                    release = verifiedRelease,
                     apkFile = targetFile,
                     canInstallPackages = canInstall
                 )
@@ -327,7 +348,7 @@ class AppUpdateManager(
                     errorKind = aue.kind,
                     partialBytes = remaining
                 )
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 val remaining = withContext(ioDispatcher) {
                     releaseDataSource.partialDownloadBytes(asset, targetFile)
                 }
@@ -362,9 +383,11 @@ class AppUpdateManager(
         require(ready.apkFile == apkFile && canInstallPackages())
         val release = ready.release
         require(channel.value == UpdateChannel.BETA || !release.isPrerelease)
+        require(isReleaseNewer(release, currentVersionProvider(), currentVersionCodeProvider()))
         val asset = requireNotNull(release.apkAsset)
         require(apkVerifier.verify(apkFile, expectedPackageName, asset.sizeBytes, asset.sha256,
-            currentVersionCodeProvider(), true, release.manifest?.signingCertificateSha256,
+            currentVersionCodeProvider(), true, release.manifest?.signingCertificateSha256
+                ?: preferences.getString(KEY_CACHED_CERT_SHA256, null),
             release.versionCode, release.manifest?.versionName ?: release.tagName.removePrefix("v")) is ApkVerificationResult.Valid)
         val uri = ApkShareHelper.uriForApkFile(context, apkFile)
         Intent(Intent.ACTION_VIEW).apply {
@@ -418,7 +441,7 @@ class AppUpdateManager(
             apkFile = file,
             expectedPackageName = expectedPackageName,
             expectedSizeBytes = asset.sizeBytes,
-            expectedSha256 = asset.sha256,
+            expectedSha256 = asset.sha256 ?: cachedDigestFor(release, file),
             installedVersionCode = installedVersionCode,
             requireStrictlyNewerVersionCode = true,
             expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
@@ -433,9 +456,19 @@ class AppUpdateManager(
         }
     }
 
-    private fun saveCachedReleaseMeta(release: GitHubReleaseInfo, apkFile: File) {
-        val asset = release.apkAsset ?: return
-        val versionCode = release.versionCode ?: return
+    private fun cachedDigestFor(release: GitHubReleaseInfo, apkFile: File): String? =
+        if (preferences.getString(KEY_CACHED_TAG, null) == release.tagName &&
+            preferences.getLong(KEY_CACHED_VERSION_CODE, 0L) == release.versionCode &&
+            preferences.getString(KEY_CACHED_ASSET_URL, null) == release.apkAsset?.downloadUrl &&
+            preferences.getString(KEY_CACHED_APK_PATH, null) == apkFile.absolutePath
+        ) preferences.getString(KEY_CACHED_ASSET_SHA256, null) else null
+
+    // A locally computed digest detects subsequent cache corruption; it is not a remote trust anchor.
+    private suspend fun saveCachedReleaseMeta(release: GitHubReleaseInfo, apkFile: File): GitHubReleaseInfo =
+        withContext(ioDispatcher) {
+        val asset = release.apkAsset ?: return@withContext release
+        val versionCode = release.versionCode ?: return@withContext release
+        val digest = asset.sha256 ?: UpdateDigestUtils.sha256Hex(apkFile)
         preferences.edit()
             .putString(KEY_CACHED_TAG, release.tagName)
             .putString(KEY_CACHED_NAME, release.name)
@@ -445,12 +478,14 @@ class AppUpdateManager(
             .putString(KEY_CACHED_ASSET_NAME, asset.name)
             .putString(KEY_CACHED_ASSET_URL, asset.downloadUrl)
             .putLong(KEY_CACHED_ASSET_SIZE, asset.sizeBytes)
-            .putString(KEY_CACHED_ASSET_SHA256, asset.sha256)
+            .putString(KEY_CACHED_ASSET_SHA256, digest)
+            .putString(KEY_CACHED_CERT_SHA256, release.manifest?.signingCertificateSha256)
             .putLong(KEY_CACHED_VERSION_CODE, versionCode)
             .putString(KEY_CACHED_CHANNEL, release.channel.wireValue)
             .putBoolean(KEY_CACHED_PRERELEASE, release.isPrerelease)
             .putString(KEY_CACHED_APK_PATH, apkFile.absolutePath)
             .apply()
+        release.copy(apkAsset = asset.copy(sha256 = digest))
     }
 
     private fun clearCachedReleaseMeta() {
@@ -464,6 +499,7 @@ class AppUpdateManager(
             .remove(KEY_CACHED_ASSET_URL)
             .remove(KEY_CACHED_ASSET_SIZE)
             .remove(KEY_CACHED_ASSET_SHA256)
+            .remove(KEY_CACHED_CERT_SHA256)
             .remove(KEY_CACHED_VERSION_CODE)
             .remove(KEY_CACHED_CHANNEL)
             .remove(KEY_CACHED_PRERELEASE)
@@ -474,19 +510,29 @@ class AppUpdateManager(
     private suspend fun loadVerifiedCachedUpdate(installedVersionCode: Long): Pair<GitHubReleaseInfo, File>? =
         withContext(ioDispatcher) {
             val tag = preferences.getString(KEY_CACHED_TAG, null) ?: return@withContext null
-            val semVer = SemVer.parse(tag) ?: return@withContext null
+            val parsedVersion = ReleaseVersion.parse(tag.removePrefix("v")) ?: return@withContext null
+            if (tag != "v${parsedVersion.name}" || parsedVersion.metadata.isNotEmpty()) return@withContext null
+            val semVer = SemVer(parsedVersion.major, parsedVersion.minor, parsedVersion.patch)
             val versionCode = preferences.getLong(KEY_CACHED_VERSION_CODE, 0L)
             val assetName = preferences.getString(KEY_CACHED_ASSET_NAME, null) ?: return@withContext null
             val assetUrl = preferences.getString(KEY_CACHED_ASSET_URL, null) ?: return@withContext null
             val assetSize = preferences.getLong(KEY_CACHED_ASSET_SIZE, 0L)
             val assetSha = preferences.getString(KEY_CACHED_ASSET_SHA256, null)
+            val cachedCert = preferences.getString(KEY_CACHED_CERT_SHA256, null)
             val cachedChannel = UpdateChannel.fromWire(preferences.getString(KEY_CACHED_CHANNEL, null))
                 ?: UpdateChannel.STABLE
             val isPrerelease = preferences.getBoolean(KEY_CACHED_PRERELEASE, false)
-            if (isPrerelease && channel.value != UpdateChannel.BETA) {
+            if (cachedChannel != UpdateChannel.STABLE || isPrerelease || parsedVersion.pre.isNotEmpty()) {
                 return@withContext null
             }
-            if (versionCode <= installedVersionCode) {
+            val current = ReleaseVersion.parse(currentVersionProvider())
+            val name = preferences.getString(KEY_CACHED_NAME, null).orEmpty()
+            val validCanonical = name == "elCAMBIO ${parsedVersion.name} — Build $versionCode" &&
+                assetName == "elCAMBIO_${parsedVersion.name}_${versionCode}.apk"
+            if (versionCode !in 1..2100000000L || assetSize !in 1..GitHubReleaseDataSource.MAX_APK_DOWNLOAD_BYTES ||
+                !releaseDataSource.isAllowedUrl(assetUrl) ||
+                (cachedCert == null && (!validCanonical || !releaseDataSource.isCanonicalApkUrl(tag, assetName, assetUrl))) ||
+                versionCode <= installedVersionCode || (current != null && parsedVersion < current)) {
                 clearCachedReleaseMeta()
                 cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
                 return@withContext null
@@ -508,7 +554,7 @@ class AppUpdateManager(
                 expectedSha256 = assetSha,
                 installedVersionCode = installedVersionCode,
                 requireStrictlyNewerVersionCode = true,
-                expectedSigningCertSha256FromManifest = null,
+                expectedSigningCertSha256FromManifest = cachedCert,
                 expectedVersionCodeFromManifest = versionCode,
                 expectedVersionNameFromManifest = tag.removePrefix("v")
             )
@@ -517,6 +563,8 @@ class AppUpdateManager(
                 clearCachedReleaseMeta()
                 return@withContext null
             }
+            val verifiedDigest = assetSha ?: UpdateDigestUtils.sha256Hex(file)
+            if (assetSha == null) preferences.edit().putString(KEY_CACHED_ASSET_SHA256, verifiedDigest).apply()
             val info = GitHubReleaseInfo(
                 tagName = tag,
                 version = semVer,
@@ -530,12 +578,17 @@ class AppUpdateManager(
                     name = assetName,
                     downloadUrl = assetUrl,
                     sizeBytes = assetSize,
-                    sha256 = assetSha
+                    sha256 = verifiedDigest
                 ),
                 versionCode = versionCode,
                 channel = cachedChannel,
                 isPrerelease = isPrerelease
             )
+            if (!isReleaseNewer(info, currentVersionProvider(), installedVersionCode)) {
+                clearCachedReleaseMeta()
+                file.delete()
+                return@withContext null
+            }
             info to file
         }
 
@@ -567,6 +620,7 @@ class AppUpdateManager(
     }
 
     companion object {
+        internal const val NOTIFICATION_ID_AVAILABLE = 905
         private const val APK_UPDATES_DIR = "apk_updates"
         private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val KEY_CACHED_TAG = "cached_release_tag"
@@ -578,6 +632,7 @@ class AppUpdateManager(
         private const val KEY_CACHED_ASSET_URL = "cached_release_asset_url"
         private const val KEY_CACHED_ASSET_SIZE = "cached_release_asset_size"
         private const val KEY_CACHED_ASSET_SHA256 = "cached_release_asset_sha256"
+        private const val KEY_CACHED_CERT_SHA256 = "cached_release_cert_sha256"
         private const val KEY_CACHED_VERSION_CODE = "cached_release_version_code"
         private const val KEY_CACHED_CHANNEL = "cached_release_channel"
         private const val KEY_CACHED_PRERELEASE = "cached_release_prerelease"

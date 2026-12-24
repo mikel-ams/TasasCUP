@@ -75,6 +75,7 @@ class AppUpdatedReceiver : BroadcastReceiver() {
                 runCatching { AppUpdateWorker.schedule(context) }
             }
 
+            NotificationManagerCompat.from(context).cancel(AppUpdateWorker.NOTIFICATION_ID_AVAILABLE)
             postUpdatedNotificationIfPermitted(context, installedVersionName)
         }
 
@@ -97,6 +98,7 @@ class AppUpdatedReceiver : BroadcastReceiver() {
                 .remove("cached_release_asset_url")
                 .remove("cached_release_asset_size")
                 .remove("cached_release_asset_sha256")
+                .remove("cached_release_cert_sha256")
                 .remove(KEY_CACHED_VERSION_CODE)
                 .remove("cached_release_channel")
                 .remove("cached_release_prerelease")

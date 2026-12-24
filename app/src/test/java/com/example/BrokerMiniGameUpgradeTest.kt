@@ -9,19 +9,28 @@ import com.example.ui.screens.minigame.ChartMode
 import com.example.ui.screens.minigame.GAME_PREFS_NAME
 import com.example.ui.screens.minigame.GameProgress
 import com.example.ui.screens.minigame.GameSnapshot
+import com.example.ui.screens.minigame.MAIN_MISSION_SLOTS
 import com.example.ui.screens.minigame.MANUAL_SAVE_SLOTS
 import com.example.ui.screens.minigame.MissionKind
 import com.example.ui.screens.minigame.ORDER_QTY_OPTIONS
 import com.example.ui.screens.minigame.SAVE_SLOT_AUTO
+import com.example.ui.screens.minigame.SkillType
+import com.example.ui.screens.minigame.TOTAL_MISSION_SLOTS
 import com.example.ui.screens.minigame.computeEma
 import com.example.ui.screens.minigame.computeSma
+import com.example.ui.screens.minigame.createInitialMissionRounds
+import com.example.ui.screens.minigame.createInitialMissions
 import com.example.ui.screens.minigame.createMissionForSlot
 import com.example.ui.screens.minigame.decodeSnapshot
+import com.example.ui.screens.minigame.effectiveAskPrice
+import com.example.ui.screens.minigame.effectiveBidPrice
 import com.example.ui.screens.minigame.encodeSnapshot
 import com.example.ui.screens.minigame.initialBrokerAssets
 import com.example.ui.screens.minigame.migrateLegacyTicker
 import com.example.ui.screens.minigame.missionStreakBonusPct
 import com.example.ui.screens.minigame.newsResForAsset
+import com.example.ui.screens.minigame.nextCandleFor
+import kotlin.random.Random
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -119,11 +128,14 @@ class BrokerMiniGameUpgradeTest {
                 winningTrades = 12,
                 bestPortfolio = 1480.0
             ),
-            missionRounds = listOf(2, 1, 3),
+            missionRounds = listOf(2, 1, 3, 1, 0, 2),
             missions = listOf(
                 createMissionForSlot(0, 2).copy(progress = 2),
                 createMissionForSlot(1, 1).copy(progress = 1),
-                createMissionForSlot(2, 3).copy(progress = 0)
+                createMissionForSlot(2, 3).copy(progress = 0),
+                createMissionForSlot(3, 1).copy(progress = 1),
+                createMissionForSlot(4, 0).copy(progress = 0),
+                createMissionForSlot(5, 2).copy(progress = 1)
             ),
             winStreak = 4,
             missionStreak = 3,
@@ -222,18 +234,124 @@ class BrokerMiniGameUpgradeTest {
     @Test
     fun missions_coverAllKindsAndCapStreakBonus() {
         val kindsSeen = mutableSetOf<MissionKind>()
-        for (slot in 0..2) {
-            for (round in 0..7) {
+        for (slot in 0 until TOTAL_MISSION_SLOTS) {
+            for (round in 0 until MissionKind.entries.size) {
                 val m = createMissionForSlot(slot, round)
                 kindsSeen += m.kind
                 assertTrue(m.target > 0)
                 assertTrue(m.subtitle.isNotBlank())
+                assertEquals(slot >= MAIN_MISSION_SLOTS, m.isSide)
             }
         }
         assertEquals(MissionKind.entries.toSet(), kindsSeen)
         assertEquals(0, missionStreakBonusPct(0))
         assertEquals(30, missionStreakBonusPct(3))
         assertEquals(50, missionStreakBonusPct(9))
+    }
+
+    @Test
+    fun decodeSnapshot_migratesLegacyThreeMissionSaveToSixSlots() {
+        val legacyThree = JSONObject().apply {
+            put("schema", 2)
+            put("cash", 920.0)
+            put("selectedTicker", "HAB")
+            put(
+                "assets",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("ticker", "HAB")
+                        put("sharesOwned", 1)
+                        put("avgCost", 100.0)
+                        put(
+                            "candles",
+                            JSONArray()
+                                .put(JSONObject().put("o", 100.0).put("h", 104.0).put("l", 99.0).put("c", 103.0).put("v", 0.5))
+                                .put(JSONObject().put("o", 103.0).put("h", 106.0).put("l", 101.0).put("c", 105.0).put("v", 0.6))
+                        )
+                    }
+                )
+            )
+            put("missionRounds", JSONArray(listOf(2, 1, 0)))
+            put(
+                "missions",
+                JSONArray().apply {
+                    for (slot in 0 until 3) {
+                        val m = createMissionForSlot(slot, slot)
+                        put(
+                            JSONObject()
+                                .put("id", m.id)
+                                .put("kind", m.kind.name)
+                                .put("title", m.title)
+                                .put("subtitle", m.subtitle)
+                                .put("target", m.target)
+                                .put("progress", 1)
+                                .put("xpReward", m.xpReward)
+                                .put("cashReward", m.cashReward)
+                        )
+                    }
+                }
+            )
+        }.toString()
+
+        val decoded = decodeSnapshot(legacyThree)
+        assertNotNull(decoded)
+        assertEquals(TOTAL_MISSION_SLOTS, decoded!!.missionRounds.size)
+        assertEquals(TOTAL_MISSION_SLOTS, decoded.missions.size)
+        assertEquals(listOf(2, 1, 0, 0, 0, 0), decoded.missionRounds)
+        assertFalse(decoded.missions[0].isSide)
+        assertEquals(1, decoded.missions[0].progress)
+        assertTrue(decoded.missions.drop(MAIN_MISSION_SLOTS).all { it.isSide })
+    }
+
+    @Test
+    fun skills_havePassiveAndActiveCategories_andPersistTimersSafely() {
+        val passives = BrokerSkill.entries.filter { it.type == SkillType.PASSIVE }
+        val actives = BrokerSkill.entries.filter { it.type == SkillType.ACTIVE }
+        assertTrue(passives.size >= 5)
+        assertTrue(actives.size >= 3)
+        assertTrue(actives.filterNot { it.isToggle }.all { it.durationTicks > 0 && it.cooldownTicks > 0 })
+
+        val asset = initialBrokerAssets().first().copy(sharesOwned = 5, avgCost = 100.0)
+        assertTrue(effectiveAskPrice(asset, spreadDiscountActive = true) < effectiveAskPrice(asset, spreadDiscountActive = false))
+        assertTrue(effectiveBidPrice(asset, spreadDiscountActive = true) > effectiveBidPrice(asset, spreadDiscountActive = false))
+
+        val (frozenCandle, shielded) = nextCandleFor(
+            asset = asset,
+            rng = Random(42),
+            catalystDirection = -1.0,
+            shieldActive = false,
+            freezeLosses = true
+        )
+        assertTrue(shielded)
+        assertTrue(frozenCandle.close >= asset.currentPrice - 0.0001)
+
+        val snapshot = GameSnapshot(
+            assets = initialBrokerAssets(),
+            selectedTicker = "HAB",
+            cash = 1000.0,
+            isPaused = false,
+            speed2x = false,
+            chartMode = ChartMode.CANDLES,
+            showSma = true,
+            candleWindow = 28,
+            orderQtyMode = 1,
+            turboEnabled = false,
+            progress = GameProgress(unlockedSkills = setOf(BrokerSkill.MARKET_FREEZE.id, BrokerSkill.SPREAD_DISCOUNT.id)),
+            missionRounds = createInitialMissionRounds(),
+            missions = createInitialMissions(),
+            winStreak = 0,
+            missionStreak = 0,
+            cumulativeProfit = 0.0,
+            newsTicker = "",
+            tickCount = 5L,
+            savedAtMillis = 1_760_000_000_000L,
+            activeSkillRemainingTicks = mapOf(BrokerSkill.MARKET_FREEZE.id to 4, "unknown_skill" to 9),
+            activeSkillCooldownTicks = mapOf(BrokerSkill.MARKET_FREEZE.id to 14)
+        )
+        val decoded = decodeSnapshot(encodeSnapshot(snapshot))
+        assertNotNull(decoded)
+        assertEquals(mapOf(BrokerSkill.MARKET_FREEZE.id to 4), decoded!!.activeSkillRemainingTicks)
+        assertEquals(mapOf(BrokerSkill.MARKET_FREEZE.id to 14), decoded.activeSkillCooldownTicks)
     }
 
     @Test
@@ -252,12 +370,8 @@ class BrokerMiniGameUpgradeTest {
             orderQtyMode = 20,
             turboEnabled = false,
             progress = GameProgress(),
-            missionRounds = listOf(0, 0, 0),
-            missions = listOf(
-                createMissionForSlot(0, 0),
-                createMissionForSlot(1, 0),
-                createMissionForSlot(2, 0)
-            ),
+            missionRounds = createInitialMissionRounds(),
+            missions = createInitialMissions(),
             winStreak = 0,
             missionStreak = 0,
             cumulativeProfit = 0.0,

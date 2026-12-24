@@ -16,6 +16,10 @@ internal const val DEFAULT_TICKER = "HAB"
 internal val ORDER_QTY_OPTIONS = listOf(1, 3, 5, 10, 20, 50, 100, 0)
 internal const val GAME_PREFS_NAME = "elcambio_game_prefs"
 internal const val KEY_SEEN_TUTORIAL = "seen_tutorial"
+internal const val KEY_SEEN_GUIDED_TOUR = "seen_guided_tour"
+internal const val MAIN_MISSION_SLOTS = 3
+internal const val SIDE_MISSION_SLOTS = 3
+internal const val TOTAL_MISSION_SLOTS = MAIN_MISSION_SLOTS + SIDE_MISSION_SLOTS
 private const val KEY_LEVEL = "broker_level"
 private const val KEY_XP = "broker_xp"
 private const val KEY_SP = "broker_skill_points"
@@ -72,15 +76,32 @@ internal data class SimAsset(
     val avgVolume: Float get() = if (candles.isEmpty()) 0f else candles.map { it.volume }.average().toFloat()
 }
 
-internal fun maxAffordableShares(cash: Double, asset: SimAsset): Int {
-    val ask = asset.askPrice
+internal fun effectiveBidPrice(asset: SimAsset, spreadDiscountActive: Boolean = false): Double {
+    val halfSpread = if (spreadDiscountActive) 0.00075 else 0.0015
+    return asset.currentPrice * (1.0 - halfSpread)
+}
+
+internal fun effectiveAskPrice(asset: SimAsset, spreadDiscountActive: Boolean = false): Double {
+    val halfSpread = if (spreadDiscountActive) 0.00075 else 0.0015
+    return asset.currentPrice * (1.0 + halfSpread)
+}
+
+internal fun maxAffordableShares(
+    cash: Double,
+    asset: SimAsset,
+    spreadDiscountActive: Boolean = false
+): Int {
+    val ask = effectiveAskPrice(asset, spreadDiscountActive)
     if (!cash.isFinite() || cash <= 0.0 || !ask.isFinite() || ask <= 0.0) return 0
     val headroom = (MAX_REASONABLE_SHARES - asset.sharesOwned).coerceAtLeast(0)
     return kotlin.math.floor(cash / ask).toInt().coerceIn(0, headroom)
 }
 
-internal fun computeBuyCost(asset: SimAsset, count: Int): Double =
-    if (count <= 0) 0.0 else asset.askPrice * count
+internal fun computeBuyCost(
+    asset: SimAsset,
+    count: Int,
+    spreadDiscountActive: Boolean = false
+): Double = if (count <= 0) 0.0 else effectiveAskPrice(asset, spreadDiscountActive) * count
 
 internal data class SellExecution(
     val realizedPnl: Double,
@@ -91,10 +112,11 @@ internal fun computeSellExecution(
     asset: SimAsset,
     count: Int,
     turboActive: Boolean,
-    profitBoostActive: Boolean
+    profitBoostActive: Boolean,
+    spreadDiscountActive: Boolean = false
 ): SellExecution {
     val costBasis = asset.avgCost * count
-    val rawProceeds = asset.bidPrice * count
+    val rawProceeds = effectiveBidPrice(asset, spreadDiscountActive) * count
     var realizedPnl = rawProceeds - costBasis
     if (turboActive) realizedPnl *= 1.5
     if (realizedPnl > 0.0 && profitBoostActive) realizedPnl *= 1.15
@@ -133,16 +155,98 @@ internal enum class BrokerTab { MARKET, MISSIONS, SKILLS }
 
 internal enum class ChartMode { CANDLES, LINE }
 
+internal enum class SkillType { PASSIVE, ACTIVE }
+
 internal enum class BrokerSkill(
     val id: String,
+    val type: SkillType,
     val titleRes: Int,
     val descRes: Int,
-    val costSp: Int
+    val costSp: Int,
+    val durationTicks: Int = 0,
+    val cooldownTicks: Int = 0,
+    val isToggle: Boolean = false
 ) {
-    NEWS_RADAR("news_radar", R.string.game_skill_radar_title, R.string.game_skill_radar_desc, 1),
-    STOP_LOSS_SHIELD("stop_loss_shield", R.string.game_skill_shield_title, R.string.game_skill_shield_desc, 1),
-    PROFIT_BOOST("profit_boost", R.string.game_skill_boost_title, R.string.game_skill_boost_desc, 1),
-    TURBO_15X("turbo_15x", R.string.game_skill_turbo_title, R.string.game_skill_turbo_desc, 2)
+    // Pasivas: siempre activas tras desbloquear
+    NEWS_RADAR(
+        id = "news_radar",
+        type = SkillType.PASSIVE,
+        titleRes = R.string.game_skill_radar_title,
+        descRes = R.string.game_skill_radar_desc,
+        costSp = 1
+    ),
+    STOP_LOSS_SHIELD(
+        id = "stop_loss_shield",
+        type = SkillType.PASSIVE,
+        titleRes = R.string.game_skill_shield_title,
+        descRes = R.string.game_skill_shield_desc,
+        costSp = 1
+    ),
+    PROFIT_BOOST(
+        id = "profit_boost",
+        type = SkillType.PASSIVE,
+        titleRes = R.string.game_skill_boost_title,
+        descRes = R.string.game_skill_boost_desc,
+        costSp = 1
+    ),
+    SPREAD_DISCOUNT(
+        id = "spread_discount",
+        type = SkillType.PASSIVE,
+        titleRes = R.string.game_skill_spread_title,
+        descRes = R.string.game_skill_spread_desc,
+        costSp = 1
+    ),
+    CASH_YIELD(
+        id = "cash_yield",
+        type = SkillType.PASSIVE,
+        titleRes = R.string.game_skill_yield_title,
+        descRes = R.string.game_skill_yield_desc,
+        costSp = 2
+    ),
+    MISSION_MASTER(
+        id = "mission_master",
+        type = SkillType.PASSIVE,
+        titleRes = R.string.game_skill_mission_master_title,
+        descRes = R.string.game_skill_mission_master_desc,
+        costSp = 2
+    ),
+
+    // Activas: requieren activación manual
+    TURBO_15X(
+        id = "turbo_15x",
+        type = SkillType.ACTIVE,
+        titleRes = R.string.game_skill_turbo_title,
+        descRes = R.string.game_skill_turbo_desc,
+        costSp = 2,
+        isToggle = true
+    ),
+    MARKET_FREEZE(
+        id = "market_freeze",
+        type = SkillType.ACTIVE,
+        titleRes = R.string.game_skill_freeze_title,
+        descRes = R.string.game_skill_freeze_desc,
+        costSp = 1,
+        durationTicks = 6,
+        cooldownTicks = 18
+    ),
+    GOLDEN_RALLY(
+        id = "golden_rally",
+        type = SkillType.ACTIVE,
+        titleRes = R.string.game_skill_rally_title,
+        descRes = R.string.game_skill_rally_desc,
+        costSp = 2,
+        durationTicks = 4,
+        cooldownTicks = 22
+    ),
+    FLASH_RADAR(
+        id = "flash_radar",
+        type = SkillType.ACTIVE,
+        titleRes = R.string.game_skill_flash_radar_title,
+        descRes = R.string.game_skill_flash_radar_desc,
+        costSp = 1,
+        durationTicks = 5,
+        cooldownTicks = 14
+    )
 }
 
 internal enum class MissionKind {
@@ -153,7 +257,18 @@ internal enum class MissionKind {
     WIN_STREAK,
     PORTFOLIO_GOAL,
     SECTOR_DIVERSIFY,
-    HIGH_VOL_TRADE
+    HIGH_VOL_TRADE,
+    TRADE_VOLUME,
+    USE_ACTIVE_SKILL,
+    BUY_SHARES_TOTAL,
+    MULTI_ASSET_PROFIT,
+    // Misiones secundarias extras
+    SELL_SHARES_TOTAL,
+    REACH_CASH_RESERVE,
+    HOLD_ALL_ASSETS,
+    BIG_SINGLE_PROFIT,
+    LOW_RISK_DIVERSIFY,
+    QUICK_TICK_SURVIVE
 }
 
 internal data class BrokerMission(
@@ -164,7 +279,8 @@ internal data class BrokerMission(
     val progress: Int,
     val xpReward: Int,
     val cashReward: Int,
-    val subtitle: String = ""
+    val subtitle: String = "",
+    val isSide: Boolean = false
 ) {
     val isDone: Boolean get() = progress >= target
     val isAlmostDone: Boolean get() = !isDone && fraction >= 0.7f
@@ -219,7 +335,9 @@ internal data class GameSnapshot(
     val cumulativeProfit: Double,
     val newsTicker: String,
     val tickCount: Long,
-    val savedAtMillis: Long
+    val savedAtMillis: Long,
+    val activeSkillRemainingTicks: Map<String, Int> = emptyMap(),
+    val activeSkillCooldownTicks: Map<String, Int> = emptyMap()
 ) {
     val investedValue: Double get() = assets.sumOf { it.sharesOwned * it.currentPrice }
     val totalPortfolio: Double get() = cash + investedValue
@@ -272,8 +390,11 @@ internal fun applyXp(progress: GameProgress, gainedXp: Int): Pair<GameProgress, 
 }
 
 internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
+    if (slotId >= MAIN_MISSION_SLOTS) {
+        return createSideMissionForSlot(slotId, round)
+    }
     val scale = 1 + round / 2
-    val kindIndex = (slotId + round * 3) % 8
+    val kindIndex = (slotId + round * 3) % MAIN_MISSION_KINDS.size
     return when (kindIndex) {
         0 -> BrokerMission(
             id = slotId * 100 + round,
@@ -345,6 +466,46 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
             xpReward = 60 + round * 10,
             cashReward = 50 + round * 15
         )
+        7 -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.TRADE_VOLUME,
+            title = "Mueve \$${250 * scale} en operaciones",
+            subtitle = "Suma el valor de tus compras y ventas",
+            target = 250 * scale,
+            progress = 0,
+            xpReward = 65 + round * 12,
+            cashReward = 55 + round * 15
+        )
+        8 -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.USE_ACTIVE_SKILL,
+            title = "Activa ${1 + round / 5} habilidad activa",
+            subtitle = "Usa Turbo o cualquier poder activo",
+            target = 1 + round / 5,
+            progress = 0,
+            xpReward = 55 + round * 10,
+            cashReward = 45 + round * 12
+        )
+        9 -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.BUY_SHARES_TOTAL,
+            title = "Compra ${4 + scale * 2} acciones",
+            subtitle = "Acumula unidades en uno o varios activos",
+            target = 4 + scale * 2,
+            progress = 0,
+            xpReward = 50 + round * 10,
+            cashReward = 40 + round * 14
+        )
+        10 -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.MULTI_ASSET_PROFIT,
+            title = "Ten 2 activos en ganancia",
+            subtitle = "Posiciones abiertas sobre su precio medio",
+            target = 2,
+            progress = 0,
+            xpReward = 75 + round * 12,
+            cashReward = 65 + round * 18
+        )
         else -> BrokerMission(
             id = slotId * 100 + round,
             kind = MissionKind.PORTFOLIO_GOAL,
@@ -357,6 +518,108 @@ internal fun createMissionForSlot(slotId: Int, round: Int): BrokerMission {
         )
     }
 }
+
+private val MAIN_MISSION_KINDS = listOf(
+    MissionKind.EXECUTE_TRADES,
+    MissionKind.WINNING_SELL,
+    MissionKind.HOLD_TWO_ASSETS,
+    MissionKind.PROFIT_TARGET,
+    MissionKind.WIN_STREAK,
+    MissionKind.SECTOR_DIVERSIFY,
+    MissionKind.HIGH_VOL_TRADE,
+    MissionKind.TRADE_VOLUME,
+    MissionKind.USE_ACTIVE_SKILL,
+    MissionKind.BUY_SHARES_TOTAL,
+    MissionKind.MULTI_ASSET_PROFIT,
+    MissionKind.PORTFOLIO_GOAL
+)
+
+private val SIDE_MISSION_KINDS = listOf(
+    MissionKind.SELL_SHARES_TOTAL,
+    MissionKind.LOW_RISK_DIVERSIFY,
+    MissionKind.QUICK_TICK_SURVIVE,
+    MissionKind.REACH_CASH_RESERVE,
+    MissionKind.BIG_SINGLE_PROFIT,
+    MissionKind.HOLD_ALL_ASSETS
+)
+
+internal fun createSideMissionForSlot(slotId: Int, round: Int): BrokerMission {
+    val scale = 1 + round / 2
+    val sideIndex = ((slotId - MAIN_MISSION_SLOTS).coerceAtLeast(0) + round * 3) % SIDE_MISSION_KINDS.size
+    return when (SIDE_MISSION_KINDS[sideIndex]) {
+        MissionKind.SELL_SHARES_TOTAL -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.SELL_SHARES_TOTAL,
+            title = "Vende ${2 + scale} acciones",
+            subtitle = "Cierra parcial o totalmente cualquier posición",
+            target = 2 + scale,
+            progress = 0,
+            xpReward = 35 + round * 8,
+            cashReward = 25 + round * 10,
+            isSide = true
+        )
+        MissionKind.LOW_RISK_DIVERSIFY -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.LOW_RISK_DIVERSIFY,
+            title = "Invierte en 2 sectores distintos",
+            subtitle = "Ejemplo: Turismo y Agro o Energía",
+            target = 2,
+            progress = 0,
+            xpReward = 30 + round * 8,
+            cashReward = 25 + round * 10,
+            isSide = true
+        )
+        MissionKind.QUICK_TICK_SURVIVE -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.QUICK_TICK_SURVIVE,
+            title = "Sostén acciones ${6 + scale * 2} velas",
+            subtitle = "Mantén al menos una posición mientras avanza el mercado",
+            target = 6 + scale * 2,
+            progress = 0,
+            xpReward = 35 + round * 8,
+            cashReward = 30 + round * 10,
+            isSide = true
+        )
+        MissionKind.REACH_CASH_RESERVE -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.REACH_CASH_RESERVE,
+            title = "Guarda \$${1_050 + round * 45} en efectivo",
+            subtitle = "Conserva liquidez libre para aprovechar caídas",
+            target = 1_050 + round * 45,
+            progress = 0,
+            xpReward = 30 + round * 7,
+            cashReward = 25 + round * 8,
+            isSide = true
+        )
+        MissionKind.BIG_SINGLE_PROFIT -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.BIG_SINGLE_PROFIT,
+            title = "Gana \$${12 * scale} en una sola venta",
+            subtitle = "Espera un repunte antes de tomar ganancias",
+            target = 12 * scale,
+            progress = 0,
+            xpReward = 45 + round * 10,
+            cashReward = 40 + round * 12,
+            isSide = true
+        )
+        else -> BrokerMission(
+            id = slotId * 100 + round,
+            kind = MissionKind.HOLD_ALL_ASSETS,
+            title = "Mantén 4 activos en cartera",
+            subtitle = "Reparte tu capital en la mayor parte del mercado",
+            target = 4,
+            progress = 0,
+            xpReward = 55 + round * 10,
+            cashReward = 50 + round * 15,
+            isSide = true
+        )
+    }
+}
+
+internal fun createInitialMissionRounds(): List<Int> = List(TOTAL_MISSION_SLOTS) { 0 }
+
+internal fun createInitialMissions(): List<BrokerMission> =
+    (0 until TOTAL_MISSION_SLOTS).map { slot -> createMissionForSlot(slot, 0) }
 
 internal fun initialBrokerAssets(): List<SimAsset> = listOf(
     SimAsset("HAB", R.string.game_asset_hab, 128.0, 0.070, seedCandles(128.0, 0.050, 1), sectorRes = R.string.game_sector_turismo),
@@ -401,7 +664,8 @@ internal fun nextCandleFor(
     rng: Random,
     catalystDirection: Double?,
     shieldActive: Boolean,
-    tickIndex: Long = 0L
+    tickIndex: Long = 0L,
+    freezeLosses: Boolean = false
 ): Pair<CandlePoint, Boolean> {
     val open = asset.currentPrice
     val reversion = (asset.basePrice - open) * 0.04
@@ -410,7 +674,10 @@ internal fun nextCandleFor(
         delta += catalystDirection * asset.volatility * 1.75 * open
     }
     var shielded = false
-    if (shieldActive && asset.sharesOwned > 0 && delta < -open * 0.045) {
+    if (freezeLosses && asset.sharesOwned > 0 && delta < 0.0) {
+        delta = 0.0
+        shielded = true
+    } else if (shieldActive && asset.sharesOwned > 0 && delta < -open * 0.045) {
         delta = -open * 0.045
         shielded = true
     }

@@ -38,16 +38,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -107,6 +104,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.domain.model.RateEntry
 import com.example.domain.model.RateHistoryPoint
+import com.example.ui.components.AnimatedUpdateNavBadge
 import com.example.ui.components.BackdropBlurGlassSurface
 import com.example.ui.components.BottomProgressiveBlurOverlay
 import com.example.ui.components.ConfirmPrimaryCurrencyDialog
@@ -216,6 +214,8 @@ fun TasasCupApp(
     val automaticUpdates by appUpdateViewModel.automatic.collectAsStateWithLifecycle()
     val lastUpdateCheck by appUpdateViewModel.lastCheck.collectAsStateWithLifecycle()
     val dismissedReleaseKey by appUpdateViewModel.dismissedReleaseKey.collectAsStateWithLifecycle()
+    val developerToolsEnabled by appUpdateViewModel.developerToolsEnabled.collectAsStateWithLifecycle()
+    val isSimulatingUpdate by appUpdateViewModel.isSimulatingUpdate.collectAsStateWithLifecycle()
 
     LaunchedEffect(automaticUpdates) {
         if (automaticUpdates) appUpdateViewModel.checkOnOpen()
@@ -231,7 +231,7 @@ fun TasasCupApp(
             onConsumeUpdateModalNotification()
         }
     }
-    com.example.ui.components.UpdateWhatsNew(
+    val whatsNewVisible = com.example.ui.components.UpdateWhatsNew(
         forceShowFromNotification = showWhatsNewFromNotification,
         onConsumeNotificationFlag = onConsumeWhatsNewNotification
     )
@@ -270,7 +270,7 @@ fun TasasCupApp(
         is com.example.domain.model.AppUpdateState.Error -> if (st.isDownloadError) st.release else null
         else -> null
     }
-    if (modalRelease != null && appUpdateViewModel.releaseSessionKey(modalRelease) != dismissedReleaseKey) {
+    if (!whatsNewVisible && modalRelease != null && appUpdateViewModel.releaseSessionKey(modalRelease) != dismissedReleaseKey) {
         com.example.ui.components.UpdateAvailableModal(
             updateState = updateState,
             onDownloadUpdate = appUpdateViewModel::downloadUpdate,
@@ -324,28 +324,7 @@ fun TasasCupApp(
         }
     }
 
-    val pendingRelease = when (val state = updateState) {
-        is AppUpdateState.UpdateAvailable -> state.release
-        is AppUpdateState.ReadyToInstall -> state.release
-        else -> null
-    }
-    val hasUpdate = pendingRelease != null
-    var dismissedBuild by rememberSaveable { mutableStateOf<Long?>(null) }
-    val candidateBuild = pendingRelease?.versionCode
-    if (automaticUpdates && candidateBuild != null && dismissedBuild != candidateBuild &&
-        currentDestination != null && currentDestination?.hasRoute<SettingsRoute>() != true &&
-        currentDestination?.hasRoute<AboutRoute>() != true) {
-        AlertDialog(
-            onDismissRequest = { dismissedBuild = candidateBuild },
-            title = { Text(stringResource(R.string.updates_available_title, pendingRelease!!.tagName)) },
-            text = { Text(pendingRelease!!.body.take(800), maxLines = 9, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-            confirmButton = { TextButton(onClick = { dismissedBuild = candidateBuild; navigateTo(SettingsRoute) }) {
-                Text(stringResource(R.string.updates_view_details))
-            } },
-            dismissButton = { TextButton(onClick = { dismissedBuild = candidateBuild }) { Text(stringResource(android.R.string.cancel)) } }
-        )
-    }
-
+    val hasUpdate = modalRelease != null
     LaunchedEffect(initialTabExtra) {
         when (initialTabExtra) {
             com.example.MainActivity.TAB_CONVERTER -> {
@@ -404,19 +383,18 @@ fun TasasCupApp(
                                     indicatorColor = MaterialTheme.colorScheme.primary
                                 ),
                                 icon = {
-                                    BadgedBox(badge = { if (hasUpdate && dest.route == SettingsRoute) Badge() }) {
-                                    AnimatedNavIcon(
+                                    NavIconWithUpdateBadge(
                                         destination = dest,
                                         selected = selected,
                                         pressed = pressed,
                                         tapTrigger = tapTrigger,
+                                        showUpdateBadge = hasUpdate && dest.route == SettingsRoute,
                                         tint = if (selected) {
                                             MaterialTheme.colorScheme.onPrimary
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         }
                                     )
-                                    }
                                 },
                                 label = { Text(stringResource(dest.labelRes), maxLines = 1) },
                                 alwaysShowLabel = false,
@@ -575,7 +553,13 @@ fun TasasCupApp(
                                 onCancelUpdateDownload = appUpdateViewModel::cancelDownload,
                                 onInstallUpdate = ::launchApkInstaller,
                                 onOpenInstallPermissionSettings = ::openInstallPermissionSettings,
-                                onRefreshInstallPermission = appUpdateViewModel::refreshInstallPermission
+                                onRefreshInstallPermission = appUpdateViewModel::refreshInstallPermission,
+                                developerToolsEnabled = developerToolsEnabled,
+                                isSimulatingUpdate = isSimulatingUpdate,
+                                nextSimulatedVersionName = appUpdateViewModel.nextSimulatedVersionName,
+                                onToggleSimulateUpdate = appUpdateViewModel::setSimulatedUpdateEnabled,
+                                onOpenSimulatedUpdateModal = appUpdateViewModel::showUpdateModal,
+                                onDisableDeveloperTools = appUpdateViewModel::disableDeveloperTools
                             )
                         }
 
@@ -588,7 +572,8 @@ fun TasasCupApp(
                                 onCancelUpdateDownload = appUpdateViewModel::cancelDownload,
                                 onInstallUpdate = ::launchApkInstaller,
                                 onOpenInstallPermissionSettings = ::openInstallPermissionSettings,
-                                onRefreshInstallPermission = appUpdateViewModel::refreshInstallPermission
+                                onRefreshInstallPermission = appUpdateViewModel::refreshInstallPermission,
+                                onUnlockDeveloperTools = appUpdateViewModel::unlockDeveloperTools
                             )
                         }
                     }
@@ -946,15 +931,14 @@ private fun FloatingBottomNavBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            BadgedBox(badge = { if (hasUpdate && dest.route == SettingsRoute) Badge() }) {
-                            AnimatedNavIcon(
+                            NavIconWithUpdateBadge(
                                 destination = dest,
                                 selected = isSelected,
                                 pressed = false,
                                 tapTrigger = tapTrigger,
+                                showUpdateBadge = hasUpdate && dest.route == SettingsRoute,
                                 tint = contentColor
                             )
-                            }
                             AnimatedVisibility(
                                 visible = isSelected,
                                 enter = if (reduceMotion) fadeIn(snap()) else {
@@ -979,7 +963,11 @@ private fun FloatingBottomNavBar(
                                 }
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Spacer(Modifier.width(5.dp))
+                                    Spacer(
+                                        Modifier.width(
+                                            if (hasUpdate && dest.route == SettingsRoute) 8.dp else 5.dp
+                                        )
+                                    )
                                     Text(
                                         text = stringResource(dest.labelRes),
                                         style = MaterialTheme.typography.labelMedium,
@@ -998,19 +986,32 @@ private fun FloatingBottomNavBar(
 }
 
 @Composable
-private fun AnimatedNavIcon(
+private fun NavIconWithUpdateBadge(
     destination: TopDestination,
     selected: Boolean,
     pressed: Boolean,
     tapTrigger: Int,
+    showUpdateBadge: Boolean,
     tint: Color
 ) {
-    ExpressiveAnimatedNavIcon(
-        kind = destination.iconKind,
-        contentDescription = stringResource(destination.labelRes),
-        selected = selected,
-        pressed = pressed,
-        tapTrigger = tapTrigger,
-        tint = tint
-    )
+    Box(contentAlignment = Alignment.Center) {
+        ExpressiveAnimatedNavIcon(
+            kind = destination.iconKind,
+            contentDescription = stringResource(destination.labelRes),
+            selected = selected,
+            pressed = pressed,
+            tapTrigger = tapTrigger,
+            tint = tint
+        )
+        if (showUpdateBadge) {
+            AnimatedUpdateNavBadge(
+                contentDescription = stringResource(R.string.updates_nav_badge_cd),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 4.dp, y = (-4).dp)
+                    .testTag("settings_update_nav_badge")
+            )
+        }
+    }
 }
+

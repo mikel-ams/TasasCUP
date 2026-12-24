@@ -1,0 +1,1175 @@
+diff --git a/.github/workflows/android.yml b/.github/workflows/android.yml
+index 430712efeb8e13274be54e0a87f4427c5b3fce63..44e789d706a3637aa03ff928acd13b5d6f2717be 100644
+--- a/.github/workflows/android.yml
++++ b/.github/workflows/android.yml
+@@ -2,6 +2,11 @@ name: Android CI & Release
+ 
+ on:
+   workflow_dispatch:
++    inputs:
++      build_signed_apk:
++        description: "Generar APK Release firmado de prueba (sin tag ni publicación)"
++        type: boolean
++        default: false
+   pull_request:
+     branches: [main]
+   push:
+@@ -17,7 +22,7 @@ concurrency:
+   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+ 
+ env:
+-  JAVA_VERSION: '17'
++  JAVA_VERSION: '21'
+   COMPILE_SDK_API: '37'
+   SDK_PLATFORM: 'android-37.0'
+   BUILD_TOOLS_VERSION: '37.0.0'
+@@ -26,7 +31,7 @@ env:
+ 
+ jobs:
+   verify:
+-    name: Lint, Pruebas Unitarias y Debug Build
++    name: Lint y Pruebas Unitarias (sin firma Debug)
+     runs-on: ubuntu-latest
+     timeout-minutes: 25
+     permissions:
+@@ -39,7 +44,7 @@ jobs:
+       - name: Validar Gradle Wrapper
+         uses: gradle/actions/wrapper-validation@v4
+ 
+-      - name: Configurar Java 17 (Temurin)
++      - name: Configurar Java 21 (Temurin)
+         uses: actions/setup-java@v4
+         with:
+           distribution: temurin
+@@ -91,39 +96,6 @@ jobs:
+       - name: Ejecutar pruebas unitarias y Robolectric
+         run: ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
+ 
+-      - name: Asegurar debug.keystore para compilación Debug
+-        shell: bash
+-        env:
+-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+-        run: |
+-          set -euo pipefail
+-          KEYSTORE_CREATED=0
+-          if [[ ! -f debug.keystore && -n "${DEBUG_KEYSTORE_BASE64}" ]]; then
+-            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > debug.keystore
+-            chmod 600 debug.keystore
+-            KEYSTORE_CREATED=1
+-          elif [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+-            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+-            chmod 600 debug.keystore
+-            KEYSTORE_CREATED=1
+-          fi
+-          echo "DEBUG_KEYSTORE_CREATED=${KEYSTORE_CREATED}" >> "$GITHUB_ENV"
+-          if [[ ! -f debug.keystore ]]; then
+-            echo "::error::No se encontró debug.keystore, debug.keystore.base64 ni el secreto DEBUG_KEYSTORE_BASE64."
+-            exit 1
+-          fi
+-
+-      - name: Compilar APK Debug
+-        run: ./gradlew --no-daemon :app:assembleDebug --stacktrace
+-
+-      - name: Limpiar debug.keystore temporal si se decodificó
+-        if: always()
+-        shell: bash
+-        run: |
+-          if [[ "${DEBUG_KEYSTORE_CREATED:-0}" == "1" && -f debug.keystore ]]; then
+-            rm -f debug.keystore
+-          fi
+-
+       - name: Subir reporte de Lint
+         if: always()
+         uses: actions/upload-artifact@v4
+@@ -142,20 +114,13 @@ jobs:
+           if-no-files-found: ignore
+           retention-days: 14
+ 
+-      - name: Subir APK Debug
+-        uses: actions/upload-artifact@v4
+-        with:
+-          name: elcambio-debug-apk
+-          path: app/build/outputs/apk/debug/*.apk
+-          retention-days: 14
+-
+   release:
+     name: Compilar, Verificar y Preparar Borrador Firmado
+     needs: verify
+     concurrency:
+       group: elcambio-release-build
+       cancel-in-progress: false
+-    if: startsWith(github.ref, 'refs/tags/v')
++    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.build_signed_apk)
+     runs-on: ubuntu-latest
+     timeout-minutes: 20
+     permissions:
+@@ -175,6 +140,9 @@ jobs:
+         run: |
+           set -euo pipefail
+           TAG="${GITHUB_REF_NAME}"
++          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
++            TAG="v$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
++          fi
+           if [[ ! "$TAG" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(beta|rc)\.(0|[1-9][0-9]*))?)$ ]]; then
+             echo "::error::El tag '$TAG' no cumple el formato SemVer vX.Y.Z"
+             exit 1
+@@ -244,7 +212,7 @@ jobs:
+             exit 1
+           fi
+ 
+-      - name: Configurar Java 17 (Temurin)
++      - name: Configurar Java 21 (Temurin)
+         uses: actions/setup-java@v4
+         with:
+           distribution: temurin
+@@ -396,7 +364,16 @@ jobs:
+         shell: bash
+         run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
+ 
++      - name: Guardar APK Release firmado como artifact de Actions
++        uses: actions/upload-artifact@v4
++        with:
++          name: elCAMBIO-${{ env.VERSION_NAME }}-${{ env.VERSION_CODE }}-signed
++          path: ${{ env.APK_PATH }}
++          if-no-files-found: error
++          retention-days: 14
++
+       - name: Preparar borrador con único APK
++        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+         shell: bash
+         env:
+           GH_TOKEN: ${{ github.token }}
+diff --git a/AGENTS.md b/AGENTS.md
+index c6eb64e37cebc3a0c688a2340fa7e8fae4583085..3f587f9cc0f14648a327e2cd0b697b11b0a98990 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -77,7 +77,7 @@ app/src/main/java/com/example/
+ 
+ - Repositorio oficial actual: `mikel-ams/TasasCUP` (`GitHubReleaseDataSource.REPO_SLUG`).
+ - Solo HTTPS hacia dominios permitidos (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación de redirecciones y límite de descarga (`100 MB`).
+-- Utiliza un único APK canónico, tag SemVer y título con Build; Estable excluye preliminares, Beta admite beta/RC y estables. Si existe un manifiesto histórico se valida estrictamente, pero no se exige ni se publica.
++- Utiliza un único APK canónico, tag SemVer y título con Build; Estable excluye preliminares, el motor conserva compatibilidad Beta con beta/RC y estables, pero la app pública solo expone Estable. Si existe un manifiesto histórico se valida estrictamente, pero no se exige ni se publica.
+ - Antes de instalar, `ApkVerifier` valida existencia, tamaño exacto, SHA-256 (cuando existe), integridad APK, `applicationId`, `versionCode` (sin downgrade) y compatibilidad de firma con la app instalada.
+ - Descargas en archivos `.part` con comprobación de espacio libre y limpieza de archivos obsoletos.
+ 
+@@ -97,7 +97,7 @@ app/src/main/java/com/example/
+ ./gradlew --no-daemon :app:assembleDebug
+ ```
+ 
+-> CI y Robolectric usan API 36. Verificar compatibilidad real de dependencias antes de volver a subir compileSdk/targetSdk; no ocultar errores del SDK. El secreto DEBUG_KEYSTORE_BASE64 debe contener la clave Debug aprobada ya existente, sin regenerarla.
++> CI usa JDK 21 y SDK de compilación 37 (paquete android-37.0), targetSdk 36 y Robolectric API 36. Lint y pruebas unitarias de la variante Debug no requieren firmar un APK. La clave Debug aprobada se reserva para el emulador de Google AI Studio; no se pide, genera ni usa en GitHub. La compilación firmada de GitHub utiliza únicamente los secretos Release.
+ 
+ ## 7. Procedimiento de release y política SemVer
+ 
+@@ -107,8 +107,8 @@ app/src/main/java/com/example/
+      - **MAJOR (`X.0.0`):** cambios incompatibles, rediseños estructurales profundos o migraciones que alteren el contrato para los usuarios.
+      - **MINOR (`x.Y.0`):** nuevas funcionalidades compatibles (nuevas pantallas, controles, modos o capacidades visibles).
+      - **PATCH (`x.y.Z`):** correcciones de errores, ajustes visuales, optimizaciones de rendimiento o mejoras menores sin nuevas funciones mayores.
+-   - Redactar y actualizar la nueva sección `## [X.Y.Z] — Build N` en `CHANGELOG.md` (con subsecciones `### Añadido`, `### Cambiado`, `### Corregido` en español claro y en Markdown compatible con los modales de alerta y novedades de la app).
++   - Para 1.0.0, titular Primera versión pública y enumerar las funcionalidades disponibles, no cambios internos de desarrollo. Desde la segunda publicación, redactar y actualizar la nueva sección `## [X.Y.Z] — Build N` en `CHANGELOG.md` (con subsecciones `### Añadido`, `### Cambiado`, `### Corregido` en español claro y en Markdown compatible con los modales de alerta y novedades de la app).
+    - Mantener `CHANGELOG.md` (raíz) y `app/src/main/assets/CHANGELOG.md` **idénticos** (el workflow CI lo valida con `cmp`).
+-3. Ejecutar localmente `lintDebug`, `testDebugUnitTest` y `assembleDebug`.
++3. Ejecutar `lintDebug` y `testDebugUnitTest` en CI; `assembleDebug` solo en AI Studio con su clave local. Para validar el APK de producción sin tag ni borrador, ejecutar manualmente el workflow en main con `build_signed_apk`.
+ 4. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_KEY_ALIAS` si el alias original no es `upload`, y `ANDROID_EXPECTED_CERT_SHA256`).
+ 5. De cara al usuario solo se distribuyen versiones **Estables**; únicamente con autorización explícita crear y empujar el tag SemVer (`vX.Y.Z`). El workflow verifica firma, calcula SHA-256 y prepara un borrador cuyo único asset es el APK canónico; publicación manual tras pruebas.
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b77fe183ace240db43d5069f1a1f4409788c440c..cedccdbc84fab021e68de3eccc8e9091ee836885 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,13 +1,18 @@
+ # Registro de cambios
+ 
+-## [1.0.0] — Candidata · Build 1
++## [1.0.0] — Primera versión pública · Build 1
+ 
+-### Añadido
+-- Canales Estable y Beta, comprobaciones automáticas y notificaciones de nuevas versiones.
+-- Registro de cambios sin conexión y aviso de novedades tras actualizar.
++### Primera versión pública
+ 
+-### Cambiado
+-- Actualizaciones mediante GitHub Releases con un único APK firmado.
+-
+-### Corregido
+-- Selección inequívoca de la APK y validación de paquete, versión, tamaño, digest disponible y firma antes de instalar.
++- Consulta de tasas de cambio de referencia en Cuba: mercado informal, mercado formal y Banco Central de Cuba.
++- Tasas por divisa, variaciones de 24 horas, procedencia de los datos, fecha y estado de actualización.
++- Histórico con gráficas interactivas de detalle y comparativa de monedas, rangos temporales 7 días, 30 días, 90 días, 1 año y Todo según disponibilidad; histórico oficial del BCC.
++- Conversor bidireccional Divisa ↔ CUP, disponible sin conexión con las tasas almacenadas, inversión de conversión y ajuste manual.
++- Sincronización de tasas, fuentes de respaldo y caché local para conexiones intermitentes.
++- Alertas personalizadas de umbral por divisa y notificaciones locales.
++- Widgets adaptables y formatos 2×1, 2×2 y 2×4 con tasas, gráficas, rotación de moneda y acceso al conversor.
++- Personalización de moneda principal, intervalos de actualización, tema claro, oscuro o del sistema, Material You, paletas e icono de la aplicación (incluido Granate Pastel).
++- Compartir resumen de tasas como imagen y compartir la aplicación.
++- Minijuego educativo Bolsa Express con velas OHLC, volumen, compra y venta, niveles, experiencia, misiones, habilidades y progreso local.
++- Actualizador interno: comprobaciones automáticas y manuales, notificaciones, descarga reanudable, validación del APK y de su firma, instalación mediante Android y registro de versiones.
++- Interfaz nativa Jetpack Compose con Material 3 Expressive.
+diff --git a/PRIVACY.md b/PRIVACY.md
+index 2ff55caaafa4c8e2ef339949364d31e8ab967312..977950a239b8585a3fddead42059802e2817a3e7 100644
+--- a/PRIVACY.md
++++ b/PRIVACY.md
+@@ -15,11 +15,11 @@ La aplicación únicamente realiza peticiones HTTPS hacia:
+ - `https://tasascup-api.appmovilhabana.workers.dev` (tasas de referencia, histórico y mercado formal).
+ - `https://cubadivisas.com` (respaldo automático cuando la fuente principal no está disponible).
+ - `https://api.bc.gob.cu` / `https://www.bc.gob.cu` (tasas oficiales del Banco Central de Cuba, opcional).
+-- `https://api.github.com` / `https://github.com` (únicamente cuando el usuario pulsa **Buscar actualizaciones**).
++- `https://api.github.com` / `https://github.com` y los dominios de descarga de GitHub `objects.githubusercontent.com` / `release-assets.githubusercontent.com` (consulta manual o automática de versiones cuando está habilitada; descarga del APK solicitada por el usuario).
+ 
+ ## Permisos utilizados
+ 
+ - `INTERNET` y `ACCESS_NETWORK_STATE`: consultar tasas y comprobar actualizaciones.
+-- `POST_NOTIFICATIONS`: mostrar alertas locales de umbral de tasa cuando el usuario las habilita.
++- `POST_NOTIFICATIONS`: mostrar alertas locales de umbral de tasa y avisos de nuevas versiones o instalación, según las preferencias y permisos del usuario.
+ - `REQUEST_INSTALL_PACKAGES`: permitir instalar una actualización verificada descargada desde GitHub Releases (el usuario autoriza expresamente este permiso en Android).
+ - `VIBRATE`: retroalimentación háptica en interacciones y en el acceso oculto al minijuego.
+diff --git a/README.md b/README.md
+index a091e431df0caaf791877fb8ad7000263b5f5c81..33d9b1f1284f1e763d77189d260144f0b1bbe0cf 100644
+--- a/README.md
++++ b/README.md
+@@ -33,8 +33,8 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
+ 
+ ## Requisitos y comandos
+ 
+-- **JDK:** 17 (bytecode Java 11).
+-- **Android SDK:** `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
++- **JDK:** 21 (bytecode Java 11).
++- **Android SDK:** `compileSdk 37`, `targetSdk 36`, `minSdk 26`.
+ - **Stack:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.4.21`, KSP `2.3.14`, Compose BOM `2026.12.00`, Material 3 `1.5.0`.
+ 
+ ```bash
+@@ -44,13 +44,15 @@ Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Ma
+ # Pruebas unitarias y Robolectric
+ ./gradlew --no-daemon :app:testDebugUnitTest
+ 
+-# Compilación APK Debug (con R8 habilitado según buildTypes actuales)
++# Compilación APK Debug solo en AI Studio (usa su clave local)
+ ./gradlew --no-daemon :app:assembleDebug
+ ```
+ 
++GitHub Actions ejecuta Lint y pruebas sin firmar Debug. Para generar una APK Release firmada de prueba, ejecutar manualmente el workflow en main con `build_signed_apk`; se entrega como artifact de Actions, sin crear tag ni release.
++
+ ## Publicación y verificación de Release
+ 
+-Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (Beta) coinciden con Gradle. El título es `elCAMBIO X.Y.Z — Build N` y el único asset añadido es `elCAMBIO_X.Y.Z_N.apk`. El workflow comprueba el APK, calcula SHA-256 y prepara un borrador para aprobación manual. No modificar releases públicas. Sincronizar CHANGELOG.md y app/src/main/assets/CHANGELOG.md antes del tag.
++La app pública consulta únicamente Estable. Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (compatibilidad del motor con preliminares) coinciden con Gradle. El título es `elCAMBIO X.Y.Z — Build N` y el único asset añadido es `elCAMBIO_X.Y.Z_N.apk`. El workflow comprueba el APK, calcula SHA-256 y prepara un borrador para aprobación manual. No modificar releases públicas. Sincronizar CHANGELOG.md y app/src/main/assets/CHANGELOG.md antes del tag.
+ 
+ ## Seguridad y privacidad
+ 
+diff --git a/app/src/main/assets/CHANGELOG.md b/app/src/main/assets/CHANGELOG.md
+index b77fe183ace240db43d5069f1a1f4409788c440c..cedccdbc84fab021e68de3eccc8e9091ee836885 100644
+--- a/app/src/main/assets/CHANGELOG.md
++++ b/app/src/main/assets/CHANGELOG.md
+@@ -1,13 +1,18 @@
+ # Registro de cambios
+ 
+-## [1.0.0] — Candidata · Build 1
++## [1.0.0] — Primera versión pública · Build 1
+ 
+-### Añadido
+-- Canales Estable y Beta, comprobaciones automáticas y notificaciones de nuevas versiones.
+-- Registro de cambios sin conexión y aviso de novedades tras actualizar.
++### Primera versión pública
+ 
+-### Cambiado
+-- Actualizaciones mediante GitHub Releases con un único APK firmado.
+-
+-### Corregido
+-- Selección inequívoca de la APK y validación de paquete, versión, tamaño, digest disponible y firma antes de instalar.
++- Consulta de tasas de cambio de referencia en Cuba: mercado informal, mercado formal y Banco Central de Cuba.
++- Tasas por divisa, variaciones de 24 horas, procedencia de los datos, fecha y estado de actualización.
++- Histórico con gráficas interactivas de detalle y comparativa de monedas, rangos temporales 7 días, 30 días, 90 días, 1 año y Todo según disponibilidad; histórico oficial del BCC.
++- Conversor bidireccional Divisa ↔ CUP, disponible sin conexión con las tasas almacenadas, inversión de conversión y ajuste manual.
++- Sincronización de tasas, fuentes de respaldo y caché local para conexiones intermitentes.
++- Alertas personalizadas de umbral por divisa y notificaciones locales.
++- Widgets adaptables y formatos 2×1, 2×2 y 2×4 con tasas, gráficas, rotación de moneda y acceso al conversor.
++- Personalización de moneda principal, intervalos de actualización, tema claro, oscuro o del sistema, Material You, paletas e icono de la aplicación (incluido Granate Pastel).
++- Compartir resumen de tasas como imagen y compartir la aplicación.
++- Minijuego educativo Bolsa Express con velas OHLC, volumen, compra y venta, niveles, experiencia, misiones, habilidades y progreso local.
++- Actualizador interno: comprobaciones automáticas y manuales, notificaciones, descarga reanudable, validación del APK y de su firma, instalación mediante Android y registro de versiones.
++- Interfaz nativa Jetpack Compose con Material 3 Expressive.
+diff --git a/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt b/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
+index 97db883f0c92660eac8ca98110c5548ddc3eeb1d..691d5f4bbeb61604c437ddde39c00cc7ae29402e 100644
+--- a/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/GitHubReleaseDataSource.kt
+@@ -227,7 +227,7 @@ class GitHubReleaseDataSource(
+         if (asset.name != "elCAMBIO_${versionName}_${code}.apk" || asset.state != "uploaded" ||
+             asset.size !in 1..maxDownloadBytes || !isAllowedUrl(asset.browserDownloadUrl))
+             throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "APK does not match release")
+-        if (requireHttps && asset.browserDownloadUrl != "$RELEASES_PAGE_URL/download/${dto.tagName}/${asset.name}")
++        if (!isCanonicalApkUrl(dto.tagName, asset.name, asset.browserDownloadUrl))
+             throw AppUpdateException(AppUpdateErrorKind.COMPATIBILITY, "APK is not in official repository")
+         return GitHubReleaseInfo(dto.tagName, SemVer(version.major, version.minor, version.patch),
+             dto.name, dto.body, "$RELEASES_PAGE_URL/tag/${dto.tagName}", dto.publishedAt,
+@@ -459,8 +459,11 @@ class GitHubReleaseDataSource(
+         ) {
+             val body = response.body
+                 ?: throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Empty APK download body")
+-            val requiredTotal = expectedTotal ?: body.contentLength().takeIf { it > 0L }
+-                ?: asset.sizeBytes.takeIf { it > 0L }
++            val requiredTotal = asset.sizeBytes.takeIf { it > 0L } ?: expectedTotal
++                ?: body.contentLength().takeIf { it > 0L }
++            if (requiredTotal != null && expectedTotal != null && requiredTotal != expectedTotal) {
++                throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "APK size disagrees with release metadata")
++            }
+             if (requiredTotal != null && requiredTotal > maxDownloadBytes) {
+                 throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Response exceeds maximum APK size")
+             }
+@@ -501,7 +504,7 @@ class GitHubReleaseDataSource(
+                             val read = input.read(buffer)
+                             if (read < 0) break
+                             downloaded += read
+-                            if (downloaded > maxDownloadBytes) {
++                            if (downloaded > maxDownloadBytes || (requiredTotal != null && downloaded > requiredTotal)) {
+                                 throw AppUpdateException(AppUpdateErrorKind.INTEGRITY, "Downloaded bytes exceeded limit")
+                             }
+                             output.write(buffer, 0, read)
+@@ -514,12 +517,12 @@ class GitHubReleaseDataSource(
+                         onProgress(downloaded, requiredTotal)
+                     }
+                 }
+-                if (targetFile.exists()) {
+-                    targetFile.delete()
++                if (requiredTotal != null && downloaded != requiredTotal) {
++                    throw AppUpdateException(AppUpdateErrorKind.NETWORK, "Incomplete APK response")
+                 }
++                // Both paths are in the same cache directory. Never copy a partial APK to the final path.
+                 if (!tempFile.renameTo(targetFile)) {
+-                    tempFile.copyTo(targetFile, overwrite = true)
+-                    tempFile.delete()
++                    throw AppUpdateException(AppUpdateErrorKind.STORAGE, "Unable to promote completed APK")
+                 }
+                 runCatching { metaFile.delete() }
+             } catch (ce: CancellationException) {
+@@ -569,13 +572,13 @@ class GitHubReleaseDataSource(
+                     206 -> {
+                         val contentRange = parseContentRange(response.header("Content-Range"))
+                         val responseValidator = extractStrongValidator(response)
+-                        val validatorMatches = responseValidator == null || responseValidator == resumeMeta.validator
++                        val validatorMatches = responseValidator != null && responseValidator == resumeMeta.validator
+                         val rangeMatches = contentRange != null &&
+                             contentRange.start == existingBytes &&
+                             contentRange.total == resumeMeta.expectedSizeBytes &&
+-                            contentRange.end >= contentRange.start &&
+-                            contentRange.end < contentRange.total
+-                        if (validatorMatches && rangeMatches) {
++                            contentRange.end == contentRange.total - 1L &&
++                            (response.body?.contentLength()?.let { it < 0L || it == contentRange.total - existingBytes } == true)
++                        if (validatorMatches && rangeMatches && contentRange != null) {
+                             streamResponseToFile(
+                                 response = response,
+                                 startOffset = existingBytes,
+@@ -627,7 +630,7 @@ class GitHubReleaseDataSource(
+                 }
+             }
+ 
+-            if (!response.isSuccessful) {
++            if (response.code != 200) {
+                 throw AppUpdateException(AppUpdateErrorKind.NETWORK, "APK download HTTP $code")
+             }
+             val validator = extractStrongValidator(response)
+@@ -649,7 +652,7 @@ class GitHubReleaseDataSource(
+                 extraHeaders = emptyMap(),
+                 maxBytes = maxDownloadBytes
+             ) { response ->
+-                if (!response.isSuccessful) {
++                if (response.code != 200) {
+                     throw AppUpdateException(AppUpdateErrorKind.NETWORK, "APK download HTTP ${response.code}")
+                 }
+                 val validator = extractStrongValidator(response)
+@@ -679,7 +682,7 @@ class GitHubReleaseDataSource(
+             meta.expectedSizeBytes > 0L &&
+             (asset.sizeBytes <= 0L || meta.expectedSizeBytes == asset.sizeBytes) &&
+             meta.expectedSha256 == asset.sha256 &&
+-            meta.validator.isNotBlank()
++            isStrongETag(meta.validator)
+ 
+     private fun readPartialMeta(metaFile: File): PartialDownloadMeta? = try {
+         if (!metaFile.exists() || !metaFile.isFile || metaFile.length() > MAX_PART_META_BYTES) {
+@@ -697,13 +700,12 @@ class GitHubReleaseDataSource(
+         }
+     }
+ 
+-    private fun extractStrongValidator(response: Response): String? {
+-        val etag = response.header("ETag")?.trim()
+-        if (!etag.isNullOrBlank() && !etag.startsWith("W/", ignoreCase = true)) {
+-            return etag
+-        }
+-        return response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+-    }
++    private fun isStrongETag(value: String): Boolean =
++        value.length >= 2 && value.first() == '"' && value.last() == '"' &&
++            value.substring(1, value.lastIndex).all { it.code == 0x21 || it.code in 0x23..0x7e || it.code in 0x80..0xff }
++
++    private fun extractStrongValidator(response: Response): String? =
++        response.header("ETag")?.trim()?.takeIf(::isStrongETag)
+ 
+     private data class ContentRangeSpec(val start: Long, val end: Long, val total: Long)
+ 
+@@ -734,6 +736,7 @@ class GitHubReleaseDataSource(
+                 .header("Accept", accept)
+                 .header("User-Agent", "elCAMBIO-Android")
+                 .get()
++            if (accept == "application/octet-stream") requestBuilder.header("Accept-Encoding", "identity")
+             extraHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
+ 
+             val call = noRedirectClient.newCall(requestBuilder.build())
+@@ -806,6 +809,9 @@ class GitHubReleaseDataSource(
+         return text
+     }
+ 
++    internal fun isCanonicalApkUrl(tag: String, name: String, url: String): Boolean =
++        isAllowedUrl(url) && (!requireHttps || url == "$RELEASES_PAGE_URL/download/$tag/$name")
++
+     internal fun isAllowedUrl(url: String): Boolean {
+         val parsed: HttpUrl = url.toHttpUrlOrNull() ?: return false
+         val schemeOk = if (requireHttps) {
+diff --git a/app/src/main/java/com/example/data/repository/AppUpdateManager.kt b/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
+index 55cc92de3c9e0073851cabdf646fac711e0725e1..49b28e6ba2aa3b831b7ec2041ce972c4d82b6e59 100644
+--- a/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
++++ b/app/src/main/java/com/example/data/repository/AppUpdateManager.kt
+@@ -137,6 +137,8 @@ class AppUpdateManager(
+                 val release = releaseDataSource.fetchLatestRelease(expectedChannel = channel.value)
+                 val manifest = release.manifest
+                 if (manifest != null && manifest.applicationId != expectedPackageName) {
++                    clearCachedReleaseMeta()
++                    cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                     _state.value = AppUpdateState.Error(
+                         message = errorMessageFor(AppUpdateErrorKind.COMPATIBILITY),
+                         release = null,
+@@ -161,10 +163,10 @@ class AppUpdateManager(
+ 
+                 val existingApk = findVerifiedCachedApk(release, installedCode)
+                 if (existingApk != null) {
+-                    saveCachedReleaseMeta(release, existingApk)
++                    val verifiedRelease = saveCachedReleaseMeta(release, existingApk)
+                     cleanupObsoleteFiles(keepFile = existingApk, keepPartBase = null)
+                     _state.value = AppUpdateState.ReadyToInstall(
+-                        release = release,
++                        release = verifiedRelease,
+                         apkFile = existingApk,
+                         canInstallPackages = canInstallPackages()
+                     )
+@@ -174,6 +176,7 @@ class AppUpdateManager(
+                     val partial = if (asset != null && target != null) {
+                         withContext(ioDispatcher) { releaseDataSource.partialDownloadBytes(asset, target) }
+                     } else 0L
++                    clearCachedReleaseMeta()
+                     cleanupObsoleteFiles(keepFile = null, keepPartBase = target.takeIf { partial > 0L })
+                     _state.value = AppUpdateState.UpdateAvailable(release = release, partialBytes = partial)
+                 }
+@@ -193,6 +196,9 @@ class AppUpdateManager(
+                         )
+                         return@withLock
+                     }
++                } else {
++                    clearCachedReleaseMeta()
++                    cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                 }
+                 _state.value = AppUpdateState.Error(
+                     message = errorMessageFor(aue.kind),
+@@ -200,7 +206,7 @@ class AppUpdateManager(
+                     isDownloadError = false,
+                     errorKind = aue.kind
+                 )
+-            } catch (_: Throwable) {
++            } catch (_: java.io.IOException) {
+                 val cached = loadVerifiedCachedUpdate(currentVersionCodeProvider())
+                 if (cached != null) {
+                     _state.value = AppUpdateState.ReadyToInstall(
+@@ -216,6 +222,13 @@ class AppUpdateManager(
+                     isDownloadError = false,
+                     errorKind = AppUpdateErrorKind.NETWORK
+                 )
++            } catch (_: Exception) {
++                clearCachedReleaseMeta()
++                cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
++                _state.value = AppUpdateState.Error(
++                    message = errorMessageFor(AppUpdateErrorKind.INTEGRITY),
++                    errorKind = AppUpdateErrorKind.INTEGRITY
++                )
+             }
+         }
+     }
+@@ -292,11 +305,11 @@ class AppUpdateManager(
+                     return@run
+                 }
+ 
+-                saveCachedReleaseMeta(release, targetFile)
++                val verifiedRelease = saveCachedReleaseMeta(release, targetFile)
+                 cleanupObsoleteFiles(keepFile = targetFile, keepPartBase = null)
+                 val canInstall = canInstallPackages()
+                 _state.value = AppUpdateState.ReadyToInstall(
+-                    release = release,
++                    release = verifiedRelease,
+                     apkFile = targetFile,
+                     canInstallPackages = canInstall
+                 )
+@@ -362,9 +375,11 @@ class AppUpdateManager(
+         require(ready.apkFile == apkFile && canInstallPackages())
+         val release = ready.release
+         require(channel.value == UpdateChannel.BETA || !release.isPrerelease)
++        require(isReleaseNewer(release, currentVersionProvider(), currentVersionCodeProvider()))
+         val asset = requireNotNull(release.apkAsset)
+         require(apkVerifier.verify(apkFile, expectedPackageName, asset.sizeBytes, asset.sha256,
+-            currentVersionCodeProvider(), true, release.manifest?.signingCertificateSha256,
++            currentVersionCodeProvider(), true, release.manifest?.signingCertificateSha256
++                ?: preferences.getString(KEY_CACHED_CERT_SHA256, null),
+             release.versionCode, release.manifest?.versionName ?: release.tagName.removePrefix("v")) is ApkVerificationResult.Valid)
+         val uri = ApkShareHelper.uriForApkFile(context, apkFile)
+         Intent(Intent.ACTION_VIEW).apply {
+@@ -418,7 +433,7 @@ class AppUpdateManager(
+             apkFile = file,
+             expectedPackageName = expectedPackageName,
+             expectedSizeBytes = asset.sizeBytes,
+-            expectedSha256 = asset.sha256,
++            expectedSha256 = asset.sha256 ?: cachedDigestFor(release, file),
+             installedVersionCode = installedVersionCode,
+             requireStrictlyNewerVersionCode = true,
+             expectedSigningCertSha256FromManifest = release.manifest?.signingCertificateSha256,
+@@ -433,9 +448,19 @@ class AppUpdateManager(
+         }
+     }
+ 
+-    private fun saveCachedReleaseMeta(release: GitHubReleaseInfo, apkFile: File) {
+-        val asset = release.apkAsset ?: return
+-        val versionCode = release.versionCode ?: return
++    private fun cachedDigestFor(release: GitHubReleaseInfo, apkFile: File): String? =
++        if (preferences.getString(KEY_CACHED_TAG, null) == release.tagName &&
++            preferences.getLong(KEY_CACHED_VERSION_CODE, 0L) == release.versionCode &&
++            preferences.getString(KEY_CACHED_ASSET_URL, null) == release.apkAsset?.downloadUrl &&
++            preferences.getString(KEY_CACHED_APK_PATH, null) == apkFile.absolutePath
++        ) preferences.getString(KEY_CACHED_ASSET_SHA256, null) else null
++
++    // A locally computed digest detects subsequent cache corruption; it is not a remote trust anchor.
++    private suspend fun saveCachedReleaseMeta(release: GitHubReleaseInfo, apkFile: File): GitHubReleaseInfo =
++        withContext(ioDispatcher) {
++        val asset = release.apkAsset ?: return@withContext release
++        val versionCode = release.versionCode ?: return@withContext release
++        val digest = asset.sha256 ?: UpdateDigestUtils.sha256Hex(apkFile)
+         preferences.edit()
+             .putString(KEY_CACHED_TAG, release.tagName)
+             .putString(KEY_CACHED_NAME, release.name)
+@@ -445,12 +470,14 @@ class AppUpdateManager(
+             .putString(KEY_CACHED_ASSET_NAME, asset.name)
+             .putString(KEY_CACHED_ASSET_URL, asset.downloadUrl)
+             .putLong(KEY_CACHED_ASSET_SIZE, asset.sizeBytes)
+-            .putString(KEY_CACHED_ASSET_SHA256, asset.sha256)
++            .putString(KEY_CACHED_ASSET_SHA256, digest)
++            .putString(KEY_CACHED_CERT_SHA256, release.manifest?.signingCertificateSha256)
+             .putLong(KEY_CACHED_VERSION_CODE, versionCode)
+             .putString(KEY_CACHED_CHANNEL, release.channel.wireValue)
+             .putBoolean(KEY_CACHED_PRERELEASE, release.isPrerelease)
+             .putString(KEY_CACHED_APK_PATH, apkFile.absolutePath)
+             .apply()
++        release.copy(apkAsset = asset.copy(sha256 = digest))
+     }
+ 
+     private fun clearCachedReleaseMeta() {
+@@ -464,6 +491,7 @@ class AppUpdateManager(
+             .remove(KEY_CACHED_ASSET_URL)
+             .remove(KEY_CACHED_ASSET_SIZE)
+             .remove(KEY_CACHED_ASSET_SHA256)
++            .remove(KEY_CACHED_CERT_SHA256)
+             .remove(KEY_CACHED_VERSION_CODE)
+             .remove(KEY_CACHED_CHANNEL)
+             .remove(KEY_CACHED_PRERELEASE)
+@@ -474,19 +502,29 @@ class AppUpdateManager(
+     private suspend fun loadVerifiedCachedUpdate(installedVersionCode: Long): Pair<GitHubReleaseInfo, File>? =
+         withContext(ioDispatcher) {
+             val tag = preferences.getString(KEY_CACHED_TAG, null) ?: return@withContext null
+-            val semVer = SemVer.parse(tag) ?: return@withContext null
++            val parsedVersion = ReleaseVersion.parse(tag.removePrefix("v")) ?: return@withContext null
++            if (tag != "v${parsedVersion.name}" || parsedVersion.metadata.isNotEmpty()) return@withContext null
++            val semVer = SemVer(parsedVersion.major, parsedVersion.minor, parsedVersion.patch)
+             val versionCode = preferences.getLong(KEY_CACHED_VERSION_CODE, 0L)
+             val assetName = preferences.getString(KEY_CACHED_ASSET_NAME, null) ?: return@withContext null
+             val assetUrl = preferences.getString(KEY_CACHED_ASSET_URL, null) ?: return@withContext null
+             val assetSize = preferences.getLong(KEY_CACHED_ASSET_SIZE, 0L)
+             val assetSha = preferences.getString(KEY_CACHED_ASSET_SHA256, null)
++            val cachedCert = preferences.getString(KEY_CACHED_CERT_SHA256, null)
+             val cachedChannel = UpdateChannel.fromWire(preferences.getString(KEY_CACHED_CHANNEL, null))
+                 ?: UpdateChannel.STABLE
+             val isPrerelease = preferences.getBoolean(KEY_CACHED_PRERELEASE, false)
+-            if (isPrerelease && channel.value != UpdateChannel.BETA) {
++            if (cachedChannel != UpdateChannel.STABLE || isPrerelease || parsedVersion.pre.isNotEmpty()) {
+                 return@withContext null
+             }
+-            if (versionCode <= installedVersionCode) {
++            val current = ReleaseVersion.parse(currentVersionProvider())
++            val name = preferences.getString(KEY_CACHED_NAME, null).orEmpty()
++            val validCanonical = name == "elCAMBIO ${parsedVersion.name} — Build $versionCode" &&
++                assetName == "elCAMBIO_${parsedVersion.name}_${versionCode}.apk"
++            if (versionCode !in 1..2100000000L || assetSize !in 1..GitHubReleaseDataSource.MAX_APK_DOWNLOAD_BYTES ||
++                !releaseDataSource.isAllowedUrl(assetUrl) ||
++                (cachedCert == null && (!validCanonical || !releaseDataSource.isCanonicalApkUrl(tag, assetName, assetUrl))) ||
++                versionCode <= installedVersionCode || (current != null && parsedVersion < current)) {
+                 clearCachedReleaseMeta()
+                 cleanupObsoleteFiles(keepFile = null, keepPartBase = null)
+                 return@withContext null
+@@ -508,7 +546,7 @@ class AppUpdateManager(
+                 expectedSha256 = assetSha,
+                 installedVersionCode = installedVersionCode,
+                 requireStrictlyNewerVersionCode = true,
+-                expectedSigningCertSha256FromManifest = null,
++                expectedSigningCertSha256FromManifest = cachedCert,
+                 expectedVersionCodeFromManifest = versionCode,
+                 expectedVersionNameFromManifest = tag.removePrefix("v")
+             )
+@@ -517,6 +555,8 @@ class AppUpdateManager(
+                 clearCachedReleaseMeta()
+                 return@withContext null
+             }
++            val verifiedDigest = assetSha ?: UpdateDigestUtils.sha256Hex(file)
++            if (assetSha == null) preferences.edit().putString(KEY_CACHED_ASSET_SHA256, verifiedDigest).apply()
+             val info = GitHubReleaseInfo(
+                 tagName = tag,
+                 version = semVer,
+@@ -530,12 +570,17 @@ class AppUpdateManager(
+                     name = assetName,
+                     downloadUrl = assetUrl,
+                     sizeBytes = assetSize,
+-                    sha256 = assetSha
++                    sha256 = verifiedDigest
+                 ),
+                 versionCode = versionCode,
+                 channel = cachedChannel,
+                 isPrerelease = isPrerelease
+             )
++            if (!isReleaseNewer(info, currentVersionProvider(), installedVersionCode)) {
++                clearCachedReleaseMeta()
++                file.delete()
++                return@withContext null
++            }
+             info to file
+         }
+ 
+@@ -578,6 +623,7 @@ class AppUpdateManager(
+         private const val KEY_CACHED_ASSET_URL = "cached_release_asset_url"
+         private const val KEY_CACHED_ASSET_SIZE = "cached_release_asset_size"
+         private const val KEY_CACHED_ASSET_SHA256 = "cached_release_asset_sha256"
++        private const val KEY_CACHED_CERT_SHA256 = "cached_release_cert_sha256"
+         private const val KEY_CACHED_VERSION_CODE = "cached_release_version_code"
+         private const val KEY_CACHED_CHANNEL = "cached_release_channel"
+         private const val KEY_CACHED_PRERELEASE = "cached_release_prerelease"
+diff --git a/app/src/main/java/com/example/ui/TasasCupApp.kt b/app/src/main/java/com/example/ui/TasasCupApp.kt
+index 2f05f7448aae28a8b4528b69d5fa7008787592bb..b76f36eb8715557a35235a99bbf5f7bca3e9c4c6 100644
+--- a/app/src/main/java/com/example/ui/TasasCupApp.kt
++++ b/app/src/main/java/com/example/ui/TasasCupApp.kt
+@@ -44,10 +44,8 @@ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.layout.widthIn
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.MaterialTheme
+-import androidx.compose.material3.AlertDialog
+ import androidx.compose.material3.Badge
+ import androidx.compose.material3.BadgedBox
+-import androidx.compose.material3.TextButton
+ import androidx.compose.material3.NavigationRail
+ import androidx.compose.material3.NavigationRailItem
+ import androidx.compose.material3.NavigationRailItemDefaults
+@@ -231,7 +229,7 @@ fun TasasCupApp(
+             onConsumeUpdateModalNotification()
+         }
+     }
+-    com.example.ui.components.UpdateWhatsNew(
++    val whatsNewVisible = com.example.ui.components.UpdateWhatsNew(
+         forceShowFromNotification = showWhatsNewFromNotification,
+         onConsumeNotificationFlag = onConsumeWhatsNewNotification
+     )
+@@ -270,7 +268,7 @@ fun TasasCupApp(
+         is com.example.domain.model.AppUpdateState.Error -> if (st.isDownloadError) st.release else null
+         else -> null
+     }
+-    if (modalRelease != null && appUpdateViewModel.releaseSessionKey(modalRelease) != dismissedReleaseKey) {
++    if (!whatsNewVisible && modalRelease != null && appUpdateViewModel.releaseSessionKey(modalRelease) != dismissedReleaseKey) {
+         com.example.ui.components.UpdateAvailableModal(
+             updateState = updateState,
+             onDownloadUpdate = appUpdateViewModel::downloadUpdate,
+@@ -330,22 +328,6 @@ fun TasasCupApp(
+         else -> null
+     }
+     val hasUpdate = pendingRelease != null
+-    var dismissedBuild by rememberSaveable { mutableStateOf<Long?>(null) }
+-    val candidateBuild = pendingRelease?.versionCode
+-    if (automaticUpdates && candidateBuild != null && dismissedBuild != candidateBuild &&
+-        currentDestination != null && currentDestination?.hasRoute<SettingsRoute>() != true &&
+-        currentDestination?.hasRoute<AboutRoute>() != true) {
+-        AlertDialog(
+-            onDismissRequest = { dismissedBuild = candidateBuild },
+-            title = { Text(stringResource(R.string.updates_available_title, pendingRelease!!.tagName)) },
+-            text = { Text(pendingRelease!!.body.take(800), maxLines = 9, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+-            confirmButton = { TextButton(onClick = { dismissedBuild = candidateBuild; navigateTo(SettingsRoute) }) {
+-                Text(stringResource(R.string.updates_view_details))
+-            } },
+-            dismissButton = { TextButton(onClick = { dismissedBuild = candidateBuild }) { Text(stringResource(android.R.string.cancel)) } }
+-        )
+-    }
+-
+     LaunchedEffect(initialTabExtra) {
+         when (initialTabExtra) {
+             com.example.MainActivity.TAB_CONVERTER -> {
+diff --git a/app/src/main/java/com/example/ui/components/UpdatePreferences.kt b/app/src/main/java/com/example/ui/components/UpdatePreferences.kt
+index 98ddf3b6f2dfef370294749b459d1d2237c5a357..19e751439fb5556dbea5d61e6862b5b9f0c2a04e 100644
+--- a/app/src/main/java/com/example/ui/components/UpdatePreferences.kt
++++ b/app/src/main/java/com/example/ui/components/UpdatePreferences.kt
+@@ -174,7 +174,7 @@ fun UpdateHistoryDialog(
+ fun UpdateWhatsNew(
+     forceShowFromNotification: Boolean = false,
+     onConsumeNotificationFlag: () -> Unit = {}
+-) {
++): Boolean {
+     val ctx = LocalContext.current
+     val prefs = remember { ctx.getSharedPreferences(com.example.worker.AppUpdateWorker.PREFS_NAME, Context.MODE_PRIVATE) }
+     var show by remember { mutableStateOf(false) }
+@@ -220,4 +220,5 @@ fun UpdateWhatsNew(
+             versionName = displayVersion
+         )
+     }
++    return show
+ }
+diff --git a/app/src/main/java/com/example/worker/AppUpdateWorker.kt b/app/src/main/java/com/example/worker/AppUpdateWorker.kt
+index 17c3c1302722af9a5cc9904b5ce5d6e6125bbf3a..718033cd9b35f5d68688d83155590c9181bd479b 100644
+--- a/app/src/main/java/com/example/worker/AppUpdateWorker.kt
++++ b/app/src/main/java/com/example/worker/AppUpdateWorker.kt
+@@ -31,7 +31,7 @@ class AppUpdateWorker @AssistedInject constructor(
+     override suspend fun doWork(): Result {
+         if (!manager.automatic.value) return Result.success()
+         val source = inputData.getString(KEY_SOURCE) ?: SOURCE_PERIODIC
+-        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(LocalTime.now(ZoneId.systemDefault()).hour)) {
++        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(LocalTime.now(ZoneId.of("America/Havana")).hour)) {
+             return Result.success()
+         }
+         manager.checkForUpdates()
+@@ -51,19 +51,22 @@ class AppUpdateWorker @AssistedInject constructor(
+         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+         val key = "notified_" + manager.channel.value.wireValue
+         val code = release.versionCode ?: return Result.success()
+-        if (prefs.getLong(key, 0) >= code) return Result.success()
++        if (code <= com.example.BuildConfig.VERSION_CODE.toLong()) return Result.success()
+         val intent = Intent(ctx, MainActivity::class.java).apply {
+             putExtra(MainActivity.EXTRA_SHOW_UPDATE_MODAL, true)
+             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+         }
+         val pending = PendingIntent.getActivity(ctx, NOTIFICATION_ID_AVAILABLE, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+-        try {
+-            notifications.notify(NOTIFICATION_ID_AVAILABLE, NotificationCompat.Builder(ctx, CHANNEL)
+-                .setSmallIcon(R.drawable.ic_stat_tasascup)
+-                .setContentTitle(ctx.getString(R.string.updates_notification_title))
+-                .setContentText(release.name).setContentIntent(pending).setAutoCancel(true).build())
+-            prefs.edit().putLong(key, code).apply()
+-        } catch (_: SecurityException) { /* Permission revoked between check and delivery. */ }
++        synchronized(notificationLock) {
++            if (prefs.getLong(key, 0) >= code) return Result.success()
++            try {
++                notifications.notify(NOTIFICATION_ID_AVAILABLE, NotificationCompat.Builder(ctx, CHANNEL)
++                    .setSmallIcon(R.drawable.ic_stat_tasascup)
++                    .setContentTitle(ctx.getString(R.string.updates_notification_title))
++                    .setContentText(release.name).setContentIntent(pending).setAutoCancel(true).build())
++                prefs.edit().putLong(key, code).apply()
++            } catch (_: SecurityException) { /* Permission revoked between check and delivery. */ }
++        }
+         return Result.success()
+     }
+ 
+@@ -78,6 +81,7 @@ class AppUpdateWorker @AssistedInject constructor(
+         const val NOTIFICATION_ID_AVAILABLE = 905
+         const val NOTIFICATION_ID_INSTALLED = 906
+ 
++        private val notificationLock = Any()
+         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+ 
+         internal fun isWithinDaytimeWindow(hourOfDay: Int): Boolean =
+diff --git a/app/src/main/java/com/example/worker/AppUpdatedReceiver.kt b/app/src/main/java/com/example/worker/AppUpdatedReceiver.kt
+index 03893e46a5e3d5f45b072e1595d6a8cb9cb3b500..f9e33a108dff52308ca738e0b48c2d1cc4b599f9 100644
+--- a/app/src/main/java/com/example/worker/AppUpdatedReceiver.kt
++++ b/app/src/main/java/com/example/worker/AppUpdatedReceiver.kt
+@@ -75,6 +75,7 @@ class AppUpdatedReceiver : BroadcastReceiver() {
+                 runCatching { AppUpdateWorker.schedule(context) }
+             }
+ 
++            NotificationManagerCompat.from(context).cancel(AppUpdateWorker.NOTIFICATION_ID_AVAILABLE)
+             postUpdatedNotificationIfPermitted(context, installedVersionName)
+         }
+ 
+@@ -97,6 +98,7 @@ class AppUpdatedReceiver : BroadcastReceiver() {
+                 .remove("cached_release_asset_url")
+                 .remove("cached_release_asset_size")
+                 .remove("cached_release_asset_sha256")
++                .remove("cached_release_cert_sha256")
+                 .remove(KEY_CACHED_VERSION_CODE)
+                 .remove("cached_release_channel")
+                 .remove("cached_release_prerelease")
+diff --git a/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt b/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt
+index 24781dd350704134bb3d79048e3fc21581a84778..ac831da84d09c0c185acc65b79e9bf54b41d9838 100644
+--- a/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt
++++ b/app/src/test/java/com/example/AppUpdateAndSemVerTest.kt
+@@ -60,6 +60,56 @@ class AppUpdateAndSemVerTest {
+         )
+     }
+ 
++    @Test
++    fun cached_update_cannot_downgrade_semver_and_is_invalidated_on_withdrawal() = runTest {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val prefs = context.getSharedPreferences("app_update_preferences", Context.MODE_PRIVATE)
++        val dir = java.io.File(context.cacheDir, "apk_updates").apply { mkdirs() }
++        val file = java.io.File(dir, "cached.apk")
++        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
++        server.createContext("/repos/mikel-ams/TasasCUP/releases/latest") { exchange ->
++            exchange.sendResponseHeaders(404, -1)
++            exchange.close()
++        }
++        server.start()
++        try {
++            val baseUrl = "http://127.0.0.1:${server.address.port}"
++            fun seedCache(version: String) {
++                file.writeText("fake signed APK")
++                prefs.edit().clear()
++                    .putString("cached_release_tag", "v$version")
++                    .putString("cached_release_name", "elCAMBIO $version — Build 10")
++                    .putString("cached_release_asset_name", "elCAMBIO_${version}_10.apk")
++                    .putString("cached_release_asset_url", "$baseUrl/apk")
++                    .putLong("cached_release_asset_size", file.length())
++                    .putLong("cached_release_version_code", 10L)
++                    .putString("cached_release_channel", "stable")
++                    .putString("cached_release_apk_path", file.absolutePath)
++                    .commit()
++            }
++            val source = GitHubReleaseDataSource(testOkHttpClient(), json, baseApiUrl = baseUrl, requireHttps = false)
++            val manager = AppUpdateManager(context, source,
++                currentVersionProvider = { "2.0.0" }, currentVersionCodeProvider = { 2L },
++                apkVerifier = passThroughVerifier)
++            seedCache("1.9.0")
++            manager.restoreCachedUpdateIfValid()
++            assertTrue(manager.state.value is AppUpdateState.Idle)
++            assertFalse(file.exists())
++            seedCache("2.1.0")
++            manager.restoreCachedUpdateIfValid()
++            assertTrue(manager.state.value is AppUpdateState.ReadyToInstall)
++            assertNotNull(prefs.getString("cached_release_asset_sha256", null))
++            manager.checkForUpdates()
++            assertTrue(manager.state.value is AppUpdateState.Error)
++            assertFalse(file.exists())
++            assertFalse(prefs.contains("cached_release_tag"))
++        } finally {
++            server.stop(0)
++            file.delete()
++            prefs.edit().clear().commit()
++        }
++    }
++
+     @Test
+     fun `SemVer parses 2-part and 3-part tags and compares accurately`() {
+         val v10 = SemVer.parse("1.0")
+diff --git a/app/src/test/java/com/example/UpdaterEnhancementsTest.kt b/app/src/test/java/com/example/UpdaterEnhancementsTest.kt
+index b4d002d39ee9c73e729102d205ba2a67e67ff632..1f2a4aa32b43bf7f38ed0d77c87e167d15121e74 100644
+--- a/app/src/test/java/com/example/UpdaterEnhancementsTest.kt
++++ b/app/src/test/java/com/example/UpdaterEnhancementsTest.kt
+@@ -229,6 +229,76 @@ class UpdaterEnhancementsTest {
+         }
+     }
+ 
++    @Test
++    fun downloadApk_restarts_when_206_has_no_matching_strong_etag() = runTest {
++        val payload = ByteArray(512) { (it % 127).toByte() }
++        val calls = AtomicInteger(0)
++        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
++        server.createContext("/apk") { exchange ->
++            if (calls.incrementAndGet() == 1) {
++                val tail = payload.copyOfRange(128, payload.size)
++                exchange.responseHeaders.add("Content-Range", "bytes 128-511/512")
++                // No ETag: even a syntactically valid range must not be appended.
++                exchange.sendResponseHeaders(206, tail.size.toLong())
++                exchange.responseBody.use { it.write(tail) }
++            } else {
++                exchange.responseHeaders.add("ETag", "\"fresh\"")
++                exchange.sendResponseHeaders(200, payload.size.toLong())
++                exchange.responseBody.use { it.write(payload) }
++            }
++        }
++        val dir = Files.createTempDirectory("resume_missing_validator").toFile()
++        server.start()
++        try {
++            val url = "http://127.0.0.1:${server.address.port}/apk"
++            val target = File(dir, "elCAMBIO.apk")
++            File(dir, "elCAMBIO.apk.part").writeBytes(ByteArray(128))
++            File(dir, "elCAMBIO.apk.part.meta").writeText(json.encodeToString(
++                PartialDownloadMeta.serializer(), PartialDownloadMeta(url, 512L, null, "\"stale\"")
++            ))
++            val ds = GitHubReleaseDataSource(OkHttpClient(), json, requireHttps = false)
++            var restarts = 0
++            ds.downloadApk(GitHubApkAsset("elCAMBIO.apk", url, 512L), target,
++                onRestartedFromZero = { restarts++ }, onProgress = { _, _ -> })
++            assertEquals(2, calls.get())
++            assertEquals(1, restarts)
++            assertArrayEquals(payload, target.readBytes())
++        } finally {
++            server.stop(0)
++            dir.deleteRecursively()
++        }
++    }
++
++    @Test
++    fun downloadApk_incomplete_chunked_response_is_never_promoted_and_can_resume() = runTest {
++        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
++        server.createContext("/apk") { exchange ->
++            exchange.responseHeaders.add("ETag", "\"strong\"")
++            // Chunked transfer ends cleanly but is shorter than the release asset.
++            exchange.sendResponseHeaders(200, 0)
++            exchange.responseBody.use { it.write(ByteArray(128)) }
++        }
++        val dir = Files.createTempDirectory("resume_short").toFile()
++        server.start()
++        try {
++            val url = "http://127.0.0.1:${server.address.port}/apk"
++            val target = File(dir, "elCAMBIO.apk")
++            val asset = GitHubApkAsset("elCAMBIO.apk", url, 512L)
++            val ds = GitHubReleaseDataSource(OkHttpClient(), json, requireHttps = false)
++            try {
++                ds.downloadApk(asset, target) { _, _ -> }
++                org.junit.Assert.fail("Expected incomplete response error")
++            } catch (e: com.example.data.remote.source.AppUpdateException) {
++                assertEquals(com.example.domain.model.AppUpdateErrorKind.NETWORK, e.kind)
++            }
++            assertFalse(target.exists())
++            assertEquals(128L, ds.partialDownloadBytes(asset, target))
++        } finally {
++            server.stop(0)
++            dir.deleteRecursively()
++        }
++    }
++
+     @Test
+     fun package_replaced_marks_whats_new_and_cleans_only_obsolete_cached_apk() {
+         val ctx = ApplicationProvider.getApplicationContext<Context>()
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -14,8 +14,8 @@
+         android:allowBackup="true"
+         android:dataExtractionRules="@xml/data_extraction_rules"
+         android:enableOnBackInvokedCallback="true"
+         android:fullBackupContent="@xml/backup_rules"
+-        android:icon="@mipmap/ic_launcher"
++        android:icon="@drawable/ic_system_app_icon"
+         android:label="@string/app_name"
+         android:networkSecurityConfig="@xml/network_security_config"
+-        android:roundIcon="@mipmap/ic_launcher_round"
++        android:roundIcon="@drawable/ic_system_app_icon"
+diff --git a/app/src/main/res/drawable/ic_system_app_icon.xml b/app/src/main/res/drawable/ic_system_app_icon.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_system_app_icon.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/ic_launcher_background" />
++    <foreground android:drawable="@drawable/ic_system_app_foreground" />
++    <monochrome android:drawable="@drawable/ic_system_app_monochrome" />
++</adaptive-icon>
+diff --git a/app/src/main/res/drawable/ic_system_app_foreground.xml b/app/src/main/res/drawable/ic_system_app_foreground.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_system_app_foreground.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="108dp" android:height="108dp">
++        <shape android:shape="rectangle">
++            <solid android:color="@android:color/transparent" />
++        </shape>
++    </item>
++    <item android:width="96dp" android:height="96dp"
++        android:gravity="center" android:drawable="@drawable/ic_launcher_foreground_art" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/ic_system_app_monochrome.xml b/app/src/main/res/drawable/ic_system_app_monochrome.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_system_app_monochrome.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="108dp" android:height="108dp">
++        <shape android:shape="rectangle">
++            <solid android:color="@android:color/transparent" />
++        </shape>
++    </item>
++    <item android:width="96dp" android:height="96dp"
++        android:gravity="center" android:drawable="@drawable/ic_launcher_monochrome_art" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/widget_preview_2x1.xml b/app/src/main/res/drawable/widget_preview_2x1.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/widget_preview_2x1.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="142dp" android:height="62dp" android:viewportWidth="142" android:viewportHeight="62">
++    <path android:fillColor="#F0F8F8" android:pathData="M18,0 H124 Q142,0 142,18 V44 Q142,62 124,62 H18 Q0,62 0,44 V18 Q0,0 18,0 Z" />
++    <path android:fillColor="#568589" android:pathData="M16,8 H16 Q23,8 23,15 V15 Q23,22 16,22 H16 Q9,22 9,15 V15 Q9,8 16,8 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M32,11 H82 Q86,11 86,15 V15 Q86,19 82,19 H32 Q28,19 28,15 V15 Q28,11 32,11 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M124,5 H124 Q134,5 134,15 V15 Q134,25 124,25 H124 Q114,25 114,15 V15 Q114,5 124,5 Z" />
++    <path android:fillColor="#BCEBED" android:pathData="M20,28 H122 Q134,28 134,40 V43 Q134,55 122,55 H20 Q8,55 8,43 V40 Q8,28 20,28 Z" />
++    <path android:fillColor="#568589" android:pathData="M21,36 H75 Q80,36 80,41 V41 Q80,46 75,46 H21 Q16,46 16,41 V41 Q16,36 21,36 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M87,39 H105 Q107,39 107,41 V42 Q107,44 105,44 H87 Q85,44 85,42 V41 Q85,39 87,39 Z" />
++</vector>
+diff --git a/app/src/main/res/layout/widget_preview_2x1.xml b/app/src/main/res/layout/widget_preview_2x1.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/layout/widget_preview_2x1.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:scaleType="fitCenter"
++    android:contentDescription="@string/app_name"
++    android:src="@drawable/widget_preview_2x1" />
+diff --git a/app/src/main/res/xml/tasas_widget_2x1_info.xml b/app/src/main/res/xml/tasas_widget_2x1_info.xml
+--- a/app/src/main/res/xml/tasas_widget_2x1_info.xml
++++ b/app/src/main/res/xml/tasas_widget_2x1_info.xml
+@@ -8,5 +8,5 @@
+     android:maxResizeWidth="260dp"
+     android:maxResizeHeight="96dp"
+-    android:previewImage="@drawable/widget_preview_thumb"
+-    android:previewLayout="@layout/widget_preview_fallback"
++    android:previewImage="@drawable/widget_preview_2x1"
++    android:previewLayout="@layout/widget_preview_2x1"
+     android:resizeMode="horizontal"
+diff --git a/app/src/main/res/drawable/widget_preview_2x2.xml b/app/src/main/res/drawable/widget_preview_2x2.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/widget_preview_2x2.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="150dp" android:height="146dp" android:viewportWidth="150" android:viewportHeight="146">
++    <path android:fillColor="#F0F8F8" android:pathData="M22,0 H128 Q150,0 150,22 V124 Q150,146 128,146 H22 Q0,146 0,124 V22 Q0,0 22,0 Z" />
++    <path android:fillColor="#568589" android:pathData="M16,8 H16 Q23,8 23,15 V15 Q23,22 16,22 H16 Q9,22 9,15 V15 Q9,8 16,8 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M32,11 H82 Q86,11 86,15 V15 Q86,19 82,19 H32 Q28,19 28,15 V15 Q28,11 32,11 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M132,5 H132 Q142,5 142,15 V15 Q142,25 132,25 H132 Q122,25 122,15 V15 Q122,5 132,5 Z" />
++    <path android:fillColor="#BCEBED" android:pathData="M23,30 H127 Q142,30 142,45 V78 Q142,93 127,93 H23 Q8,93 8,78 V45 Q8,30 23,30 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M20,40 H49 Q52,40 52,43 V44 Q52,47 49,47 H20 Q17,47 17,44 V43 Q17,40 20,40 Z" />
++    <path android:fillColor="#568589" android:pathData="M24,57 H93 Q100,57 100,64 V65 Q100,72 93,72 H24 Q17,72 17,65 V64 Q17,57 24,57 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M20,98 H130 Q142,98 142,110 V113 Q142,125 130,125 H20 Q8,125 8,113 V110 Q8,98 20,98 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M19,108 H45 Q48,108 48,111 V112 Q48,115 45,115 H19 Q16,115 16,112 V111 Q16,108 19,108 Z" />
++    <path android:fillColor="#568589" android:pathData="M81,107 H125 Q129,107 129,111 V112 Q129,116 125,116 H81 Q77,116 77,112 V111 Q77,107 81,107 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M12,132 H94 Q96,132 96,134 V135 Q96,137 94,137 H12 Q10,137 10,135 V134 Q10,132 12,132 Z" />
++</vector>
+diff --git a/app/src/main/res/layout/widget_preview_2x2.xml b/app/src/main/res/layout/widget_preview_2x2.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/layout/widget_preview_2x2.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:scaleType="fitCenter"
++    android:contentDescription="@string/app_name"
++    android:src="@drawable/widget_preview_2x2" />
+diff --git a/app/src/main/res/xml/tasas_widget_2x2_info.xml b/app/src/main/res/xml/tasas_widget_2x2_info.xml
+--- a/app/src/main/res/xml/tasas_widget_2x2_info.xml
++++ b/app/src/main/res/xml/tasas_widget_2x2_info.xml
+@@ -8,5 +8,5 @@
+     android:maxResizeWidth="260dp"
+     android:maxResizeHeight="260dp"
+-    android:previewImage="@drawable/widget_preview_thumb"
+-    android:previewLayout="@layout/widget_preview_fallback"
++    android:previewImage="@drawable/widget_preview_2x2"
++    android:previewLayout="@layout/widget_preview_2x2"
+     android:resizeMode="horizontal|vertical"
+diff --git a/app/src/main/res/drawable/widget_preview_resizable.xml b/app/src/main/res/drawable/widget_preview_resizable.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/widget_preview_resizable.xml
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="236dp" android:height="146dp" android:viewportWidth="236" android:viewportHeight="146">
++    <path android:fillColor="#F0F8F8" android:pathData="M22,0 H214 Q236,0 236,22 V124 Q236,146 214,146 H22 Q0,146 0,124 V22 Q0,0 22,0 Z" />
++    <path android:fillColor="#568589" android:pathData="M16,8 H16 Q23,8 23,15 V15 Q23,22 16,22 H16 Q9,22 9,15 V15 Q9,8 16,8 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M32,11 H82 Q86,11 86,15 V15 Q86,19 82,19 H32 Q28,19 28,15 V15 Q28,11 32,11 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M218,5 H218 Q228,5 228,15 V15 Q228,25 218,25 H218 Q208,25 208,15 V15 Q208,5 218,5 Z" />
++    <path android:fillColor="#BCEBED" android:pathData="M26,32 H95 Q113,32 113,50 V107 Q113,125 95,125 H26 Q8,125 8,107 V50 Q8,32 26,32 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M22,51 H54 Q58,51 58,55 V55 Q58,59 54,59 H22 Q18,59 18,55 V55 Q18,51 22,51 Z" />
++    <path android:fillColor="#568589" android:pathData="M26,70 H95 Q103,70 103,78 V79 Q103,87 95,87 H26 Q18,87 18,79 V78 Q18,70 26,70 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M21,94 H59 Q62,94 62,97 V98 Q62,101 59,101 H21 Q18,101 18,98 V97 Q18,94 21,94 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M135,32 H216 Q228,32 228,44 V48 Q228,60 216,60 H135 Q123,60 123,48 V44 Q123,32 135,32 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M134,42 H152 Q155,42 155,45 V46 Q155,49 152,49 H134 Q131,49 131,46 V45 Q131,42 134,42 Z" />
++    <path android:fillColor="#568589" android:pathData="M189,41 H214 Q218,41 218,45 V46 Q218,50 214,50 H189 Q185,50 185,46 V45 Q185,41 189,41 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M135,64 H216 Q228,64 228,76 V80 Q228,92 216,92 H135 Q123,92 123,80 V76 Q123,64 135,64 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M134,74 H152 Q155,74 155,77 V78 Q155,81 152,81 H134 Q131,81 131,78 V77 Q131,74 134,74 Z" />
++    <path android:fillColor="#568589" android:pathData="M189,73 H214 Q218,73 218,77 V78 Q218,82 214,82 H189 Q185,82 185,78 V77 Q185,73 189,73 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M135,96 H216 Q228,96 228,108 V112 Q228,124 216,124 H135 Q123,124 123,112 V108 Q123,96 135,96 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M134,106 H152 Q155,106 155,109 V110 Q155,113 152,113 H134 Q131,113 131,110 V109 Q131,106 134,106 Z" />
++    <path android:fillColor="#568589" android:pathData="M189,105 H214 Q218,105 218,109 V110 Q218,114 214,114 H189 Q185,114 185,110 V109 Q185,105 189,105 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M12,133 H108 Q110,133 110,135 V136 Q110,138 108,138 H12 Q10,138 10,136 V135 Q10,133 12,133 Z" />
++</vector>
+diff --git a/app/src/main/res/layout/widget_preview_resizable.xml b/app/src/main/res/layout/widget_preview_resizable.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/layout/widget_preview_resizable.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:scaleType="fitCenter"
++    android:contentDescription="@string/app_name"
++    android:src="@drawable/widget_preview_resizable" />
+diff --git a/app/src/main/res/xml/tasas_widget_info.xml b/app/src/main/res/xml/tasas_widget_info.xml
+--- a/app/src/main/res/xml/tasas_widget_info.xml
++++ b/app/src/main/res/xml/tasas_widget_info.xml
+@@ -8,5 +8,5 @@
+     android:maxResizeWidth="380dp"
+     android:maxResizeHeight="380dp"
+-    android:previewImage="@drawable/widget_preview_thumb"
+-    android:previewLayout="@layout/widget_preview_fallback"
++    android:previewImage="@drawable/widget_preview_resizable"
++    android:previewLayout="@layout/widget_preview_resizable"
+     android:resizeMode="horizontal|vertical"
+diff --git a/app/src/main/res/drawable/widget_preview_4x2.xml b/app/src/main/res/drawable/widget_preview_4x2.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/widget_preview_4x2.xml
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="316dp" android:height="150dp" android:viewportWidth="316" android:viewportHeight="150">
++    <path android:fillColor="#F0F8F8" android:pathData="M22,0 H294 Q316,0 316,22 V128 Q316,150 294,150 H22 Q0,150 0,128 V22 Q0,0 22,0 Z" />
++    <path android:fillColor="#568589" android:pathData="M16,8 H16 Q23,8 23,15 V15 Q23,22 16,22 H16 Q9,22 9,15 V15 Q9,8 16,8 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M32,11 H82 Q86,11 86,15 V15 Q86,19 82,19 H32 Q28,19 28,15 V15 Q28,11 32,11 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M298,5 H298 Q308,5 308,15 V15 Q308,25 298,25 H298 Q288,25 288,15 V15 Q288,5 298,5 Z" />
++    <path android:fillColor="#BCEBED" android:pathData="M26,32 H135 Q153,32 153,50 V111 Q153,129 135,129 H26 Q8,129 8,111 V50 Q8,32 26,32 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M22,51 H54 Q58,51 58,55 V55 Q58,59 54,59 H22 Q18,59 18,55 V55 Q18,51 22,51 Z" />
++    <path android:fillColor="#568589" android:pathData="M26,70 H135 Q143,70 143,78 V79 Q143,87 135,87 H26 Q18,87 18,79 V78 Q18,70 26,70 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M21,94 H59 Q62,94 62,97 V98 Q62,101 59,101 H21 Q18,101 18,98 V97 Q18,94 21,94 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M175,32 H296 Q308,32 308,44 V48 Q308,60 296,60 H175 Q163,60 163,48 V44 Q163,32 175,32 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M174,42 H192 Q195,42 195,45 V46 Q195,49 192,49 H174 Q171,49 171,46 V45 Q171,42 174,42 Z" />
++    <path android:fillColor="#568589" android:pathData="M269,41 H294 Q298,41 298,45 V46 Q298,50 294,50 H269 Q265,50 265,46 V45 Q265,41 269,41 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M175,64 H296 Q308,64 308,76 V80 Q308,92 296,92 H175 Q163,92 163,80 V76 Q163,64 175,64 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M174,74 H192 Q195,74 195,77 V78 Q195,81 192,81 H174 Q171,81 171,78 V77 Q171,74 174,74 Z" />
++    <path android:fillColor="#568589" android:pathData="M269,73 H294 Q298,73 298,77 V78 Q298,82 294,82 H269 Q265,82 265,78 V77 Q265,73 269,73 Z" />
++    <path android:fillColor="#DCE9EA" android:pathData="M175,96 H296 Q308,96 308,108 V112 Q308,124 296,124 H175 Q163,124 163,112 V108 Q163,96 175,96 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M174,106 H192 Q195,106 195,109 V110 Q195,113 192,113 H174 Q171,113 171,110 V109 Q171,106 174,106 Z" />
++    <path android:fillColor="#568589" android:pathData="M269,105 H294 Q298,105 298,109 V110 Q298,114 294,114 H269 Q265,114 265,110 V109 Q265,105 269,105 Z" />
++    <path android:fillColor="#9CB7BA" android:pathData="M12,137 H108 Q110,137 110,139 V140 Q110,142 108,142 H12 Q10,142 10,140 V139 Q10,137 12,137 Z" />
++</vector>
+diff --git a/app/src/main/res/layout/widget_preview_4x2.xml b/app/src/main/res/layout/widget_preview_4x2.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/layout/widget_preview_4x2.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ImageView xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:scaleType="fitCenter"
++    android:contentDescription="@string/app_name"
++    android:src="@drawable/widget_preview_4x2" />
+diff --git a/app/src/main/res/xml/tasas_widget_2x4_info.xml b/app/src/main/res/xml/tasas_widget_2x4_info.xml
+--- a/app/src/main/res/xml/tasas_widget_2x4_info.xml
++++ b/app/src/main/res/xml/tasas_widget_2x4_info.xml
+@@ -8,5 +8,5 @@
+     android:maxResizeWidth="380dp"
+     android:maxResizeHeight="380dp"
+-    android:previewImage="@drawable/widget_preview_thumb"
+-    android:previewLayout="@layout/widget_preview_fallback"
++    android:previewImage="@drawable/widget_preview_4x2"
++    android:previewLayout="@layout/widget_preview_4x2"
+     android:resizeMode="horizontal|vertical"

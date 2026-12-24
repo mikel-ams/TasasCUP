@@ -184,6 +184,16 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private val CRYPTO_CURRENCY_CODES = setOf(
+    "USDT", "USDT_TRC20", "TETHER",
+    "BTC", "BITCOIN",
+    "TRX", "TRON",
+    "ETH", "LTC", "SOL", "USDC", "BNB", "TON"
+)
+
+private fun isCryptoCurrencyCode(code: String): Boolean =
+    code.trim().uppercase(java.util.Locale.US) in CRYPTO_CURRENCY_CODES
+
 private data class HeroScrollProgress(
     val headerAlpha: Float,
     val heroTopPx: Int,
@@ -469,17 +479,32 @@ fun HomeScreen(
                                     }
 
                                     val secondary = bundle.informal.filter { it.code != primaryEntry?.code }
-                                    if (secondary.isNotEmpty()) {
-                                        item(key = "otras_divisas_header", span = { GridItemSpan(columns) }) {
-                                            val headerPassProgress by remember(isHeroStickyMode) {
+                                    val (cryptoCurrencies, otherCurrencies) = secondary.partition {
+                                        isCryptoCurrencyCode(it.code)
+                                    }
+                                    val informalSections = buildList {
+                                        if (otherCurrencies.isNotEmpty()) {
+                                            add(Triple("otras_divisas_header", R.string.home_all_currencies, otherCurrencies))
+                                        }
+                                        if (cryptoCurrencies.isNotEmpty()) {
+                                            add(Triple("criptomonedas_header", R.string.home_crypto_currencies, cryptoCurrencies))
+                                        }
+                                    }
+                                    var runningCardIndex = 0
+                                    informalSections.forEach { (headerKey, titleRes, sectionItems) ->
+                                        item(key = headerKey, span = { GridItemSpan(columns) }) {
+                                            val headerPassProgress by remember(isHeroStickyMode, headerKey) {
                                                 derivedStateOf {
-                                                    if (!isHeroStickyMode) 0f
-                                                    else {
+                                                    if (!isHeroStickyMode ||
+                                                        (scrollProgress.collapseFraction <= 0.005f && gridState.firstVisibleItemIndex < 2)
+                                                    ) {
+                                                        0f
+                                                    } else {
                                                         val info = gridState.layoutInfo.visibleItemsInfo
-                                                            .firstOrNull { it.key == "otras_divisas_header" }
+                                                            .firstOrNull { it.key == headerKey }
                                                         if (info == null) 0f
                                                         else {
-                                                            val featherLeadPx = with(density) { 18.dp.toPx() }
+                                                            val featherLeadPx = with(density) { 6.dp.toPx() }
                                                             val overlap = (heroBottomInGridState.intValue + featherLeadPx - info.offset.y).coerceAtLeast(0f)
                                                             val spanPx = (info.size.height.coerceAtLeast(1) + featherLeadPx)
                                                             smoothStep01(overlap / spanPx)
@@ -493,7 +518,7 @@ fun HomeScreen(
                                                 Modifier
                                             }
                                             Text(
-                                                text = stringResource(R.string.home_all_currencies),
+                                                text = stringResource(titleRes),
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier
@@ -510,87 +535,94 @@ fun HomeScreen(
                                                             scaleY = s
                                                         }
                                                     }
+                                                    .testTag(headerKey)
                                             )
                                         }
-                                    }
 
-                                    itemsIndexed(
-                                        items = secondary,
-                                        key = { _, item -> item.code }
-                                    ) { index, entry ->
-                                        val cardPassProgress by remember(isHeroStickyMode, entry.code) {
-                                            derivedStateOf {
-                                                if (!isHeroStickyMode) 0f
-                                                else {
-                                                    val info = gridState.layoutInfo.visibleItemsInfo
-                                                        .firstOrNull { it.key == entry.code }
-                                                    if (info == null) 0f
-                                                    else {
-                                                        val featherLeadPx = with(density) { 14.dp.toPx() }
-                                                        val overlap = (heroBottomInGridState.intValue + featherLeadPx - info.offset.y).coerceAtLeast(0f)
-                                                        val spanPx = (info.size.height.coerceAtLeast(1) + featherLeadPx * 0.5f)
-                                                        smoothStep01(overlap / spanPx)
+                                        val sectionStartIndex = runningCardIndex
+                                        runningCardIndex += sectionItems.size
+                                        itemsIndexed(
+                                            items = sectionItems,
+                                            key = { _, item -> item.code }
+                                        ) { localIndex, entry ->
+                                            val index = sectionStartIndex + localIndex
+                                            val cardPassProgress by remember(isHeroStickyMode, entry.code) {
+                                                derivedStateOf {
+                                                    if (!isHeroStickyMode ||
+                                                        (scrollProgress.collapseFraction <= 0.005f && gridState.firstVisibleItemIndex < 2)
+                                                    ) {
+                                                        0f
+                                                    } else {
+                                                        val info = gridState.layoutInfo.visibleItemsInfo
+                                                            .firstOrNull { it.key == entry.code }
+                                                        if (info == null) 0f
+                                                        else {
+                                                            val featherLeadPx = with(density) { 10.dp.toPx() }
+                                                            val overlap = (heroBottomInGridState.intValue + featherLeadPx - info.offset.y).coerceAtLeast(0f)
+                                                            val spanPx = (info.size.height.coerceAtLeast(1) + featherLeadPx * 0.5f)
+                                                            smoothStep01(overlap / spanPx)
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        val cardBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cardPassProgress > 0.02f) {
-                                            Modifier.blur((cardPassProgress * 9f).dp)
-                                        } else {
-                                            Modifier
-                                        }
-                                        val isCardSelected = uiState.selectedDetailCode == entry.code
-                                        var preservedHeightDp by remember(entry.code) { mutableStateOf(0.dp) }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .then(
-                                                    if (preservedHeightDp > 0.dp) {
-                                                        Modifier.heightIn(min = preservedHeightDp)
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
-                                                .onSizeChanged { measured ->
-                                                    if (measured.height > 0 && !isCardSelected) {
-                                                        preservedHeightDp = with(density) { measured.height.toDp() }
-                                                    }
-                                                }
-                                        ) {
-                                            AnimatedVisibility(
-                                                visible = !isCardSelected,
-                                                enter = if (reduceCardMotion) EnterTransition.None else fadeIn(
-                                                    tween(durationMillis = 160, easing = FastOutSlowInEasing)
-                                                ),
-                                                exit = if (reduceCardMotion) ExitTransition.None else fadeOut(
-                                                    tween(durationMillis = 140, easing = FastOutSlowInEasing)
-                                                )
-                                            ) {
-                                                StaggeredAppearItem(
-                                                    index = index,
-                                                    skipAnimation = hasInitialStaggerPlayed,
-                                                    modifier = cardBlurModifier.graphicsLayer {
-                                                        val tabProg = marketTabAnim.value
-                                                        val shiftPx = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
-                                                        translationX = shiftPx
-                                                        alpha = ((1f - cardPassProgress) * tabProg).coerceIn(0f, 1f)
-                                                        if (!reduceCardMotion) {
-                                                            val s = 1f - cardPassProgress * 0.035f
-                                                            scaleX = s
-                                                            scaleY = s
-                                                        }
-                                                    }
-                                                ) {
-                                                    InformalCurrencyCard(
-                                                        entry = entry,
-                                                        isPrimary = false,
-                                                        sharedTransitionScope = sharedTransitionScope,
-                                                        animatedVisibilityScope = this@AnimatedVisibility,
-                                                        onClick = {
-                                                            fabExpanded = false
-                                                            onOpenDetail(entry.code)
+                                            val cardBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cardPassProgress > 0.02f) {
+                                                Modifier.blur((cardPassProgress * 9f).dp)
+                                            } else {
+                                                Modifier
+                                            }
+                                            val isCardSelected = uiState.selectedDetailCode == entry.code
+                                            var preservedHeightDp by remember(entry.code) { mutableStateOf(0.dp) }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .then(
+                                                        if (preservedHeightDp > 0.dp) {
+                                                            Modifier.heightIn(min = preservedHeightDp)
+                                                        } else {
+                                                            Modifier
                                                         }
                                                     )
+                                                    .onSizeChanged { measured ->
+                                                        if (measured.height > 0 && !isCardSelected) {
+                                                            preservedHeightDp = with(density) { measured.height.toDp() }
+                                                        }
+                                                    }
+                                            ) {
+                                                AnimatedVisibility(
+                                                    visible = !isCardSelected,
+                                                    enter = if (reduceCardMotion) EnterTransition.None else fadeIn(
+                                                        tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                                                    ),
+                                                    exit = if (reduceCardMotion) ExitTransition.None else fadeOut(
+                                                        tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                                                    )
+                                                ) {
+                                                    StaggeredAppearItem(
+                                                        index = index,
+                                                        skipAnimation = hasInitialStaggerPlayed,
+                                                        modifier = cardBlurModifier.graphicsLayer {
+                                                            val tabProg = marketTabAnim.value
+                                                            val shiftPx = (1f - tabProg) * marketSlideDir * 24.dp.toPx()
+                                                            translationX = shiftPx
+                                                            alpha = ((1f - cardPassProgress) * tabProg).coerceIn(0f, 1f)
+                                                            if (!reduceCardMotion) {
+                                                                val s = 1f - cardPassProgress * 0.035f
+                                                                scaleX = s
+                                                                scaleY = s
+                                                            }
+                                                        }
+                                                    ) {
+                                                        InformalCurrencyCard(
+                                                            entry = entry,
+                                                            isPrimary = false,
+                                                            sharedTransitionScope = sharedTransitionScope,
+                                                            animatedVisibilityScope = this@AnimatedVisibility,
+                                                            onClick = {
+                                                                fabExpanded = false
+                                                                onOpenDetail(entry.code)
+                                                            }
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

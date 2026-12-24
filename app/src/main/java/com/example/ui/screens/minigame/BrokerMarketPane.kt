@@ -1,10 +1,16 @@
 package com.example.ui.screens.minigame
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -33,21 +39,27 @@ import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -57,20 +69,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.components.GlassMorphButton
 import com.example.ui.components.RollingNumberText
@@ -104,71 +121,67 @@ internal fun BrokerPortfolioCard(
     bestPortfolio: Double,
     cash: Double,
     investedValue: Double,
-    isPaused: Boolean,
-    speed2x: Boolean,
-    hapticsEnabled: Boolean,
     compact: Boolean,
-    onToggleSpeed: () -> Unit,
-    onTogglePause: () -> Unit,
-    onReset: () -> Unit,
-    onToggleHaptics: () -> Unit,
-    onShowTutorial: () -> Unit,
-    onStartGuidedTour: (() -> Unit)? = null,
-    onRegisterTourTarget: ((GuidedTourTarget, Rect) -> Unit)? = null,
+    collapseFraction: Float = 0f,
+    roominess: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val trendColors = LocalTrendColors.current
+    val f = collapseFraction.coerceIn(0f, 1f)
+    val r = if (compact) roominess.coerceIn(0f, 1f) else 0f
+
     val portfolioTrendColor = when {
         totalPnl > 0.005 -> trendColors.upAccent
         totalPnl < -0.005 -> trendColors.downAccent
         else -> trendColors.onFlatContainer
     }
-    val heroShape = RoundedCornerShape(if (compact) 18.dp else 26.dp)
+    val heroCorner = if (compact) lerp(lerp(18.dp, 14.dp, f), 22.dp, r) else lerp(26.dp, 18.dp, f)
+    val heroShape = RoundedCornerShape(heroCorner)
+    val horizontalPad = if (compact) lerp(lerp(10.dp, 8.dp, f), 14.dp, r) else lerp(16.dp, 12.dp, f)
+    val verticalPad = if (compact) lerp(lerp(6.dp, 4.dp, f), 10.dp, r) else lerp(14.dp, 7.dp, f)
+    val sectionGap = if (compact) lerp(lerp(4.dp, 2.dp, f), 7.dp, r) else lerp(8.dp, 3.dp, f)
+    val totalFontSize = if (compact) lerp(lerp(20.sp, 16.sp, f), 25.sp, r) else lerp(28.sp, 20.sp, f)
+    val totalLineHeight = if (compact) lerp(lerp(24.sp, 19.sp, f), 29.sp, r) else lerp(32.sp, 24.sp, f)
+    val metaFontSize = if (compact) lerp(lerp(10.5.sp, 9.5.sp, f), 11.5.sp, r) else lerp(12.sp, 10.5.sp, f)
+
     Card(
         shape = heroShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         modifier = modifier
             .fillMaxWidth()
             .glassTopHighlight(shape = heroShape)
+            .testTag("game_portfolio_card")
     ) {
         Column(
-            modifier = Modifier.padding(
-                horizontal = if (compact) 10.dp else 16.dp,
-                vertical = if (compact) 6.dp else 16.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp)
+            modifier = Modifier.padding(horizontal = horizontalPad, vertical = verticalPad),
+            verticalArrangement = Arrangement.spacedBy(sectionGap)
         ) {
+            // Fila superior: etiqueta + variación % a la izquierda, Récord a la derecha (siempre visible)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
                     Text(
                         text = stringResource(R.string.game_portfolio_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
-                        maxLines = 1
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = metaFontSize),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    RollingNumberText(
-                        text = "$${fmtMoney(totalPortfolio)}",
-                        style = (if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall)
-                            .merge(TabularNumericStyle),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = lerp(6.dp, 5.dp, f), vertical = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Icon(
                                 imageVector = when {
@@ -178,148 +191,74 @@ internal fun BrokerPortfolioCard(
                                 },
                                 contentDescription = null,
                                 tint = portfolioTrendColor,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(if (compact) 10.dp else lerp(12.dp, 10.dp, f))
                             )
                             Text(
-                                text = "${if (totalPnl >= 0) "+" else ""}${fmtMoney(totalPnl)} (${if (totalPnlPct >= 0) "+" else ""}${String.format(Locale.US, "%.1f", totalPnlPct)}%)",
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                                text = "${if (totalPnlPct >= 0) "+" else ""}${String.format(Locale.US, "%.1f", totalPnlPct)}%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = metaFontSize).merge(TabularNumericStyle),
+                                fontWeight = FontWeight.SemiBold,
                                 color = portfolioTrendColor,
                                 maxLines = 1
                             )
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.game_best_record, fmtMoney(bestPortfolio)),
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
-                        maxLines = 1
-                    )
                 }
+                Text(
+                    text = stringResource(R.string.game_best_record, fmtMoney(bestPortfolio)),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = metaFontSize).merge(TabularNumericStyle),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
             }
 
+            // Fila central: Patrimonio total con RollingNumberText + ganancia/pérdida exacta (siempre visible)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
             ) {
-                PortfolioMiniStat(stringResource(R.string.game_cash_label), "$${fmtMoney(cash)}", compact, Modifier.weight(1f))
-                PortfolioMiniStat(stringResource(R.string.game_invested_label), "$${fmtMoney(investedValue)}", compact, Modifier.weight(1f))
+                RollingNumberText(
+                    text = "$${fmtMoney(totalPortfolio)}",
+                    style = MaterialTheme.typography.headlineMedium
+                        .copy(fontSize = totalFontSize, lineHeight = totalLineHeight)
+                        .merge(TabularNumericStyle),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "${if (totalPnl >= 0) "+" else ""}$${fmtMoney(totalPnl)}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (compact) lerp(11.sp, 10.sp, f) else lerp(13.sp, 11.sp, f)
+                    ).merge(TabularNumericStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = portfolioTrendColor,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp, bottom = lerp(2.dp, 0.dp, f))
+                )
             }
 
-            // Controles rápidos
+            // Fila inferior: Efectivo e Invertido siempre visibles, escalados suavemente al hacer scroll
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else lerp(8.dp, 6.dp, f))
             ) {
-                val btnSize = if (compact) 36.dp else 48.dp
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.tourTarget(GuidedTourTarget.SPEED_PAUSE, onRegisterTourTarget)
-                ) {
-                    FilledTonalIconButton(
-                        onClick = onToggleSpeed,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (speed2x) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                            contentColor = if (speed2x) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(btnSize)
-                            .testTag("game_speed_button")
-                    ) {
-                        Text(
-                            text = stringResource(if (speed2x) R.string.game_speed_2x else R.string.game_speed_1x),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = onTogglePause,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                        ),
-                        modifier = Modifier
-                            .size(btnSize)
-                            .testTag("game_pause_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = stringResource(if (isPaused) R.string.game_play_cd else R.string.game_pause_cd),
-                            modifier = Modifier.size(if (compact) 19.dp else 22.dp)
-                        )
-                    }
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.tourTarget(GuidedTourTarget.HAPTICS_RESET, onRegisterTourTarget)
-                ) {
-                    FilledTonalIconButton(
-                        onClick = onToggleHaptics,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (hapticsEnabled) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                            contentColor = if (hapticsEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier
-                            .size(btnSize)
-                            .testTag("game_haptics_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Vibration,
-                            contentDescription = stringResource(R.string.game_haptics_cd),
-                            modifier = Modifier.size(if (compact) 18.dp else 21.dp)
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = onReset,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                        ),
-                        modifier = Modifier
-                            .size(btnSize)
-                            .testTag("game_reset_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.game_reset_cd),
-                            modifier = Modifier.size(if (compact) 19.dp else 22.dp)
-                        )
-                    }
-                    FilledTonalIconButton(
-                        onClick = onShowTutorial,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                        ),
-                        modifier = Modifier
-                            .size(btnSize)
-                            .testTag("game_tutorial_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                            contentDescription = stringResource(R.string.game_tutorial_help_cd),
-                            modifier = Modifier.size(if (compact) 19.dp else 22.dp)
-                        )
-                    }
-                    if (onStartGuidedTour != null) {
-                        FilledTonalIconButton(
-                            onClick = onStartGuidedTour,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
-                            modifier = Modifier
-                                .size(btnSize)
-                                .testTag("game_guided_tour_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Explore,
-                                contentDescription = stringResource(R.string.game_guided_tour_cd),
-                                modifier = Modifier.size(if (compact) 18.dp else 21.dp)
-                            )
-                        }
-                    }
-                }
+                PortfolioMiniStat(
+                    label = stringResource(R.string.game_cash_label),
+                    value = "$${fmtMoney(cash)}",
+                    compact = compact,
+                    collapseFraction = f,
+                    roominess = r,
+                    modifier = Modifier.weight(1f)
+                )
+                PortfolioMiniStat(
+                    label = stringResource(R.string.game_invested_label),
+                    value = "$${fmtMoney(investedValue)}",
+                    compact = compact,
+                    collapseFraction = f,
+                    roominess = r,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
@@ -330,11 +269,15 @@ internal fun BrokerNewsStrip(
     displayText: String,
     isRadar: Boolean,
     compact: Boolean = false,
+    tightness: Float = 0f,
+    roominess: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalReduceMotion.current
+    val t = tightness.coerceIn(0f, 1f)
+    val r = if (compact) roominess.coerceIn(0f, 1f) else 0f
     Surface(
-        shape = RoundedCornerShape(if (compact) 12.dp else 16.dp),
+        shape = RoundedCornerShape(if (compact) lerp(lerp(12.dp, 9.dp, t), 15.dp, r) else 16.dp),
         color = if (isRadar) {
             MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.76f)
         } else {
@@ -345,17 +288,17 @@ internal fun BrokerNewsStrip(
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (compact) 10.dp else 12.dp,
-                vertical = if (compact) 5.dp else 8.dp
+                horizontal = if (compact) lerp(lerp(10.dp, 7.dp, t), 12.dp, r) else 12.dp,
+                vertical = if (compact) lerp(lerp(5.dp, 2.5.dp, t), 8.dp, r) else 8.dp
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) lerp(lerp(6.dp, 4.dp, t), 8.dp, r) else 6.dp)
         ) {
             Icon(
                 imageVector = if (isRadar) Icons.Rounded.Radar else Icons.Rounded.Bolt,
                 contentDescription = null,
                 tint = if (isRadar) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(if (compact) 15.dp else 18.dp)
+                modifier = Modifier.size(if (compact) lerp(15.dp, 18.dp, r) else 18.dp)
             )
             AnimatedContent(
                 targetState = displayText,
@@ -367,9 +310,9 @@ internal fun BrokerNewsStrip(
             ) { text ->
                 Text(
                     text = text,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = if (compact && r > 0.55f) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelSmall,
                     color = if (isRadar) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (compact && r > 0.75f) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -386,80 +329,118 @@ internal fun BrokerAssetSelector(
     modifier: Modifier = Modifier
 ) {
     val trendColors = LocalTrendColors.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
+    val rows = remember(assets) { assets.chunked(3) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)
     ) {
-        assets.forEach { asset ->
-            val selected = asset.ticker == selectedTicker
-            val chipColor = when {
-                asset.delta > 0.005 -> trendColors.upAccent
-                asset.delta < -0.005 -> trendColors.downAccent
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            if (compact) {
-                Surface(
-                    onClick = { onSelect(asset.ticker) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 30.dp)
-                        .testTag("game_asset_${asset.ticker}")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        rows.forEach { rowAssets ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+            ) {
+                rowAssets.forEach { asset ->
+                    val selected = asset.ticker == selectedTicker
+                    val isPositive = asset.delta > 0.005
+                    val isNegative = asset.delta < -0.005
+                    val accentColor = when {
+                        isPositive -> trendColors.upAccent
+                        isNegative -> trendColors.downAccent
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val containerColor = when {
+                        isPositive && selected -> trendColors.upAccent.copy(alpha = 0.24f)
+                        isNegative && selected -> trendColors.downAccent.copy(alpha = 0.24f)
+                        isPositive -> trendColors.upAccent.copy(alpha = 0.11f)
+                        isNegative -> trendColors.downAccent.copy(alpha = 0.11f)
+                        selected -> MaterialTheme.colorScheme.secondaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainerLow
+                    }
+                    val borderColor = when {
+                        selected && isPositive -> trendColors.upAccent.copy(alpha = 0.78f)
+                        selected && isNegative -> trendColors.downAccent.copy(alpha = 0.78f)
+                        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                        isPositive -> trendColors.upAccent.copy(alpha = 0.26f)
+                        isNegative -> trendColors.downAccent.copy(alpha = 0.26f)
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
+                    }
+                    val arrow = when {
+                        isPositive -> "▲"
+                        isNegative -> "▼"
+                        else -> "•"
+                    }
+
+                    Surface(
+                        onClick = { onSelect(asset.ticker) },
+                        shape = RoundedCornerShape(if (compact) 10.dp else 14.dp),
+                        color = containerColor,
+                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = if (compact) 25.dp else 48.dp)
+                            .testTag("game_asset_${asset.ticker}")
                     ) {
-                        Text(
-                            text = asset.ticker,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "$${fmtMoney(asset.currentPrice)}",
-                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else chipColor
-                        )
+                        if (compact) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = asset.ticker,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "$arrow ${String.format(Locale.US, "%.1f", kotlin.math.abs(asset.deltaPct))}%",
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentColor,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = asset.ticker,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = arrow,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accentColor,
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(
+                                    text = "$${fmtMoney(asset.currentPrice)}",
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = accentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
-            } else {
-                FilterChip(
-                    selected = selected,
-                    onClick = { onSelect(asset.ticker) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    ),
-                    label = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = asset.ticker,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "$${fmtMoney(asset.currentPrice)}",
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else chipColor
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("game_asset_${asset.ticker}")
-                )
+                repeat((3 - rowAssets.size).coerceAtLeast(0)) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
     }
@@ -474,6 +455,7 @@ internal fun BrokerChartCard(
     tradeFeedback: TradeFeedback?,
     chartHeight: Dp?,
     compact: Boolean = false,
+    spreadDiscountActive: Boolean = false,
     onChangeChartMode: (ChartMode) -> Unit,
     onToggleSma: () -> Unit,
     onCycleWindow: () -> Unit,
@@ -506,10 +488,10 @@ internal fun BrokerChartCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (chartHeight == null) Modifier.fillMaxHeight() else Modifier)
-                .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 14.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp)
+                .padding(horizontal = if (compact) 8.dp else 14.dp, vertical = if (compact) 5.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 10.dp)
         ) {
-            // Cabecera de activo + precio
+            // Cabecera de activo + precio alineada con badges de sector y variación
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -523,17 +505,26 @@ internal fun BrokerChartCard(
                     Text(
                         text = "${selectedAsset.ticker} · ${stringResource(selectedAsset.nameRes)}",
                         style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    Text(
-                        text = stringResource(selectedAsset.sectorRes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                    ) {
+                        Text(
+                            text = stringResource(selectedAsset.sectorRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
                 }
+                Spacer(Modifier.size(6.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -544,28 +535,34 @@ internal fun BrokerChartCard(
                             .merge(TabularNumericStyle),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = "${if (selectedAsset.delta >= 0) "+" else ""}${String.format(Locale.US, "%.1f", selectedAsset.deltaPct)}%",
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                        color = assetTrendColor,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = assetTrendColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "${if (selectedAsset.delta >= 0) "+" else ""}${String.format(Locale.US, "%.1f", selectedAsset.deltaPct)}%",
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                            color = assetTrendColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
-            // Controles de gráfico + navegación accesible < > en modo compacto
+            // Controles de gráfico alineados: modos a la izquierda, zoom/navegación a la derecha
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .tourTarget(GuidedTourTarget.CHART_CONTROLS, onRegisterTourTarget),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ChartModeChip(
@@ -592,25 +589,27 @@ internal fun BrokerChartCard(
                         onClick = onToggleSma,
                         tag = "game_chart_sma"
                     )
-                    Surface(
-                        onClick = onCycleWindow,
-                        shape = RoundedCornerShape(if (compact) 8.dp else 10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .heightIn(min = if (compact) 28.dp else 48.dp)
-                            .testTag("game_chart_zoom")
+                }
+                Surface(
+                    onClick = onCycleWindow,
+                    shape = RoundedCornerShape(if (compact) 8.dp else 12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .heightIn(min = if (compact) 26.dp else 48.dp)
+                        .testTag("game_chart_zoom")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = if (compact) 8.dp else 12.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = if (compact) 7.dp else 10.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.game_chart_zoom_label, candleWindow),
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                                maxLines = 1
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.game_chart_zoom_label, candleWindow),
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
                 }
                 if (compact && visibleCandles.isNotEmpty()) {
@@ -626,7 +625,7 @@ internal fun BrokerChartCard(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .testTag("game_chart_prev_bar")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -650,7 +649,7 @@ internal fun BrokerChartCard(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .testTag("game_chart_next_bar")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -671,8 +670,8 @@ internal fun BrokerChartCard(
                     .tourTarget(GuidedTourTarget.ORDER_BOOK, onRegisterTourTarget),
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
             ) {
-                OrderBookMini(stringResource(R.string.game_bid_label), fmtMoney(selectedAsset.bidPrice), trendColors.upAccent, compact, Modifier.weight(1f))
-                OrderBookMini(stringResource(R.string.game_ask_label), fmtMoney(selectedAsset.askPrice), trendColors.downAccent, compact, Modifier.weight(1f))
+                OrderBookMini(stringResource(R.string.game_bid_label), fmtMoney(effectiveBidPrice(selectedAsset, spreadDiscountActive)), trendColors.upAccent, compact, Modifier.weight(1f))
+                OrderBookMini(stringResource(R.string.game_ask_label), fmtMoney(effectiveAskPrice(selectedAsset, spreadDiscountActive)), trendColors.downAccent, compact, Modifier.weight(1f))
                 OrderBookMini(stringResource(R.string.game_high_label), fmtMoney(selectedAsset.sessionHigh), MaterialTheme.colorScheme.onSurface, compact, Modifier.weight(1f))
                 OrderBookMini(stringResource(R.string.game_low_label), fmtMoney(selectedAsset.sessionLow), MaterialTheme.colorScheme.onSurface, compact, Modifier.weight(1f))
             }
@@ -747,7 +746,11 @@ internal fun BrokerOrderPanel(
     effectiveSellQty: Int,
     hasTurboSkill: Boolean,
     turboEnabled: Boolean,
+    spreadDiscountActive: Boolean = false,
     compact: Boolean = false,
+    tightness: Float = 0f,
+    roominess: Float = 0f,
+    fillAvailableHeight: Boolean = false,
     onSelectQty: (Int) -> Unit,
     onToggleTurbo: () -> Unit,
     onBuy: (Int) -> Unit,
@@ -756,23 +759,39 @@ internal fun BrokerOrderPanel(
     modifier: Modifier = Modifier
 ) {
     val trendColors = LocalTrendColors.current
-    val panelShape = RoundedCornerShape(if (compact) 18.dp else 22.dp)
+    val t = tightness.coerceIn(0f, 1f)
+    val r = if (compact) roominess.coerceIn(0f, 1f) else 0f
+    val showEstimates = !compact || r > 0.18f
+    val showQtyLabel = !compact || r > 0.45f
+    val panelShape = RoundedCornerShape(if (compact) lerp(lerp(18.dp, 13.dp, t), 22.dp, r) else 22.dp)
     val row1 = ORDER_QTY_OPTIONS.take(4) // 1, 3, 5, 10
     val row2 = ORDER_QTY_OPTIONS.drop(4) // 20, 50, 100, Máx
+    val estBuyCost = computeBuyCost(selectedAsset, effectiveBuyQty, spreadDiscountActive)
+    val estSellProceeds = if (effectiveSellQty > 0) {
+        effectiveBidPrice(selectedAsset, spreadDiscountActive) * effectiveSellQty
+    } else 0.0
+    val fillModifier = if (fillAvailableHeight) Modifier.fillMaxHeight() else Modifier
 
     Card(
         shape = panelShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = modifier
             .fillMaxWidth()
+            .then(fillModifier)
             .glassTopHighlight(shape = panelShape)
     ) {
         Column(
-            modifier = Modifier.padding(
-                horizontal = if (compact) 9.dp else 14.dp,
-                vertical = if (compact) 6.dp else 12.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(fillModifier)
+                .padding(
+                    horizontal = if (compact) lerp(lerp(9.dp, 6.dp, t), 12.dp, r) else 14.dp,
+                    vertical = if (compact) lerp(lerp(6.dp, 4.dp, t), 11.dp, r) else 12.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(
+                if (compact) lerp(lerp(5.dp, 3.dp, t), 9.dp, r) else 10.dp,
+                if (fillAvailableHeight) Alignment.CenterVertically else Alignment.Top
+            )
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -784,18 +803,26 @@ internal fun BrokerOrderPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = "${selectedAsset.ticker} · ${stringResource(R.string.game_shares_owned, selectedAsset.sharesOwned)}",
-                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = "${selectedAsset.ticker} · ${stringResource(R.string.game_shares_owned, selectedAsset.sharesOwned)}",
+                            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                     if (selectedAsset.sharesOwned > 0) {
                         Text(
                             text = stringResource(R.string.game_avg_cost, fmtMoney(selectedAsset.avgCost)),
                             style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -805,17 +832,20 @@ internal fun BrokerOrderPanel(
                         shape = RoundedCornerShape(50),
                         color = if (turboEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = if (turboEnabled) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("game_turbo_chip")
+                        modifier = Modifier
+                            .heightIn(min = if (compact) 26.dp else 36.dp)
+                            .testTag("game_turbo_chip")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
                             Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(13.dp))
                             Text(
                                 text = stringResource(R.string.game_turbo_active),
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                         }
@@ -823,21 +853,43 @@ internal fun BrokerOrderPanel(
                 }
             }
 
-            // Cuadrícula compacta 2x4: 1, 3, 5, 10 / 20, 50, 100, Máx (todos visibles a la vez)
+            // Cuadrícula alineada 2x4: 1, 3, 5, 10 / 20, 50, 100, Máx
             Column(
-                modifier = Modifier.tourTarget(GuidedTourTarget.ORDER_QTY, onRegisterTourTarget),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (fillAvailableHeight) Modifier.weight(1f) else Modifier)
+                    .tourTarget(GuidedTourTarget.ORDER_QTY, onRegisterTourTarget),
+                verticalArrangement = Arrangement.spacedBy(
+                    if (compact) lerp(lerp(4.dp, 2.dp, t), 7.dp, r) else 6.dp
+                )
             ) {
+                if (showQtyLabel) {
+                    Text(
+                        text = stringResource(R.string.game_order_qty_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 listOf(row1, row2).forEach { rowItems ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (fillAvailableHeight) {
+                                    Modifier
+                                        .weight(1f)
+                                        .heightIn(max = 56.dp)
+                                } else Modifier
+                            ),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (compact) lerp(lerp(4.dp, 3.dp, t), 6.dp, r) else 6.dp
+                        )
                     ) {
                         rowItems.forEach { qty ->
                             val selected = orderQtyMode == qty
                             Surface(
                                 onClick = { onSelectQty(qty) },
-                                shape = RoundedCornerShape(if (compact) 10.dp else 12.dp),
+                                shape = RoundedCornerShape(if (compact) lerp(lerp(9.dp, 7.dp, t), 12.dp, r) else 12.dp),
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.secondaryContainer
                                 } else {
@@ -849,17 +901,35 @@ internal fun BrokerOrderPanel(
                                     MaterialTheme.colorScheme.onSurface
                                 },
                                 border = if (selected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                    BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
                                 } else null,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = if (compact) 28.dp else 44.dp)
+                                    .then(
+                                        if (fillAvailableHeight) {
+                                            Modifier
+                                                .fillMaxHeight()
+                                                .heightIn(min = lerp(28.dp, 21.dp, t))
+                                        } else {
+                                            Modifier.heightIn(min = if (compact) lerp(28.dp, 21.dp, t) else 44.dp)
+                                        }
+                                    )
                                     .testTag("game_qty_$qty")
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(
+                                        horizontal = if (compact) 2.dp else 4.dp,
+                                        vertical = if (compact) lerp(lerp(3.dp, 1.dp, t), 4.dp, r) else 4.dp
+                                    )
+                                ) {
                                     Text(
                                         text = stringResource(qtyLabelRes(qty)),
-                                        style = (if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium)
+                                        style = (if (compact) {
+                                            MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = lerp(lerp(11.sp, 9.5.sp, t), 12.5.sp, r)
+                                            )
+                                        } else MaterialTheme.typography.labelMedium)
                                             .merge(TabularNumericStyle),
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1
@@ -871,15 +941,16 @@ internal fun BrokerOrderPanel(
                 }
             }
 
+            // Botones principales de Comprar y Vender con monto estimado alineado
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .tourTarget(GuidedTourTarget.ORDER_ACTIONS, onRegisterTourTarget),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (compact) lerp(lerp(8.dp, 5.dp, t), 10.dp, r) else 8.dp)
             ) {
                 val buyInteraction = remember { MutableInteractionSource() }
                 val sellInteraction = remember { MutableInteractionSource() }
-                val btnHeight = if (compact) 40.dp else 52.dp
+                val btnHeight = if (compact) lerp(lerp(38.dp, 30.dp, t), 54.dp, r) else 56.dp
                 GlassMorphButton(
                     onClick = { onBuy(effectiveBuyQty) },
                     enabled = true,
@@ -888,17 +959,48 @@ internal fun BrokerOrderPanel(
                     containerColor = if (effectiveBuyQty >= 1) trendColors.upAccent else trendColors.upAccent.copy(alpha = 0.42f),
                     contentColor = Color.White,
                     minHeight = btnHeight,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = if (compact) 6.dp else 12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (compact && !showEstimates) 5.dp else 7.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("game_buy_1")
                 ) {
-                    Text(
-                        text = stringResource(R.string.game_buy_action, effectiveBuyQty),
-                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!showEstimates) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(R.string.game_buy_action, effectiveBuyQty),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Text(
+                                    text = stringResource(R.string.game_buy_action, effectiveBuyQty),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "$${fmtMoney(estBuyCost)}",
+                                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
                 GlassMorphButton(
                     onClick = { onSell(effectiveSellQty) },
@@ -908,17 +1010,48 @@ internal fun BrokerOrderPanel(
                     containerColor = if (effectiveSellQty >= 1) trendColors.downAccent else trendColors.downAccent.copy(alpha = 0.42f),
                     contentColor = Color.White,
                     minHeight = btnHeight,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = if (compact) 6.dp else 12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (compact && !showEstimates) 5.dp else 7.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("game_sell_1")
                 ) {
-                    Text(
-                        text = stringResource(R.string.game_sell_action, effectiveSellQty),
-                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!showEstimates) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(R.string.game_sell_action, effectiveSellQty),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Remove, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Text(
+                                    text = stringResource(R.string.game_sell_action, effectiveSellQty),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "$${fmtMoney(estSellProceeds)}",
+                                style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -973,7 +1106,9 @@ private fun OrderBookMini(
     ) {
         if (compact) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -994,8 +1129,11 @@ private fun OrderBookMini(
             }
         } else {
             Column(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp)
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
                     text = label,
@@ -1007,7 +1145,7 @@ private fun OrderBookMini(
                 Text(
                     text = value,
                     style = MaterialTheme.typography.labelMedium.merge(TabularNumericStyle),
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = valueColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1022,31 +1160,39 @@ private fun PortfolioMiniStat(
     label: String,
     value: String,
     compact: Boolean,
+    collapseFraction: Float = 0f,
+    roominess: Float = 0f,
     modifier: Modifier = Modifier
 ) {
+    val f = collapseFraction.coerceIn(0f, 1f)
+    val r = if (compact) roominess.coerceIn(0f, 1f) else 0f
     Surface(
-        shape = RoundedCornerShape(if (compact) 11.dp else 16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(if (compact) lerp(lerp(10.dp, 8.dp, f), 13.dp, r) else lerp(16.dp, 11.dp, f)),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
         modifier = modifier
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (compact) 9.dp else 12.dp,
-                vertical = if (compact) 4.dp else 8.dp
+                horizontal = if (compact) lerp(lerp(8.dp, 6.dp, f), 10.dp, r) else lerp(12.dp, 9.dp, f),
+                vertical = if (compact) lerp(lerp(4.dp, 2.dp, f), 7.dp, r) else lerp(8.dp, 4.dp, f)
             ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = if (compact) lerp(lerp(10.sp, 9.sp, f), 11.sp, r) else lerp(11.sp, 10.sp, f)
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = value,
-                style = (if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall)
-                    .merge(TabularNumericStyle),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = if (compact) lerp(lerp(11.sp, 10.sp, f), 12.5.sp, r) else lerp(13.sp, 11.sp, f)
+                ).merge(TabularNumericStyle),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1

@@ -17,17 +17,27 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import android.graphics.Color as AndroidColor
+import android.os.Build
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -50,17 +60,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,6 +89,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.example.BuildConfig
 import com.example.R
 import com.example.ui.theme.CondensedHeroBadgeFontFamily
@@ -78,6 +99,12 @@ import com.example.ui.theme.LocalTrendColors
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.TitleBarFontFamily
 import com.example.util.ExternalUrlHelper
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 
 internal enum class ChangelogCategoryKind {
     ADDED,
@@ -222,35 +249,70 @@ fun ChangelogBottomSheet(
     }
     val expandedVersions = remember(entries.size) { mutableStateMapOf<String, Boolean>() }
 
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val isDarkSurface = sheetContainerColor.luminance() < 0.4f
+    val density = LocalDensity.current
+    var headerHeight by remember { mutableStateOf(92.dp) }
+    val headerHazeState = rememberHazeState()
+    val headerHazeStyle = remember(sheetContainerColor) {
+        HazeStyle(
+            backgroundColor = sheetContainerColor,
+            blurRadius = 22.dp,
+            noiseFactor = 0.0f,
+            tint = HazeTint(sheetContainerColor.copy(alpha = 0.16f)),
+            fallbackTint = HazeTint(sheetContainerColor.copy(alpha = 0.82f))
+        )
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = sheetShape,
+        containerColor = sheetContainerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-            )
-        },
-        modifier = Modifier.testTag("changelog_bottom_sheet")
+        // Handle y cabecera se dibujan dentro del overlay para que el difuminado alpha 80% → 0%
+        // cubra toda la zona superior sin dejar una franja sólida.
+        dragHandle = null,
+        // Evita la franja sólida que Material 3 añade sobre la barra de navegación del sistema.
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        // Mantiene el borde redondeado superior y el dragHandle bajo la barra de estado/recorte.
+        modifier = Modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .testTag("changelog_bottom_sheet")
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            ChangelogSheetHeader(
-                title = title,
-                onDismiss = onDismiss
-            )
+        val view = LocalView.current
+        SideEffect {
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                @Suppress("DEPRECATION")
+                dialogWindow.navigationBarColor = AndroidColor.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dialogWindow.isNavigationBarContrastEnforced = false
+                }
+                WindowCompat.getInsetsController(dialogWindow, dialogWindow.decorView)
+                    .isAppearanceLightNavigationBars = !isDarkSurface
+            }
+        }
 
-            Spacer(modifier = Modifier.height(6.dp))
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hazeSource(state = headerHazeState)
+            ) {
             when {
                 markdown == null -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 48.dp),
+                            .padding(
+                                top = headerHeight + 36.dp,
+                                bottom = navBarBottom + 48.dp
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator()
@@ -261,7 +323,12 @@ fun ChangelogBottomSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 40.dp),
+                            .padding(
+                                start = 24.dp,
+                                end = 24.dp,
+                                top = headerHeight + 28.dp,
+                                bottom = navBarBottom + 40.dp
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -278,8 +345,8 @@ fun ChangelogBottomSheet(
                         contentPadding = PaddingValues(
                             start = 20.dp,
                             end = 20.dp,
-                            top = 12.dp,
-                            bottom = 28.dp
+                            top = headerHeight + 8.dp,
+                            bottom = navBarBottom + 28.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -312,8 +379,8 @@ fun ChangelogBottomSheet(
                         contentPadding = PaddingValues(
                             start = 18.dp,
                             end = 18.dp,
-                            top = 10.dp,
-                            bottom = 24.dp
+                            top = headerHeight + 6.dp,
+                            bottom = navBarBottom + 24.dp
                         )
                     ) {
                         item(key = "featured_${featured.version}") {
@@ -368,6 +435,62 @@ fun ChangelogBottomSheet(
                     }
                 }
             }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .clip(sheetShape)
+                    .onSizeChanged { size ->
+                        if (size.height > 0) {
+                            headerHeight = with(density) { size.height.toDp() }
+                        }
+                    }
+                    .testTag("changelog_header_overlay")
+            ) {
+                // Desenfoque progresivo Haze en el 50% superior (empieza a la mitad del difuminado)
+                Spacer(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(bottom = headerHeight * 0.5f)
+                        .clipToBounds()
+                        .hazeEffect(state = headerHazeState, style = headerHazeStyle) {
+                            progressive = HazeProgressive.verticalGradient(
+                                startIntensity = 1f,
+                                endIntensity = 0f
+                            )
+                        }
+                )
+                // Difuminado vertical 80% → 0% mezclado sobre el desenfoque
+                Spacer(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to sheetContainerColor.copy(alpha = 0.80f),
+                                0.55f to sheetContainerColor.copy(alpha = 0.62f),
+                                0.82f to sheetContainerColor.copy(alpha = 0.28f),
+                                1.0f to sheetContainerColor.copy(alpha = 0.0f)
+                            )
+                        )
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BottomSheetDefaults.DragHandle(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        )
+                    }
+                    ChangelogSheetHeader(
+                        title = title,
+                        onDismiss = onDismiss
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
         }
     }
 }
@@ -403,29 +526,18 @@ private fun ChangelogSheetHeader(
             }
         }
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontFamily = TitleBarFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = stringResource(R.string.updates_history_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontFamily = TitleBarFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
 
         IconButton(
             onClick = onDismiss,

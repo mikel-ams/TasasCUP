@@ -32,7 +32,7 @@ app/src/main/java/com/example/
 │   ├── SyncRatesWorker.kt          # CoroutineWorker con reintentos acotados y limpieza NonCancellable
 │   └── SyncScheduler.kt            # WorkManager periódico (>= 15 min) y único inmediato (KEEP)
 ├── widget/
-│   ├── TasasGlanceWidget.kt        # Widgets Glance (Ajustable, 2x1, 2x2, 2x4) y soporte Granate Pastel
+│   ├── TasasGlanceWidget.kt        # Widgets Glance (Ajustable 3x2, 2x1, 2x2, 4x2) y soporte Granate Pastel
 │   ├── WidgetChartBitmapRenderer.kt# Sparkline en Bitmap para RemoteViews
 │   └── WidgetTypography.kt
 ├── ui/
@@ -77,7 +77,7 @@ app/src/main/java/com/example/
 
 - Repositorio oficial actual: `mikel-ams/TasasCUP` (`GitHubReleaseDataSource.REPO_SLUG`).
 - Solo HTTPS hacia dominios permitidos (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) con validación de redirecciones y límite de descarga (`100 MB`).
-- Utiliza un único APK canónico, tag SemVer y título con Build; Estable excluye preliminares, Beta admite beta/RC y estables. Si existe un manifiesto histórico se valida estrictamente, pero no se exige ni se publica.
+- Utiliza un único APK canónico, tag SemVer y título con Build; Estable excluye preliminares, el motor conserva compatibilidad Beta con beta/RC y estables, pero la app pública solo expone Estable. Si existe un manifiesto histórico se valida estrictamente, pero no se exige ni se publica.
 - Antes de instalar, `ApkVerifier` valida existencia, tamaño exacto, SHA-256 (cuando existe), integridad APK, `applicationId`, `versionCode` (sin downgrade) y compatibilidad de firma con la app instalada.
 - Descargas en archivos `.part` con comprobación de espacio libre y limpieza de archivos obsoletos.
 
@@ -97,7 +97,7 @@ app/src/main/java/com/example/
 ./gradlew --no-daemon :app:assembleDebug
 ```
 
-> CI y Robolectric usan API 36. Verificar compatibilidad real de dependencias antes de volver a subir compileSdk/targetSdk; no ocultar errores del SDK. El secreto DEBUG_KEYSTORE_BASE64 debe contener la clave Debug aprobada ya existente, sin regenerarla.
+> CI usa JDK 21 y SDK de compilación 37 (paquete android-37.0), targetSdk 36 y Robolectric API 36. Lint y pruebas unitarias de la variante Debug no requieren firmar un APK. La clave Debug aprobada se reserva para el emulador de Google AI Studio; no se pide, genera ni usa en GitHub. La compilación firmada de GitHub utiliza únicamente los secretos Release.
 
 ## 7. Procedimiento de release y política SemVer
 
@@ -107,8 +107,8 @@ app/src/main/java/com/example/
      - **MAJOR (`X.0.0`):** cambios incompatibles, rediseños estructurales profundos o migraciones que alteren el contrato para los usuarios.
      - **MINOR (`x.Y.0`):** nuevas funcionalidades compatibles (nuevas pantallas, controles, modos o capacidades visibles).
      - **PATCH (`x.y.Z`):** correcciones de errores, ajustes visuales, optimizaciones de rendimiento o mejoras menores sin nuevas funciones mayores.
-   - Redactar y actualizar la nueva sección `## [X.Y.Z] — Build N` en `CHANGELOG.md` (con subsecciones `### Añadido`, `### Cambiado`, `### Corregido` en español claro y en Markdown compatible con los modales de alerta y novedades de la app).
+   - Para 1.0.0, titular Primera versión pública y enumerar las funcionalidades disponibles, no cambios internos de desarrollo. Desde la segunda publicación, redactar y actualizar la nueva sección `## [X.Y.Z] — Build N` en `CHANGELOG.md` (con subsecciones `### Añadido`, `### Cambiado`, `### Corregido` en español claro y en Markdown compatible con los modales de alerta y novedades de la app).
    - Mantener `CHANGELOG.md` (raíz) y `app/src/main/assets/CHANGELOG.md` **idénticos** (el workflow CI lo valida con `cmp`).
-3. Ejecutar localmente `lintDebug`, `testDebugUnitTest` y `assembleDebug`.
+3. Ejecutar `lintDebug` y `testDebugUnitTest` en CI; `assembleDebug` solo en AI Studio con su clave local. Para validar el APK de producción sin tag ni borrador, ejecutar manualmente el workflow en main con `build_signed_apk`.
 4. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_KEY_ALIAS` si el alias original no es `upload`, y `ANDROID_EXPECTED_CERT_SHA256`).
 5. De cara al usuario solo se distribuyen versiones **Estables**; únicamente con autorización explícita crear y empujar el tag SemVer (`vX.Y.Z`). El workflow verifica firma, calcula SHA-256 y prepara un borrador cuyo único asset es el APK canónico; publicación manual tras pruebas.

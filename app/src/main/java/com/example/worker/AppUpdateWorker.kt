@@ -31,7 +31,7 @@ class AppUpdateWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         if (!manager.automatic.value) return Result.success()
         val source = inputData.getString(KEY_SOURCE) ?: SOURCE_PERIODIC
-        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(LocalTime.now(ZoneId.systemDefault()).hour)) {
+        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(LocalTime.now(ZoneId.of("America/Havana")).hour)) {
             return Result.success()
         }
         manager.checkForUpdates()
@@ -51,19 +51,22 @@ class AppUpdateWorker @AssistedInject constructor(
         val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val key = "notified_" + manager.channel.value.wireValue
         val code = release.versionCode ?: return Result.success()
-        if (prefs.getLong(key, 0) >= code) return Result.success()
+        if (code <= com.example.BuildConfig.VERSION_CODE.toLong()) return Result.success()
         val intent = Intent(ctx, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_SHOW_UPDATE_MODAL, true)
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pending = PendingIntent.getActivity(ctx, NOTIFICATION_ID_AVAILABLE, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        try {
-            notifications.notify(NOTIFICATION_ID_AVAILABLE, NotificationCompat.Builder(ctx, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_tasascup)
-                .setContentTitle(ctx.getString(R.string.updates_notification_title))
-                .setContentText(release.name).setContentIntent(pending).setAutoCancel(true).build())
-            prefs.edit().putLong(key, code).apply()
-        } catch (_: SecurityException) { /* Permission revoked between check and delivery. */ }
+        synchronized(notificationLock) {
+            if (prefs.getLong(key, 0) >= code) return Result.success()
+            try {
+                notifications.notify(NOTIFICATION_ID_AVAILABLE, NotificationCompat.Builder(ctx, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_tasascup)
+                    .setContentTitle(ctx.getString(R.string.updates_notification_title))
+                    .setContentText(release.name).setContentIntent(pending).setAutoCancel(true).build())
+                prefs.edit().putLong(key, code).apply()
+            } catch (_: SecurityException) { /* Permission revoked between check and delivery. */ }
+        }
         return Result.success()
     }
 
@@ -78,6 +81,7 @@ class AppUpdateWorker @AssistedInject constructor(
         const val NOTIFICATION_ID_AVAILABLE = 905
         const val NOTIFICATION_ID_INSTALLED = 906
 
+        private val notificationLock = Any()
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
         internal fun isWithinDaytimeWindow(hourOfDay: Int): Boolean =

@@ -1,13 +1,25 @@
 # Registro de cambios
 
-## [1.0.0] — Candidata · Build 1
+## [1.0.0] — Primera versión pública · Build 1
 
-### Añadido
-- Canales Estable y Beta, comprobaciones automáticas y notificaciones de nuevas versiones.
-- Registro de cambios sin conexión y aviso de novedades tras actualizar.
+### Primera versión pública
 
-### Cambiado
-- Actualizaciones mediante GitHub Releases con un único APK firmado.
+elCAMBIO es una aplicación Android para consultar, analizar y seguir la evolución de las tasas de cambio en Cuba, con herramientas de conversión, análisis y personalización, optimizadas para conexiones a Internet limitadas.
 
-### Corregido
-- Selección inequívoca de la APK y validación de paquete, versión, tamaño, digest disponible y firma antes de instalar.
+**Características y funcionalidades:**
+
+- Tasas de cambio del mercado informal y formal.
+- Tasas oficiales del Banco Central de Cuba.
+- Sección dedicada para criptomonedas.
+- Histórico, tendencias y gráficas interactivas.
+- Conversor bidireccional de monedas con funcionamiento sin conexión.
+- Sincronización automática y fuentes alternativas.
+- Almacenamiento local de datos.
+- Alertas personalizadas de tasas de cambio.
+- Widgets para la pantalla de inicio (2×1, 2×2, redimensionable 3×2 y panorámico 4×2).
+- Personalización de temas, colores dinámicos, paletas e iconos.
+- Generación y compartición de resúmenes de tasas y del APK instalado.
+- Minijuego Bolsa Express.
+- Actualizador interno con notificaciones, descargas reanudables y verificación de firma.
+- Interfaz nativa Material 3 Expressive.
+- Sin publicidad ni registro obligatorio.

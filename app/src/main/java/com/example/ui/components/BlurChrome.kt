@@ -58,7 +58,8 @@ fun TopFixedBlurredHeader(
     centerTitle: Boolean = false,
     testTag: String = "fixed_screen_header",
     leadingContent: (@Composable () -> Unit)? = null,
-    trailingContent: (@Composable () -> Unit)? = null
+    trailingContent: (@Composable () -> Unit)? = null,
+    titleModifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -127,7 +128,8 @@ fun TopFixedBlurredHeader(
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = if (centerTitle) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = titleModifier
                 )
                 if (subtitle.isNotBlank()) {
                     Text(
