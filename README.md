@@ -1,59 +1,130 @@
-# elCAMBIO
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="112" alt="Icono de elCAMBIO" />
+</p>
+<h1 align="center">elCAMBIO</h1>
+<p align="center"><strong>Las tasas de cambio en Cuba, en tu bolsillo.</strong></p>
+<p align="center">
+  <a href="https://github.com/mikel-ams/TasasCUP/releases/latest"><img src="https://img.shields.io/github/v/release/mikel-ams/TasasCUP?label=Versi%C3%B3n&color=008C95" alt="Última versión" /></a>
+  <a href="https://github.com/mikel-ams/TasasCUP/releases"><img src="https://img.shields.io/github/downloads/mikel-ams/TasasCUP/total?label=Descargas%20totales&color=008C95" alt="Descargas totales en GitHub" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0 o superior" />
+  <img src="https://img.shields.io/badge/Sin-publicidad-008C95" alt="Sin publicidad" />
+  <img src="https://img.shields.io/badge/Hecho%20para-Cuba-008C95" alt="Hecho para Cuba" />
+</p>
+<p align="center">
+  <a href="https://github.com/mikel-ams/TasasCUP/releases/latest"><img src="https://img.shields.io/badge/DESCARGAR-APK%20PARA%20ANDROID-008C95?style=for-the-badge&logo=android&logoColor=white" alt="Descargar APK oficial" /></a>
+</p>
+<p align="center">Gratis · Sin registro obligatorio · Consulta sin conexión con datos guardados</p>
 
-Aplicación Android nativa construida con **Kotlin**, **Jetpack Compose** y **Material 3 Expressive** para consultar tasas de cambio de referencia en Cuba (mercado informal y mercado formal bancario/oficial), con histórico local y remoto en Room, alertas de umbral, conversor bidireccional offline, widgets adaptables con Jetpack Glance, minijuego educativo *Bolsa Express* y actualizador interno verificado mediante GitHub Releases.
+## 🇨🇺 Tu día a día, con el cambio a mano
 
-> **Nota sobre migración desde TasasCUP:** el cambio de `applicationId` a **`com.ams.elcambio`** constituye una aplicación distinta en Android. Las instalaciones antiguas con un identificador previo no se actualizan automáticamente sobre la nueva app.
+¿Quieres saber a cuánto está el dólar, calcular una compra en pesos cubanos o comparar cómo ha cambiado el euro durante el mes? **elCAMBIO** reúne las tasas de referencia del mercado informal y formal de Cuba en una sola aplicación, con un conversor sencillo, gráficos interactivos y alertas personalizadas.
 
-## Funcionalidades principales
+Está diseñada teniendo en cuenta las conexiones limitadas y los datos móviles: conserva información en el teléfono para que puedas consultarla cuando no tengas Internet. La actualización de tasas sí requiere conexión.
 
-- **Inicio (Mercado Informal y Mercado Formal):**
-  - Tasa principal en CUP con variación 24 h, rango histórico local de 30 días, procedencia real, estado de vigencia (`OK`, `STALE`, `DEGRADED`, caché local) y fecha normalizada a hora de Cuba (`HavanaTime`).
-  - Sección **Mercado formal** con tasas oficiales del **Banco Central de Cuba (`bc.gob.cu`)** y entidades comerciales reportadas por la API pública.
-  - Compartir resumen como imagen generada localmente y detalles interactivos por divisa.
-- **Histórico:**
-  - Gráfica interactiva Canvas en modo **Detalle** y **Comparativa** multi-divisa (`7d`, `30d`, `90d`, `1a`, `Todo`) para mercado informal y series oficiales del BCC (hasta 30 días), con controles accesibles para TalkBack y teclado.
-- **Conversor bidireccional offline:**
-  - Conversión `Divisa ↔ CUP` conservando el monto al invertir, selector de divisa en barra superior, límite lógico de cálculo con alerta y ajuste manual (`± CUP`). Nunca sustituye silenciosamente la divisa seleccionada cuando falta tasa.
-- **Alertas locales de umbral:**
-  - Reglas por divisa (`cuando llegue a X CUP` y `cuando suba +X CUP`) evaluadas únicamente con tasas válidas y vigentes; solo se marcan como disparadas tras entrega efectiva al sistema de notificaciones.
-- **Widgets adaptables (Jetpack Glance):**
-  - Formatos `Ajustable (3×2)`, `2×1`, `2×2` y `4×2` (con vistas previas independientes y vistas dinámicas de Glance en Android compatible), sparkline en Bitmap, rotación de divisa principal, acceso directo al conversor y sincronización con tema e icono **Granate Pastel**.
-- **Ajustes, apariencia y minijuego:**
-  - Temas `Sistema`, `Claro`, `Oscuro`, Material You y paletas de acento (incluyendo **Granate Pastel**, que cambia también el icono de la app, barra superior y widgets).
-  - Minijuego *Bolsa Express* (acceso desde el menú del botón flotante en **Inicio**): velas OHLC, volumen, Compra/Venta/Máx/Mín, niveles, XP, misiones y 4 habilidades desbloqueables con persistencia local.
-- **Actualizador interno (GitHub Releases):**
-  - Consulta el repositorio `mikel-ams/TasasCUP`, consulta metadatos del APK y comprueba el digest SHA-256 cuando existe, verifica HTTPS/dominios/redirecciones, tamaño, SHA-256, validez del APK, `applicationId`, `versionCode` sin downgrades y compatibilidad de firma con la app instalada antes de abrir el instalador del sistema. Preparado arquitectónicamente para migrar el motor posteriormente a **AMS Updater Core**.
+## 📱 Así se ve elCAMBIO
 
-## Fuentes de datos
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/51724ded-5ba5-414e-beb0-85f51fd8552a" width="180" alt="Inicio y tasas de cambio" />
+  <img src="https://github.com/user-attachments/assets/3bab6f1b-2eb5-44ce-bc9a-86e737358f20" width="180" alt="Detalle de una divisa" />
+  <img src="https://github.com/user-attachments/assets/ef4a9546-ffe6-4ece-818f-20ad8c4bab4c" width="180" alt="Histórico y comparativa" />
+</p>
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/88162556-dfff-4ada-9621-5eee591968fb" width="180" alt="Conversor de monedas" />
+  <img src="https://github.com/user-attachments/assets/00032631-8be6-4e15-9e4f-7a88f8c6d212" width="180" alt="Acerca de elCAMBIO" />
+</p>
+<p align="center"><sub>Capturas de la versión 1.0.0. Las tasas mostradas corresponden al momento de la captura.</sub></p>
 
-1. **API pública Worker (`TasasCupApiDataSource`) — fuente principal:** consulta `https://tasascup-api.appmovilhabana.workers.dev` (`/api/v1/rates`, `/api/v1/history`, `/api/v1/formal`, `/api/v1/status`, `/health`). Prioriza el mercado informal, respeta `Retry-After` en HTTP `429`, gestiona `OK`, `STALE`, `DEGRADED`, `UNAVAILABLE` y evita redescargar histórico de 90 días en cada refresco manual.
-2. **CubaDivisas (`CubaDivisasDataSource`) — respaldo automático:** consulta `https://cubadivisas.com` cuando la fuente principal no está disponible. Mantiene su procedencia real (**Fuente alternativa**) y calcula su vigencia según la antigüedad efectiva de publicación.
-3. **Banco Central de Cuba (`BccRatesDataSource`) — opcional e independiente:** consulta `https://api.bc.gob.cu` (con respaldo HTML `https://www.bc.gob.cu`) sin bloquear ni invalidar el mercado informal.
-4. **Respaldo local (Room v2):** conserva snapshots e históricos locales offline con esquema exportado (`app/schemas/`) y migraciones explícitas (`MIGRATION_1_2`).
+## ✨ ¿Qué puedes hacer?
 
-## Requisitos y comandos
+| Función | Para qué te sirve |
+| :--- | :--- |
+| 💱 **Tasas de cambio** | Consultar USD, EUR y otras divisas, mercado informal, formal y criptomonedas. |
+| 📈 **Histórico** | Comparar monedas, tendencias y fechas con gráficos interactivos. |
+| 🧮 **Conversor** | Convertir divisas a CUP y viceversa, incluso sin Internet con tasas guardadas. Ajustar manualmente la tasa. |
+| 🔔 **Alertas** | Recibir avisos cuando una moneda alcance un valor o suba según tus preferencias. |
+| 📲 **Widgets** | Ver las tasas desde la pantalla de inicio en cuatro formatos: 2×1, 2×2, ajustable 3×2 y 4×2. |
+| 🎨 **Personalización** | Elegir tema claro, oscuro, colores dinámicos y paletas de acento, incluida Granate Pastel. |
+| 📤 **Compartir** | Enviar resúmenes de tasas como imágenes o compartir el APK instalado. |
+| 🎮 **Bolsa Express** | Aprender conceptos básicos mediante un simulador financiero con dinero virtual. |
+| 🔄 **Actualizaciones** | Recibir avisos de nuevas versiones y descargarlas desde la propia aplicación. |
 
-- **JDK:** 21 (bytecode Java 11).
-- **Android SDK:** `compileSdk 37` (`android-37.0`, Build Tools `37.0.0`), `targetSdk 36`, `minSdk 26`.
-- **Stack:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.4.21`, KSP `2.3.14`, Compose BOM `2026.12.00`, Material 3 `1.5.0`.
+## 📥 Descargar e instalar
+
+**Requisitos:** teléfono o tableta con Android 8.0 (API 26) o superior. El primer APK ocupa aproximadamente 5,5 MB (versión 1.0.0).
+
+1. Abre la [última versión oficial](https://github.com/mikel-ams/TasasCUP/releases/latest).
+2. En **Assets**, descarga el archivo que termina en `.apk`. No necesitas los archivos de código fuente.
+3. Abre el APK descargado. Si Android lo solicita, autoriza temporalmente la instalación desde el navegador o gestor de archivos que estés utilizando.
+4. Instala elCAMBIO y abre la aplicación. Conéctate a Internet para obtener las tasas más recientes.
+
+Puedes desactivar el permiso de instalación de aplicaciones desconocidas después de instalar. Las siguientes versiones se pueden consultar desde el actualizador interno.
+
+> Si utilizabas una versión antigua de TasasCUP con otro identificador de paquete, Android reconoce elCAMBIO (`com.ams.elcambio`) como una aplicación diferente.
+
+## 🌐 Fuentes de información
+
+- **Mercado informal:** tasas de referencia de elTOQUE mediante la [API de elCAMBIO](https://tasascup-api.appmovilhabana.workers.dev).
+- **Fuente alternativa:** [CubaDivisas](https://cubadivisas.com), cuando la fuente principal no está disponible.
+- **Mercado formal:** [Banco Central de Cuba](https://www.bc.gob.cu) y entidades comerciales reportadas por la API.
+- **Sin conexión:** últimas tasas e histórico almacenados localmente. Consulta siempre la fuente y fecha de actualización mostradas en la app.
+
+Las tasas son informativas y pueden diferir de las ofertas reales de compra o venta. elCAMBIO no realiza operaciones de cambio ni representa a las entidades que suministran los datos.
+
+## 🔒 Privacidad y seguridad
+
+No necesitas crear una cuenta y la aplicación no muestra publicidad. Los datos de consulta y las preferencias se conservan localmente. La app utiliza Internet para actualizar tasas, consultar fuentes y comprobar nuevas versiones. El actualizador verifica la identidad, versión e integridad del APK y la compatibilidad de su firma antes de abrir el instalador de Android.
+
+Consulta la [política de privacidad](PRIVACY.md) y la [documentación de seguridad](SECURITY.md).
+
+## ❓ Preguntas frecuentes
+
+**¿Funciona sin Internet?** Sí, para consultar información previamente guardada y convertir con tasas disponibles. Para recibir nuevos valores necesitas conexión.
+
+**¿Puedo actualizar sin desinstalar?** Sí, si tienes instalada una versión compatible de elCAMBIO con la misma firma. No necesitas borrar tus datos para una actualización normal.
+
+**¿Puedo compartirla con otra persona?** Sí. Desde Acerca de puedes compartir el APK instalado, o enviar el enlace a la última versión oficial.
+
+**¿Por qué la tasa no coincide con una oferta que me hicieron?** Son valores de referencia, no precios obligatorios de compraventa.
+
+## 🛠️ Tecnología y desarrollo
+
+<p align="center">
+  <a href="https://kotlinlang.org/"><img src="https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin" /></a>
+  <a href="https://developer.android.com/jetpack/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" /></a>
+  <img src="https://img.shields.io/badge/Material%203-Expressive-008C95" alt="Material 3 Expressive" />
+  <img src="https://img.shields.io/badge/Arquitectura-MVVM%20%2B%20Flow-7952B3" alt="MVVM y Flow" />
+  <img src="https://img.shields.io/badge/Room-SQLite-4285F4" alt="Room" />
+  <img src="https://img.shields.io/badge/Widgets-Glance-3DDC84" alt="Glance" />
+  <a href="https://github.com/mikel-ams/TasasCUP/actions/workflows/android.yml"><img src="https://github.com/mikel-ams/TasasCUP/actions/workflows/android.yml/badge.svg?branch=main" alt="Estado de Android CI" /></a>
+</p>
+
+Aplicación nativa en Kotlin y Jetpack Compose con Material 3 Expressive, persistencia Room, Coroutines/Flow, widgets Glance y sincronización en segundo plano.
+
+<details>
+<summary>Información técnica, compilación y distribución</summary>
+
+- JDK 21; compileSdk 37, targetSdk 36, minSdk 26; Build Tools 37.0.0.
+- Gradle 9.3.1, AGP 9.1.1, Kotlin 2.4.21, KSP 2.3.14, Compose BOM 2026.12.00 y Material 3 1.5.0 (configuración de la versión 1.0.0).
+- API Worker: `/api/v1/rates`, `/api/v1/history`, `/api/v1/formal`, `/api/v1/status`, `/health`.
+- Histórico local con Room v2 y migración explícita `MIGRATION_1_2`.
+- GitHub Actions ejecuta Lint y pruebas unitarias/Robolectric sin requerir firma Debug.
 
 ```bash
-# Análisis estático Android Lint
 ./gradlew --no-daemon :app:lintDebug
-
-# Pruebas unitarias y Robolectric
 ./gradlew --no-daemon :app:testDebugUnitTest
-
-# Compilación APK Debug solo en AI Studio (usa su clave local)
-./gradlew --no-daemon :app:assembleDebug
 ```
 
-GitHub Actions ejecuta Android Lint y todas las pruebas unitarias/Robolectric con Java 21 y SDK `android-37.0`, sin `DEBUG_KEYSTORE_BASE64` ni compilación de APK Debug. La firma Debug local queda reservada exclusivamente al emulador de Google AI Studio. Para generar un APK Release firmado de prueba con la clave Release de GitHub, ejecutar manualmente el workflow en `main` con `build_signed_apk=true`; se entrega como artifact de Actions sin crear tag ni release.
+La compilación Debug utiliza la configuración local de AI Studio. Para probar un APK de producción, ejecutar el workflow manualmente en `main` con `build_signed_apk=true`. Los tags SemVer coincidentes con `versionName` generan un borrador con un único APK firmado; la publicación final es manual. Mantener sincronizados ambos archivos CHANGELOG antes de crear el tag. Consultar [AGENTS.md](AGENTS.md) para las instrucciones del proyecto.
 
-## Publicación y verificación de Release
+</details>
 
-La app pública consulta únicamente el canal Estable. Los tags `vX.Y.Z` (Estable) y `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` (compatibilidad del motor con preliminares) deben coincidir con `versionName` en Gradle. El título del borrador es `elCAMBIO X.Y.Z — Build N` y se distribuye un único archivo adjunto `elCAMBIO_X.Y.Z_N.apk` (sin manifiestos JSON ni archivos SHA-256 adicionales). El workflow valida identidad, firma y SHA-256, extrae las notas desde `CHANGELOG.md` y crea el borrador mediante `gh release create` sin sobrescribir releases existentes; la publicación final es siempre manual. Sincronizar `CHANGELOG.md` y `app/src/main/assets/CHANGELOG.md` de forma idéntica antes de crear cada tag.
+## 💬 Comunidad y soporte
 
-## Seguridad y privacidad
+¿Encontraste un problema o tienes una sugerencia? Puedes abrir un [Issue en GitHub](https://github.com/mikel-ams/TasasCUP/issues). Incluye la versión de la app, modelo del teléfono y versión de Android, sin compartir datos personales.
 
-Consulta [SECURITY.md](SECURITY.md) y [PRIVACY.md](PRIVACY.md) para el detalle de cifrado con Android Keystore, exclusiones de backup, validación de actualizaciones y permisos.
+- [Registro de cambios](CHANGELOG.md)
+- [Todas las versiones](https://github.com/mikel-ams/TasasCUP/releases)
+- [MegasCU](https://github.com/mikel-ams/MegasCU) · [NautaGo](https://github.com/mikel-ams/NautaGo)
+
+---
+<p align="center"><strong>elCAMBIO</strong><br />Hecho con ❤️ para la comunidad cubana.</p>
