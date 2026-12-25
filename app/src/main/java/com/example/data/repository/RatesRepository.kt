@@ -12,6 +12,7 @@ import com.example.data.local.prefs.UserPreferencesStore
 import com.example.data.remote.parser.BccRatesParser
 import com.example.data.remote.source.BccRatesDataSource
 import com.example.data.remote.source.CubaDivisasDataSource
+import com.example.data.remote.source.WorkerNetworkDiagnostics
 import com.example.data.remote.source.TasasCupApiDataSource
 import com.example.data.remote.source.WorkerFormalPayload
 import com.example.domain.model.AlertCurrencies
@@ -29,6 +30,11 @@ import com.example.notifications.RateAlertEvaluator
 import com.example.notifications.RateAlertNotifier
 import com.example.util.HavanaTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -119,11 +125,11 @@ class RatesRepository(
     private val historyMutex = Mutex()
     private val persistenceMutex = Mutex()
 
-    fun observeLatestRates(): Flow<RatesBundle?> {
-        val recentEntriesFlow = dao.observeLatestInformalSnapshot().flatMapLatest { informalSnap ->
-            val windowEnd = informalSnap?.snapshot?.informalTimestampEpochMillis ?: clockMillis()
+    fun observeLatestRates(includeHistoricalRange: Boolean = true): Flow<RatesBundle?> {
+        val recentEntriesFlow = if (!includeHistoricalRange) flowOf(emptyList<RateEntryEntity>()) else dao.observeLatestInformalSnapshot().map { it?.snapshot?.informalTimestampEpochMillis }.distinctUntilChanged().flatMapLatest { timestamp ->
+            val windowEnd = timestamp ?: clockMillis()
             val windowStart = (windowEnd - HISTORICAL_RANGE_DAYS * MILLIS_PER_DAY).coerceAtLeast(0L)
-            if (informalSnap == null) {
+            if (timestamp == null) {
                 flowOf(emptyList())
             } else {
                 dao.observeRecentEntries(windowStart).map { entries ->
@@ -132,15 +138,8 @@ class RatesRepository(
             }
         }
 
-        return combine(
-            dao.observeLatestInformalSnapshot(),
-            dao.observeLatestFormalSnapshot(),
-            recentEntriesFlow,
-            preferencesStore.preferencesFlow
-        ) { informalSnap, formalSnap, recentEntries, prefs ->
-            if (informalSnap == null && formalSnap == null) return@combine null
-
-            val rangesByCode = preferredHistoryRows(recentEntries).groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
+        val rangesFlow = recentEntriesFlow.distinctUntilChanged().map { entries ->
+            preferredHistoryRows(entries).groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
                 if (list.size < 2) {
                     null
                 } else {
@@ -149,6 +148,14 @@ class RatesRepository(
                     if (max > min) min to max else null
                 }
             }
+        }
+        return combine(
+            dao.observeLatestInformalSnapshot(),
+            dao.observeLatestFormalSnapshot(),
+            rangesFlow,
+            preferencesStore.preferencesFlow
+        ) { informalSnap, formalSnap, rangesByCode, prefs ->
+            if (informalSnap == null && formalSnap == null) return@combine null
 
             val informalList = informalSnap?.informalRates.orEmpty().map { entity ->
                 val normalizedCode = AlertCurrencies.normalizeCode(entity.code)
@@ -240,12 +247,25 @@ class RatesRepository(
                 availableHistoryDays = prefs.workerAvailableHistoryDays,
                 requestedHistoryDays = prefs.workerRequestedHistoryDays
             )
-        }
+        }.flowOn(Dispatchers.Default).buffer(0)
     }
 
-    fun observeHistoryForCurrency(code: String): Flow<List<RateHistoryPoint>> =
-        dao.observeHistoryForCurrency(AlertCurrencies.normalizeCode(code)).map { list ->
-            preferredHistoryRows(list).map { entity ->
+    private fun historyQueryStart(since: Long): Long =
+        if (since == Long.MIN_VALUE) since else HavanaTime.localDateTimeToInstant(
+            HavanaTime.localDateFor(Instant.ofEpochMilli(since)).atStartOfDay()
+        ).toEpochMilli()
+
+    // Expand only when needed. The all-history fallback preserves sparse/offline charts.
+    suspend fun recentWidgetHistory(code: String): List<RateHistoryPoint> {
+        val cutoff = clockMillis() - 30L * MILLIS_PER_DAY
+        val recent = observeHistoryForCurrency(code, cutoff).first()
+        return if (recent.size >= 14) recent.takeLast(14)
+        else observeHistoryForCurrency(code).first().takeLast(14)
+    }
+
+    fun observeHistoryForCurrency(code: String, since: Long = Long.MIN_VALUE): Flow<List<RateHistoryPoint>> =
+        dao.observeHistoryForCurrency(AlertCurrencies.normalizeCode(code), historyQueryStart(since)).map { list ->
+            preferredHistoryRows(list).asSequence().filter { it.timestampEpochMillis >= since }.map { entity ->
                 RateHistoryPoint(
                     code = AlertCurrencies.normalizeCode(entity.code),
                     cup = entity.cup,
@@ -253,14 +273,14 @@ class RatesRepository(
                     timestampEpochMillis = entity.timestampEpochMillis,
                     source = entity.source
                 )
-            }
-        }
+            }.toList()
+        }.flowOn(Dispatchers.Default).buffer(0)
 
-    fun observeMultiCurrencyHistory(codes: List<String>): Flow<Map<String, List<RateHistoryPoint>>> {
+    fun observeMultiCurrencyHistory(codes: List<String>, since: Long = Long.MIN_VALUE): Flow<Map<String, List<RateHistoryPoint>>> {
         if (codes.isEmpty()) return flowOf(emptyMap())
         val normalized = codes.map(AlertCurrencies::normalizeCode).distinct()
-        return dao.observeHistoryForCurrencies(normalized).map { entries ->
-            val grouped = preferredHistoryRows(entries).groupBy { AlertCurrencies.normalizeCode(it.code) }
+        return dao.observeHistoryForCurrencies(normalized, historyQueryStart(since)).map { entries ->
+            val grouped = preferredHistoryRows(entries).filter { it.timestampEpochMillis >= since }.groupBy { AlertCurrencies.normalizeCode(it.code) }
             normalized.associateWith { code ->
                 grouped[code].orEmpty().map { entity ->
                     RateHistoryPoint(
@@ -272,7 +292,7 @@ class RatesRepository(
                     )
                 }
             }
-        }
+        }.flowOn(Dispatchers.Default).buffer(0)
     }
 
     fun observeKnownCurrencyCodes(): Flow<List<String>> = dao.observeKnownCurrencyCodes().map { codes ->
@@ -281,9 +301,10 @@ class RatesRepository(
 
     fun observeOfficialHistoryForCurrency(
         currency: String,
-        segment: String
+        segment: String,
+        since: Long = Long.MIN_VALUE
     ): Flow<List<RateHistoryPoint>> =
-        dao.observeOfficialHistoryForCurrency(currency.uppercase(), segment).map { list ->
+        dao.observeOfficialHistoryForCurrency(currency.uppercase(), segment, since).map { list ->
             list.map { entity ->
                 RateHistoryPoint(
                     code = entity.currency,
@@ -293,15 +314,16 @@ class RatesRepository(
                     source = entity.source
                 )
             }
-        }
+        }.flowOn(Dispatchers.Default).buffer(0)
 
     fun observeOfficialMultiCurrencyHistory(
         currencies: List<String>,
-        segment: String
+        segment: String,
+        since: Long = Long.MIN_VALUE
     ): Flow<Map<String, List<RateHistoryPoint>>> {
         if (currencies.isEmpty()) return flowOf(emptyMap())
         val normalized = currencies.map { it.uppercase() }.distinct()
-        return dao.observeOfficialHistoryForCurrencies(normalized, segment).map { entries ->
+        return dao.observeOfficialHistoryForCurrencies(normalized, segment, since).map { entries ->
             val grouped = entries.groupBy { it.currency.uppercase() }
             normalized.associateWith { code ->
                 grouped[code].orEmpty().map { entity ->
@@ -314,7 +336,7 @@ class RatesRepository(
                     )
                 }
             }
-        }
+        }.flowOn(Dispatchers.Default).buffer(0)
     }
 
     fun observeKnownOfficialCurrencies(): Flow<List<String>> = dao.observeKnownOfficialCurrencies()
@@ -394,7 +416,13 @@ class RatesRepository(
                 )
 
                 // CEO-011: persistir primero la tasa informal sin esperar por fuentes secundarias lentas
-                val persistInformalResult = runSuspendCatching { saveSnapshotWithBackfill(informalOnlySnapshot) }
+                val recoverFromApproximate = result.meta.status == ApiDataStatus.OK && !result.meta.stale &&
+                    !wasFuture && !informalOnlySnapshot.isInformalApproximate &&
+                    !RatesFreshnessPolicy.isFutureTimestamp(sanitizedTs.toInstant().toEpochMilli(), nowForSanitize) &&
+                    nowForSanitize - sanitizedTs.toInstant().toEpochMilli() in 0L..25 * 60_000L
+                val persistInformalResult = runSuspendCatching {
+                    saveSnapshotWithBackfill(informalOnlySnapshot, recoverFromApproximate)
+                }
                 if (persistInformalResult.isFailure) {
                     formalDeferred.cancel()
                     bccDeferred.cancel()
@@ -429,8 +457,17 @@ class RatesRepository(
                         isStale = result.meta.stale || effectiveFreshness.isStale || wasFuture || informalOnlySnapshot.isInformalApproximate || enrichedInformal.any { it.isApproximateTimestamp }
                     )
                 } else {
-                    preferencesStore.recordSyncAttempt(saveNow)
+                    // API is reachable even when the locally stored publication is newer.
+                    preferencesStore.updateWorkerMetadata(
+                        status = result.meta.status, stale = result.meta.stale,
+                        lastError = "primary_available_newer_local_data",
+                        lastSuccessfulFetchMillis = result.meta.lastSuccessfulFetchMillis ?: saveNow,
+                        refreshIntervalSeconds = result.meta.refreshIntervalSeconds, attemptMillis = saveNow
+                    )
                 }
+                WorkerNetworkDiagnostics.record(
+                    if (informalOutcome.acceptedInformal) "PRIMARY_ACCEPTED" else "PRIMARY_VALID_LOCAL_NEWER"
+                )
                 updateWidgetsSafely()
 
                 // Histórico independiente: nunca bloquea la primera persistencia ni invalida la tasa actual.
@@ -502,7 +539,9 @@ class RatesRepository(
                 }
             }
 
-            // 3. Respaldo interno silencioso cuando la fuente principal falla (nunca nombrado en UI)
+            // 3. Keep source provenance; report only a safe exception type.
+            WorkerNetworkDiagnostics.record("PRIMARY_FAILED:${primaryResult.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"}")
+            WorkerNetworkDiagnostics.record("FALLBACK_BEGIN")
             val fallbackOutcome = runSuspendCatching {
                 cubaDivisasFallback.fetchLatest(forceRefresh = true)
             }
@@ -536,6 +575,9 @@ class RatesRepository(
                             )
                         }
                         val fallbackSave = persistResult.getOrThrow()
+                        WorkerNetworkDiagnostics.record(
+                            if (fallbackSave.acceptedInformal) "FALLBACK_ACCEPTED" else "FALLBACK_REJECTED"
+                        )
                         val saveNow = clockMillis()
                         val fallbackFreshness = RatesFreshnessPolicy.evaluate(
                             source = DataSourceType.CUBADIVISAS,
@@ -857,7 +899,9 @@ class RatesRepository(
         return changed
     }
 
-    private suspend fun saveSnapshotWithBackfill(snapshot: WebSnapshot): SaveOutcome =
+    private suspend fun saveSnapshotWithBackfill(
+        snapshot: WebSnapshot, recoverFromApproximate: Boolean = false
+    ): SaveOutcome =
         persistenceMutex.withLock {
             var outcome = SaveOutcome(
                 changed = false,
@@ -866,7 +910,7 @@ class RatesRepository(
                 acceptedFormal = false
             )
             transactionRunner {
-                outcome = saveSnapshotIfChangedInternal(snapshot)
+                outcome = saveSnapshotIfChangedInternal(snapshot, recoverFromApproximate)
                 saveInformalHistoryBackfillInternal(
                     points = snapshot.historicalInformal,
                     currentInformalTimestamp = snapshot.informalTimestamp
@@ -1072,7 +1116,9 @@ class RatesRepository(
             outcome.changed || outcome.metadataUpdated
         }
 
-    private suspend fun saveSnapshotIfChangedInternal(snapshot: WebSnapshot): SaveOutcome {
+    private suspend fun saveSnapshotIfChangedInternal(
+        snapshot: WebSnapshot, recoverFromApproximate: Boolean = false
+    ): SaveOutcome {
         val validInformal = snapshot.informal.filter { it.cup.isFinite() && it.cup > 0.0 }
             .distinctBy { AlertCurrencies.normalizeCode(it.code) }
         val validFormal = snapshot.formal.filter {
@@ -1088,16 +1134,23 @@ class RatesRepository(
         val latestInformalMillis = latestInformal?.snapshot?.informalTimestampEpochMillis
         val latestFormalMillis = latestFormal?.snapshot?.formalTimestampEpochMillis
 
-        val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis
+        // A recent, precise primary publication may supersede an estimated fallback
+        // timestamp by at most 10 min. Exact newer rates remain protected.
+        val stored = latestInformal?.snapshot
+        val canRecover = recoverFromApproximate && snapshot.source == DataSourceType.API &&
+            stored != null && stored.source == DataSourceType.CUBADIVISAS.id &&
+            stored.isInformalApproximate && !snapshot.isInformalApproximate &&
+            stored.informalTimestampEpochMillis - informalMillis in 1L..600_000L &&
+            snapshot.fetchedAt.toInstant().toEpochMilli() >= stored.fetchedAtEpochMillis
+        val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis && !canRecover
         val formalOlderThanStored = formalMillis != null &&
             latestFormalMillis != null &&
             !RatesFreshnessPolicy.isFutureTimestamp(latestFormalMillis, clockMillis()) &&
             formalMillis < latestFormalMillis
 
-        val informalChanged = validInformal.isNotEmpty() && !informalOlderThanStored && hasInformalChanged(
-            latest = latestInformal,
-            incoming = validInformal
-        )
+        val informalChanged = validInformal.isNotEmpty() && !informalOlderThanStored &&
+            (canRecover || (stored != null && stored.source != snapshot.source.id) ||
+                hasInformalChanged(latest = latestInformal, incoming = validInformal))
 
         val formalChanged = validFormal.isNotEmpty() && !formalOlderThanStored && hasFormalChanged(
             latest = latestFormal,

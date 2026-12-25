@@ -152,6 +152,7 @@ internal fun classifyChangelogCategory(rawHeading: String): ChangelogCategoryKin
             normalized.startsWith("updated") -> ChangelogCategoryKind.CHANGED
 
         normalized.startsWith("correg") ||
+            normalized.startsWith("correcc") ||
             normalized.startsWith("arregl") ||
             normalized.startsWith("solucion") ||
             normalized.startsWith("fixed") ||

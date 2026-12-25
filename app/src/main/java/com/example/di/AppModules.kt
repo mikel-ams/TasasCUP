@@ -54,7 +54,7 @@ object AppProvidersModule {
             TasasDatabase::class.java,
             "tasascup_db"
         )
-            .addMigrations(TasasDatabase.MIGRATION_1_2)
+            .addMigrations(TasasDatabase.MIGRATION_1_2, TasasDatabase.MIGRATION_2_3)
             .build()
 
     @Provides

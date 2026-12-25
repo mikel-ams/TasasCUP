@@ -29,7 +29,13 @@ interface TasasDao {
     @Query(
         "SELECT * FROM rate_snapshots " +
             "WHERE EXISTS (SELECT 1 FROM rate_entries WHERE rate_entries.snapshotId = rate_snapshots.id) " +
-            "ORDER BY informalTimestampEpochMillis DESC, id DESC LIMIT 1"
+            "ORDER BY CASE WHEN source = 'cubadivisas' AND isInformalApproximate = 1 AND EXISTS (" +
+            "SELECT 1 FROM rate_snapshots AS p WHERE p.source = 'api' AND p.isInformalApproximate = 0 " +
+            "AND p.fetchedAtEpochMillis >= rate_snapshots.fetchedAtEpochMillis " +
+            "AND p.informalTimestampEpochMillis >= rate_snapshots.informalTimestampEpochMillis - 600000 " +
+            "AND p.informalTimestampEpochMillis <= rate_snapshots.informalTimestampEpochMillis " +
+            "AND EXISTS (SELECT 1 FROM rate_entries WHERE snapshotId = p.id)) THEN 1 ELSE 0 END, " +
+            "informalTimestampEpochMillis DESC, id DESC LIMIT 1"
     )
     fun observeLatestInformalSnapshot(): Flow<SnapshotWithRates?>
 
@@ -37,7 +43,13 @@ interface TasasDao {
     @Query(
         "SELECT * FROM rate_snapshots " +
             "WHERE EXISTS (SELECT 1 FROM rate_entries WHERE rate_entries.snapshotId = rate_snapshots.id) " +
-            "ORDER BY informalTimestampEpochMillis DESC, id DESC LIMIT 1"
+            "ORDER BY CASE WHEN source = 'cubadivisas' AND isInformalApproximate = 1 AND EXISTS (" +
+            "SELECT 1 FROM rate_snapshots AS p WHERE p.source = 'api' AND p.isInformalApproximate = 0 " +
+            "AND p.fetchedAtEpochMillis >= rate_snapshots.fetchedAtEpochMillis " +
+            "AND p.informalTimestampEpochMillis >= rate_snapshots.informalTimestampEpochMillis - 600000 " +
+            "AND p.informalTimestampEpochMillis <= rate_snapshots.informalTimestampEpochMillis " +
+            "AND EXISTS (SELECT 1 FROM rate_entries WHERE snapshotId = p.id)) THEN 1 ELSE 0 END, " +
+            "informalTimestampEpochMillis DESC, id DESC LIMIT 1"
     )
     suspend fun getLatestInformalSnapshotOnce(): SnapshotWithRates?
 
@@ -61,17 +73,17 @@ interface TasasDao {
 
     @Query(
         "SELECT * FROM rate_entries " +
-            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) = :code " +
+            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) = :code AND timestampEpochMillis >= :sinceEpochMillis " +
             "ORDER BY timestampEpochMillis ASC, id ASC"
     )
-    fun observeHistoryForCurrency(code: String): Flow<List<RateEntryEntity>>
+    fun observeHistoryForCurrency(code: String, sinceEpochMillis: Long = Long.MIN_VALUE): Flow<List<RateEntryEntity>>
 
     @Query(
         "SELECT * FROM rate_entries " +
-            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) IN (:codes) " +
+            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) IN (:codes) AND timestampEpochMillis >= :sinceEpochMillis " +
             "ORDER BY timestampEpochMillis ASC, id ASC"
     )
-    fun observeHistoryForCurrencies(codes: List<String>): Flow<List<RateEntryEntity>>
+    fun observeHistoryForCurrencies(codes: List<String>, sinceEpochMillis: Long = Long.MIN_VALUE): Flow<List<RateEntryEntity>>
 
     @Query(
         "SELECT * FROM rate_entries " +
@@ -136,22 +148,24 @@ interface TasasDao {
 
     @Query(
         "SELECT * FROM official_history_points " +
-            "WHERE currency = :currency AND segment = :segment " +
+            "WHERE currency = :currency AND segment = :segment AND timestampEpochMillis >= :sinceEpochMillis " +
             "ORDER BY timestampEpochMillis ASC, id ASC"
     )
     fun observeOfficialHistoryForCurrency(
         currency: String,
-        segment: String
+        segment: String,
+        sinceEpochMillis: Long = Long.MIN_VALUE
     ): Flow<List<OfficialHistoryEntity>>
 
     @Query(
         "SELECT * FROM official_history_points " +
-            "WHERE currency IN (:currencies) AND segment = :segment " +
+            "WHERE currency IN (:currencies) AND segment = :segment AND timestampEpochMillis >= :sinceEpochMillis " +
             "ORDER BY timestampEpochMillis ASC, id ASC"
     )
     fun observeOfficialHistoryForCurrencies(
         currencies: List<String>,
-        segment: String
+        segment: String,
+        sinceEpochMillis: Long = Long.MIN_VALUE
     ): Flow<List<OfficialHistoryEntity>>
 
     @Query("SELECT DISTINCT currency FROM official_history_points ORDER BY currency ASC")

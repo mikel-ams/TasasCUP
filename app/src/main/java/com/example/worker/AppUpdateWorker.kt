@@ -19,8 +19,8 @@ import com.example.data.repository.AppUpdateManager
 import com.example.domain.model.AppUpdateState
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import java.time.LocalTime
-import java.time.ZoneId
+import java.time.Instant
+import com.example.util.HavanaTime
 import java.util.concurrent.TimeUnit
 
 @HiltWorker
@@ -31,7 +31,7 @@ class AppUpdateWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         if (!manager.automatic.value) return Result.success()
         val source = inputData.getString(KEY_SOURCE) ?: SOURCE_PERIODIC
-        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(LocalTime.now(ZoneId.of("America/Havana")).hour)) {
+        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(Instant.now().let { it.atZone(HavanaTime.displayZoneFor(it)).hour })) {
             return Result.success()
         }
         manager.checkForUpdates()

@@ -214,9 +214,10 @@ fun RechartsStyleHistoryChart(
     val alignedSeriesMap = remember(activeSeries, timeline) {
         activeSeries.associate { spec ->
             val sortedPts = spec.points.sortedBy { it.timestampEpochMillis }
-            val byTimestamp = sortedPts.associateBy { it.timestampEpochMillis }
+            var cursor = -1
             val valuesAtTimeline = timeline.map { ts ->
-                byTimestamp[ts] ?: sortedPts.lastOrNull { it.timestampEpochMillis <= ts }
+                while (cursor + 1 < sortedPts.size && sortedPts[cursor + 1].timestampEpochMillis <= ts) cursor++
+                sortedPts.getOrNull(cursor)
             }
             spec.code to valuesAtTimeline
         }
@@ -437,16 +438,21 @@ fun RechartsStyleHistoryChart(
                         return padTop + (1f - normY) * drawH
                     }
 
+                    val offsetsByCode = remember(alignedSeriesMap, xCoords, yMin, ySpan, drawH, padTop) {
+                        alignedSeriesMap.mapValues { (_, points) ->
+                            points.mapIndexedNotNull { idx, pt ->
+                                pt?.let { Offset(xCoords[idx], yForCup(it.cup)) }
+                            }
+                        }
+                    }
+
                     fun updateNearestIndex(touchX: Float, touchY: Float? = null) {
                         if (xCoords.isEmpty()) return
-                        var bestIdx = 0
-                        var bestDist = Float.MAX_VALUE
-                        xCoords.forEachIndexed { idx, x ->
-                            val d = abs(x - touchX)
-                            if (d < bestDist) {
-                                bestDist = d
-                                bestIdx = idx
-                            }
+                        val index = xCoords.binarySearch(touchX)
+                        val bestIdx = if (index >= 0) index else {
+                            val right = (-index - 1).coerceIn(0, xCoords.lastIndex)
+                            val left = (right - 1).coerceAtLeast(0)
+                            if (abs(xCoords[left] - touchX) <= abs(xCoords[right] - touchX)) left else right
                         }
                         if (touchY != null) {
                             touchAnchorY = touchY
@@ -520,10 +526,7 @@ fun RechartsStyleHistoryChart(
 
                         // Series monotónicas suavizadas + relleno degradado
                         activeSeries.forEach { spec ->
-                            val aligned = alignedSeriesMap[spec.code].orEmpty()
-                            val rawOffsets = aligned.mapIndexedNotNull { idx, pt ->
-                                pt?.let { Offset(xCoords[idx], yForCup(it.cup)) }
-                            }
+                            val rawOffsets = offsetsByCode[spec.code].orEmpty()
                             if (rawOffsets.size >= 2) {
                                 val visibleCount = ((rawOffsets.size - 1) * drawProgress)
                                     .coerceAtLeast(0.01f)

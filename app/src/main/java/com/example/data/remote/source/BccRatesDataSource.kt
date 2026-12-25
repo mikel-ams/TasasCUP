@@ -17,6 +17,8 @@ import com.example.domain.model.OfficialHistoryPoint
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -103,8 +105,9 @@ class BccRatesDataSource @Inject constructor(
         val start = today.minusDays(30).format(DateTimeFormatter.ISO_LOCAL_DATE)
         val end = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
 
+        val permits = Semaphore(2)
         HISTORY_CURRENCIES.map { currencyCode ->
-            async {
+            async { permits.withPermit {
                 try {
                     val url = "$URL_BCC_API_HISTORY?fechaInicio=$start&fechaFin=$end&codigoMoneda=$currencyCode"
                     val request = Request.Builder()
@@ -127,7 +130,7 @@ class BccRatesDataSource @Inject constructor(
                 } catch (_: Throwable) {
                     emptyList()
                 }
-            }
+            } }
         }.awaitAll().flatten()
     }
 

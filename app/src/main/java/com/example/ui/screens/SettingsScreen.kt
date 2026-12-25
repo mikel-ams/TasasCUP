@@ -1,6 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import androidx.core.content.FileProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,7 +57,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -90,6 +99,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.remote.source.WorkerNetworkDiagnostics
+import com.example.notifications.SpecialHoliday
+import com.example.notifications.SpecialHolidayWorker
 import com.example.domain.model.AlertCurrencies
 import com.example.domain.model.AppAccentPalette
 import com.example.domain.model.AppUpdateState
@@ -157,6 +169,24 @@ fun SettingsScreen(
     onDisableDeveloperTools: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val logScope = rememberCoroutineScope()
+    var exportingLog by remember { mutableStateOf(false) }
+    var selectedHoliday by remember { mutableStateOf(SpecialHoliday.CHRISTMAS_EVE) }
+    var holidayMenuExpanded by remember { mutableStateOf(false) }
+    var pendingHolidayTest by remember { mutableStateOf(false) }
+    val holidayTestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingHolidayTest) {
+            pendingHolidayTest = false
+            val messageRes = if (granted && SpecialHolidayWorker.sendTestNotification(context, selectedHoliday)) {
+                R.string.dev_tools_holiday_sent
+            } else {
+                R.string.dev_tools_holiday_blocked
+            }
+            android.widget.Toast.makeText(context, messageRes, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val prefs = uiState.preferences
 
@@ -1042,6 +1072,140 @@ fun SettingsScreen(
                         text = stringResource(R.string.dev_tools_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.dev_tools_network_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val noReport = stringResource(R.string.dev_tools_network_empty)
+                    val reportTitle = stringResource(R.string.dev_tools_network_export)
+                    FilledTonalButton(
+                        onClick = {
+                            if (!exportingLog) {
+                                exportingLog = true
+                                logScope.launch {
+                                    try {
+                                        val report = WorkerNetworkDiagnostics.report().ifBlank { noReport }
+                                        val file = withContext(Dispatchers.IO) {
+                                            val dir = File(context.cacheDir, "shared_diagnostics").apply { mkdirs() }
+                                            File(dir, "elCAMBIO-network.log").apply {
+                                                writeText("elCAMBIO ${com.example.BuildConfig.VERSION_NAME} · R07.1\n" + report)
+                                            }
+                                        }
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            clipData = android.content.ClipData.newRawUri(reportTitle, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(share, reportTitle))
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Exception) {
+                                        android.widget.Toast.makeText(context, R.string.dev_tools_network_export_error, android.widget.Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        exportingLog = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !exportingLog,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(reportTitle)
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+
+                    Text(
+                        text = stringResource(R.string.dev_tools_holiday_title),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = stringResource(R.string.dev_tools_holiday_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { holidayMenuExpanded = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("dev_tools_holiday_picker")
+                        ) {
+                            Text(
+                                text = "${selectedHoliday.windowLabel()} — ${stringResource(selectedHoliday.title)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = null
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = holidayMenuExpanded,
+                            onDismissRequest = { holidayMenuExpanded = false }
+                        ) {
+                            SpecialHoliday.entries.forEach { holiday ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "${holiday.windowLabel()} — ${stringResource(holiday.title)}",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    onClick = {
+                                        selectedHoliday = holiday
+                                        holidayMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val needsPermission = Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            if (needsPermission) {
+                                pendingHolidayTest = true
+                                holidayTestLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                val messageRes = if (SpecialHolidayWorker.sendTestNotification(context, selectedHoliday)) {
+                                    R.string.dev_tools_holiday_sent
+                                } else {
+                                    R.string.dev_tools_holiday_blocked
+                                }
+                                android.widget.Toast.makeText(context, messageRes, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dev_tools_holiday_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.dev_tools_holiday_send))
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
 
                     Row(

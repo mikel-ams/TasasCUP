@@ -62,13 +62,18 @@ object SummaryImageSharer {
                 primaryCode = primaryCode,
                 palette = palette
             )
-            val targetDir = File(context.cacheDir, SHARED_SUMMARY_DIR).apply { mkdirs() }
-            val outFile = File(targetDir, SUMMARY_FILE_NAME)
-            FileOutputStream(outFile).use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            try {
+                val targetDir = File(context.cacheDir, SHARED_SUMMARY_DIR).apply { mkdirs() }
+                val outFile = File(targetDir, SUMMARY_FILE_NAME)
+                FileOutputStream(outFile).use { stream ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                        throw java.io.IOException("Unable to encode summary")
+                    }
+                }
+                outFile
+            } finally {
+                bitmap.recycle()
             }
-            bitmap.recycle()
-            outFile
         }.getOrNull()
     }
 

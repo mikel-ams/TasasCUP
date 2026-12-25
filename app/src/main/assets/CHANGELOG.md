@@ -1,5 +1,26 @@
 # Registro de cambios
 
+## [1.0.1] — Build 2
+
+En esta actualización hemos mejorado el funcionamiento general de elCAMBIO para ofrecer una experiencia más rápida, fluida y eficiente, especialmente en dispositivos con recursos limitados.
+
+### Novedades
+
+- Añadidas notificaciones especiales.
+
+### Mejoras
+
+- Optimizaciones del código y reducción del consumo de memoria.
+- Mayor fluidez de la interfaz y los gráficos.
+- Mejoras en la consulta del historial de tasas.
+- Optimización del funcionamiento de los widgets.
+- Mejoras de rendimiento y estabilidad en Bolsa Express.
+
+### Correcciones
+
+- Solucionado un problema de conexión que impedía obtener las tasas desde la fuente principal de datos en Cuba sin utilizar una VPN.
+- Correcciones menores para mejorar la estabilidad general de la aplicación.
+
 ## [1.0.0] — Primera versión pública · Build 1
 
 ### Primera versión pública

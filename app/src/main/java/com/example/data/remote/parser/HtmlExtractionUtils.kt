@@ -11,6 +11,7 @@ import org.jsoup.nodes.Document
 import com.example.util.HavanaTime
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -190,6 +191,9 @@ internal object HtmlExtractionUtils {
         return null
     }
 
+    private fun localHavana(local: LocalDateTime): ZonedDateTime =
+        HavanaTime.localDateTimeToInstant(local).let { it.atZone(HavanaTime.displayZoneFor(it)) }
+
     fun parseFlexibleDateTime(
         raw: String,
         fallbackYear: Int = ZonedDateTime.now(HAVANA).year
@@ -200,18 +204,18 @@ internal object HtmlExtractionUtils {
         // 1. Epoch numérico (segundos o milisegundos)
         text.toLongOrNull()?.takeIf { it > 946_684_800L }?.let { epoch ->
             val instant = if (epoch < 10_000_000_000L) Instant.ofEpochSecond(epoch) else Instant.ofEpochMilli(epoch)
-            return instant.atZone(HAVANA) to false
+            return instant.atZone(HavanaTime.displayZoneFor(instant)) to false
         }
 
         // 2. ISO-8601 con offset o Z
         if (text.contains('T')) {
             runCatching {
                 ZonedDateTime.parse(text, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                    .withZoneSameInstant(HAVANA)
+                    .toInstant().let { it.atZone(HavanaTime.displayZoneFor(it)) }
             }.getOrNull()?.let { return it to false }
 
             runCatching {
-                Instant.parse(text).atZone(HAVANA)
+                Instant.parse(text).let { it.atZone(HavanaTime.displayZoneFor(it)) }
             }.getOrNull()?.let { return it to false }
         }
 
@@ -230,11 +234,11 @@ internal object HtmlExtractionUtils {
                     if (ap.equals("p", ignoreCase = true)) hour += 12
                 }
                 runCatching {
-                    ZonedDateTime.of(y, mon, d, hour, minRaw, 0, 0, HAVANA)
+                    localHavana(LocalDateTime.of(y, mon, d, hour, minRaw, 0))
                 }.getOrNull()?.let { return it to false }
             } else {
                 runCatching {
-                    ZonedDateTime.of(y, mon, d, 12, 0, 0, 0, HAVANA)
+                    localHavana(LocalDateTime.of(y, mon, d, 12, 0, 0))
                 }.getOrNull()?.let { return it to true }
             }
         }
@@ -249,9 +253,9 @@ internal object HtmlExtractionUtils {
             val sec = m.groupValues[6].toIntOrNull() ?: 0
             runCatching {
                 if (h != null && min != null) {
-                    ZonedDateTime.of(y, mon, d, h, min, sec, 0, HAVANA) to false
+                    localHavana(LocalDateTime.of(y, mon, d, h, min, sec)) to false
                 } else {
-                    ZonedDateTime.of(y, mon, d, 12, 0, 0, 0, HAVANA) to true
+                    localHavana(LocalDateTime.of(y, mon, d, 12, 0, 0)) to true
                 }
             }.getOrNull()?.let { return it }
         }
@@ -266,9 +270,9 @@ internal object HtmlExtractionUtils {
             val sec = m.groupValues[6].toIntOrNull() ?: 0
             runCatching {
                 if (h != null && min != null) {
-                    ZonedDateTime.of(y, mon, d, h, min, sec, 0, HAVANA) to false
+                    localHavana(LocalDateTime.of(y, mon, d, h, min, sec)) to false
                 } else {
-                    ZonedDateTime.of(y, mon, d, 12, 0, 0, 0, HAVANA) to true
+                    localHavana(LocalDateTime.of(y, mon, d, 12, 0, 0)) to true
                 }
             }.getOrNull()?.let { return it }
         }
@@ -280,7 +284,7 @@ internal object HtmlExtractionUtils {
             if (mon in 1..12 && d in 1..31) {
                 runCatching {
                     val candidate = LocalDate.of(fallbackYear, mon, d)
-                    ZonedDateTime.of(candidate, LocalTime.NOON, HAVANA) to true
+                    localHavana(candidate.atTime(LocalTime.NOON)) to true
                 }.getOrNull()?.let { return it }
             }
         }

@@ -1,0 +1,204 @@
+diff --git a/app/src/main/java/com/example/TasasCupApplication.kt b/app/src/main/java/com/example/TasasCupApplication.kt
+--- a/app/src/main/java/com/example/TasasCupApplication.kt
++++ b/app/src/main/java/com/example/TasasCupApplication.kt
+@@ -37,3 +37,4 @@
+         super.onCreate()
+         registerBackgroundIconSync()
+         com.example.worker.AppUpdateWorker.schedule(this)
++        com.example.notifications.SpecialHolidayWorker.schedule(this)
+diff --git a/app/src/main/java/com/example/notifications/SpecialHolidayWorker.kt b/app/src/main/java/com/example/notifications/SpecialHolidayWorker.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/example/notifications/SpecialHolidayWorker.kt
+@@ -0,0 +1,104 @@
++package com.example.notifications
++
++import android.Manifest
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.os.Build
++import androidx.core.app.NotificationCompat
++import androidx.core.app.NotificationManagerCompat
++import androidx.core.content.ContextCompat
++import androidx.work.CoroutineWorker
++import androidx.work.ExistingPeriodicWorkPolicy
++import androidx.work.PeriodicWorkRequestBuilder
++import androidx.work.WorkManager
++import androidx.work.WorkerParameters
++import com.example.MainActivity
++import com.example.R
++import com.example.util.HavanaTime
++import java.time.Instant
++import java.time.MonthDay
++import java.util.concurrent.TimeUnit
++
++internal enum class SpecialHoliday(val date: MonthDay, val title: Int, val body: Int) {
++    NEW_YEAR(MonthDay.of(1, 1), R.string.holiday_new_year, R.string.holiday_new_year_body),
++    LOVE(MonthDay.of(2, 14), R.string.holiday_love, R.string.holiday_love_body),
++    WOMEN(MonthDay.of(3, 8), R.string.holiday_women, R.string.holiday_women_body),
++    EARTH(MonthDay.of(4, 22), R.string.holiday_earth, R.string.holiday_earth_body),
++    WORKERS(MonthDay.of(5, 1), R.string.holiday_workers, R.string.holiday_workers_body),
++    PEACE(MonthDay.of(9, 21), R.string.holiday_peace, R.string.holiday_peace_body),
++    CHRISTMAS_EVE(MonthDay.of(12, 24), R.string.holiday_eve, R.string.holiday_eve_body),
++    CHRISTMAS(MonthDay.of(12, 25), R.string.holiday_christmas, R.string.holiday_christmas_body),
++    INNOCENTS(MonthDay.of(12, 28), R.string.holiday_innocents, R.string.holiday_innocents_body),
++    YEAR_END(MonthDay.of(12, 31), R.string.holiday_end, R.string.holiday_end_body);
++
++    companion object {
++        fun at(instant: Instant): SpecialHoliday? {
++            val local = instant.atZone(HavanaTime.displayZoneFor(instant))
++            if (local.hour !in 9..21) return null
++            return entries.firstOrNull { it.date == MonthDay.from(local) }
++        }
++    }
++}
++
++class SpecialHolidayWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
++    override suspend fun doWork(): Result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
++        val context = applicationContext
++        val system = context.getSystemService(NotificationManager::class.java)
++            ?: return@withContext Result.success()
++        system.createNotificationChannel(NotificationChannel(
++            CHANNEL, context.getString(R.string.holiday_channel), NotificationManager.IMPORTANCE_LOW
++        ))
++        val now = Instant.now()
++        val holiday = SpecialHoliday.at(now) ?: return@withContext Result.success()
++        val manager = NotificationManagerCompat.from(context)
++        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
++                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
++            return@withContext Result.success()
++        }
++        if (!manager.areNotificationsEnabled() ||
++            system.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) {
++            return@withContext Result.success()
++        }
++        val year = HavanaTime.localDateFor(now).year
++        val prefs = context.getSharedPreferences("special_holiday_delivery", Context.MODE_PRIVATE)
++        val key = holiday.name
++        if (prefs.getInt(key, Int.MIN_VALUE) >= year) return@withContext Result.success()
++        val intent = PendingIntent.getActivity(context, 7301,
++            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
++            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
++        val body = context.getString(holiday.body)
++        val notification = NotificationCompat.Builder(context, CHANNEL)
++            .setSmallIcon(R.drawable.ic_stat_tasascup)
++            .setContentTitle(context.getString(holiday.title))
++            .setContentText(body)
++            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
++            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
++            .setPriority(NotificationCompat.PRIORITY_LOW)
++            .setOnlyAlertOnce(true)
++            .setAutoCancel(true)
++            .setContentIntent(intent)
++            .build()
++        try {
++            // Reserve before posting: prefer missing a greeting to repeating it after a crash.
++            if (!prefs.edit().putInt(key, year).commit()) return@withContext Result.success()
++            manager.notify("special_holiday_${key}_$year", 7301, notification)
++        } catch (_: SecurityException) {
++            // Permission may have been revoked between the check and posting.
++        }
++        Result.success()
++    }
++
++    companion object {
++        private const val CHANNEL = "elcambio_special_holidays"
++        fun schedule(context: Context) {
++            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
++                "elcambio_special_holidays", ExistingPeriodicWorkPolicy.KEEP,
++                PeriodicWorkRequestBuilder<SpecialHolidayWorker>(6, TimeUnit.HOURS).build()
++            )
++        }
++    }
++}
+diff --git a/app/src/main/res/values/special_holidays.xml b/app/src/main/res/values/special_holidays.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/values/special_holidays.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="holiday_channel">Notificaciones especiales</string>
++    <string name="holiday_new_year">¡Feliz Año Nuevo! 🎉</string>
++    <string name="holiday_new_year_body">Que este año llegue cargado de salud, alegría y buenas noticias.</string>
++    <string name="holiday_love">El amor no tiene tasa de cambio ❤️</string>
++    <string name="holiday_love_body">¡Feliz Día de los Enamorados!</string>
++    <string name="holiday_women">¡Feliz Día de la Mujer! 🌷</string>
++    <string name="holiday_women_body">Nuestro reconocimiento y cariño en este día.</string>
++    <string name="holiday_earth">Nuestro planeta no tiene precio 🌎</string>
++    <string name="holiday_earth_body">Cuidemos juntos nuestro hogar.</string>
++    <string name="holiday_workers">¡Feliz Día del Trabajador!</string>
++    <string name="holiday_workers_body">Gracias por el esfuerzo de cada día.</string>
++    <string name="holiday_peace">La paz es nuestra mejor inversión 🕊️</string>
++    <string name="holiday_peace_body">Que nunca nos falten motivos para construirla.</string>
++    <string name="holiday_eve">¡Feliz Nochebuena!</string>
++    <string name="holiday_eve_body">Que disfrutes una noche llena de cariño.</string>
++    <string name="holiday_christmas">¡Feliz Navidad! 🎄</string>
++    <string name="holiday_christmas_body">Nuestros mejores deseos para ti y tu familia.</string>
++    <string name="holiday_innocents">¡Tenemos una nueva moneda: el CUPido! 😂</string>
++    <string name="holiday_innocents_body">¡Inocente! El cariño no cotiza en el mercado.</string>
++    <string name="holiday_end">¡Despidamos el año juntos! 🥂</string>
++    <string name="holiday_end_body">Gracias por acompañarnos. ¡Por un año lleno de oportunidades!</string>
++</resources>
+diff --git a/app/src/test/java/com/example/notifications/SpecialHolidayTest.kt b/app/src/test/java/com/example/notifications/SpecialHolidayTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/example/notifications/SpecialHolidayTest.kt
+@@ -0,0 +1,20 @@
++package com.example.notifications
++
++import java.time.Instant
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class SpecialHolidayTest {
++    @Test fun christmasAndInnocents() {
++        assertEquals(SpecialHoliday.CHRISTMAS, SpecialHoliday.at(Instant.parse("2026-12-25T16:00:00Z")))
++        assertEquals(SpecialHoliday.INNOCENTS, SpecialHoliday.at(Instant.parse("2026-12-28T16:00:00Z")))
++    }
++    @Test fun noLateOrOrdinaryGreeting() {
++        assertNull(SpecialHoliday.at(Instant.parse("2026-12-25T07:00:00Z")))
++        assertNull(SpecialHoliday.at(Instant.parse("2026-12-26T16:00:00Z")))
++    }
++    @Test fun repeatsNextYear() {
++        assertEquals(SpecialHoliday.NEW_YEAR, SpecialHoliday.at(Instant.parse("2028-01-01T16:00:00Z")))
++    }
++}
+diff --git a/docs/R07.2-release-notes.md b/docs/R07.2-release-notes.md
+new file mode 100644
+--- /dev/null
++++ b/docs/R07.2-release-notes.md
+@@ -0,0 +1,28 @@
++# R07.2 — Instrucciones de integración
++
++Regla de oro: incorporar a AGENTS.md como norma permanente que ningún cambio exclusivo de Ajustes de desarrollo se incluya en notas públicas, novedades de la app ni GitHub Releases. Redactar en español natural, con Novedades, Mejoras y Correcciones, omitiendo categorías vacías y tecnicismos. Mantener el formato que consume el actualizador y el workflow.
++
++Sustituir únicamente la sección pendiente de publicación en ambos CHANGELOG.md (raíz y app/src/main/assets), preservando el historial publicado y manteniendo ambos archivos idénticos. Verificar SemVer contra el último tag publicado: si las notificaciones especiales se consideran nueva capacidad pública, corresponde 1.1.0; si se clasifican como mejora menor según la política del proyecto, mantener 1.0.1. No incrementar versionCode por revisiones internas. No publicar.
++
++## Conectividad y rendimiento
++
++En esta actualización hemos mejorado el funcionamiento general de elCAMBIO para ofrecer una experiencia más rápida, fluida y eficiente, especialmente en dispositivos con recursos limitados.
++
++### Novedades
++
++- Añadidas notificaciones especiales.
++
++### Mejoras
++
++- Optimizaciones del código y reducción del consumo de memoria.
++- Mayor fluidez de la interfaz y los gráficos.
++- Mejoras en la consulta del historial de tasas.
++- Optimización del funcionamiento de los widgets.
++- Mejoras de rendimiento y estabilidad en Bolsa Express.
++
++### Correcciones
++
++- Solucionado un problema de conexión que impedía obtener las tasas desde la fuente principal de datos en Cuba sin utilizar una VPN.
++- Correcciones menores para mejorar la estabilidad general de la aplicación.
++
++Eliminar este documento de integración después de trasladar las reglas y notas a sus archivos definitivos. Verificar que el permiso de notificaciones existente y las preferencias globales de la app se respetan; si hay un interruptor global propio, integrarlo en el worker sin confundirlo con las alertas de tasas. Ejecutar lint, pruebas unitarias, assembleDebug y git diff --check. No modificar firma ni workflow.

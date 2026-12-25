@@ -10,7 +10,7 @@ import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.example.R
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
 import kotlin.math.roundToInt
 
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
@@ -27,8 +27,11 @@ private val GoogleSansFlex = FontFamily(
     }.toTypedArray()
 )
 
-private val HeroAxisFontCache = ConcurrentHashMap<Int, FontFamily>()
-private val HeroDetailFontCache = ConcurrentHashMap<Int, FontFamily>()
+private val HeroAxisFontCache = LruCache<Int, FontFamily>(128)
+private val HeroDetailFontCache = LruCache<Int, FontFamily>(32)
+
+private inline fun LruCache<Int, FontFamily>.family(key: Int, create: () -> FontFamily): FontFamily =
+    synchronized(this) { get(key) ?: create().also { put(key, it) } }
 
 /**
  * Familia variable Google Sans Flex para el valor principal de cambio:
@@ -41,7 +44,7 @@ fun heroRateFontFamily(collapseFraction: Float, opticalSizeSp: Float): FontFamil
     val step = (collapseFraction.coerceIn(0f, 1f) * 60f).roundToInt().coerceIn(0, 60)
     val opszBucket = ((opticalSizeSp / 2f).roundToInt() * 2).coerceIn(16, 144)
     val cacheKey = step * 256 + opszBucket
-    return HeroAxisFontCache.getOrPut(cacheKey) {
+    return HeroAxisFontCache.family(cacheKey) {
         val t = step / 60f
         val width = lerp(140f, 110f, t)
         val weight = lerp(400, 700, t)
@@ -68,7 +71,7 @@ fun heroRateFontFamily(collapseFraction: Float, opticalSizeSp: Float): FontFamil
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 fun heroDetailRateFontFamily(opticalSizeSp: Float): FontFamily {
     val opszBucket = ((opticalSizeSp / 2f).roundToInt() * 2).coerceIn(16, 144)
-    return HeroDetailFontCache.getOrPut(opszBucket) {
+    return HeroDetailFontCache.family(opszBucket) {
         FontFamily(
             Font(
                 resId = R.font.google_sans_flex_variable,

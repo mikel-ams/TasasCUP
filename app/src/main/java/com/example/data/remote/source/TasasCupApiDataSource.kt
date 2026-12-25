@@ -1,5 +1,7 @@
 package com.example.data.remote.source
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.example.data.remote.parser.HtmlExtractionUtils
 import com.example.domain.model.AlertCurrencies
 import com.example.domain.model.ApiDataStatus
@@ -86,15 +88,21 @@ open class TasasCupApiDataSource(
     private val delayMillis: suspend (Long) -> Unit = { delay(it) }
 ) : RatesDataSource {
 
+    private var workerContext: Context? = null
+    private val workerTransport by lazy { workerContext?.let { WorkerTransport.create(it, okHttpClient) } }
+
     @Inject
     constructor(
         okHttpClient: OkHttpClient,
-        json: Json
+        json: Json,
+        @ApplicationContext context: Context
     ) : this(
         okHttpClient = okHttpClient,
         json = json,
         baseUrl = DEFAULT_BASE_URL
-    )
+    ) {
+        workerContext = context.applicationContext
+    }
 
     override val sourceType: DataSourceType = DataSourceType.API
 
@@ -117,9 +125,15 @@ open class TasasCupApiDataSource(
             url = "${baseUrl.trimEnd('/')}/api/v1/rates",
             forceRefresh = forceRefresh
         )
-        val ratesDto = decodeRatesResponse(ratesBody)
+        val ratesDto = try {
+            decodeRatesResponse(ratesBody)
+        } catch (e: ParseException) {
+            WorkerNetworkDiagnostics.record("/api/v1/rates JSON_INVALID")
+            throw e
+        }
         val status = ApiDataStatus.fromWire(ratesDto.status)
         if (!ratesDto.success || status == ApiDataStatus.UNAVAILABLE) {
+            WorkerNetworkDiagnostics.record("/api/v1/rates DATA_UNAVAILABLE")
             throw WorkerApiException(
                 httpCode = null,
                 apiStatus = status,
@@ -140,11 +154,15 @@ open class TasasCupApiDataSource(
             null
         }
 
-        val snapshot = mapRatesToSnapshot(
-            dto = ratesDto,
-            historyPayload = historyPayload,
-            fetchedAt = fetchedAt
-        )
+        val snapshot = try {
+            mapRatesToSnapshot(dto = ratesDto, historyPayload = historyPayload, fetchedAt = fetchedAt)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            WorkerNetworkDiagnostics.record("/api/v1/rates DATA_INVALID:${e.javaClass.simpleName}")
+            throw e
+        }
+        WorkerNetworkDiagnostics.record("/api/v1/rates DATA_VALID status=${status.wireValue} publication=${snapshot.informalTimestamp.toInstant()}")
         val meta = WorkerSyncMeta(
             status = status,
             stale = ratesDto.stale || status == ApiDataStatus.STALE,
@@ -454,52 +472,47 @@ open class TasasCupApiDataSource(
     ): String {
         var attempt = 0
         while (true) {
-            val requestBuilder = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .header("User-Agent", MOBILE_USER_AGENT)
-            if (forceRefresh) {
-                requestBuilder.cacheControl(CacheControl.FORCE_NETWORK)
-            }
-
-            val responseResult = okHttpClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
-                val code = response.code
-                val retryAfterSec = parseRetryAfterSeconds(response)
-                val bodyString = readBoundedBody(response, MAX_JSON_RESPONSE_BYTES)
-
-                when {
-                    response.isSuccessful -> {
-                        if (bodyString.isBlank()) {
-                            throw ParseException("Respuesta vacía del servidor")
-                        }
-                        return@use bodyString
-                    }
-                    code == 503 && allowErrorBodyFor503 && bodyString.isNotBlank() -> {
-                        return@use bodyString
-                    }
-                    code == 429 && attempt < MAX_429_RETRIES -> {
-                        val waitSec = (retryAfterSec ?: DEFAULT_429_WAIT_SECONDS).coerceIn(1L, MAX_429_WAIT_SECONDS)
-                        attempt++
-                        delayMillis(waitSec * 1_000L)
-                        return@use null
-                    }
-                    else -> {
-                        val parsedStatus = if (code == 503) ApiDataStatus.UNAVAILABLE else ApiDataStatus.UNKNOWN
-                        throw WorkerApiException(
-                            httpCode = code,
-                            apiStatus = parsedStatus,
-                            retryAfterSeconds = retryAfterSec,
-                            message = when (code) {
-                                400 -> "Solicitud inválida (HTTP 400)"
-                                429 -> "Demasiadas solicitudes (HTTP 429)"
-                                503 -> "Servicio temporalmente no disponible (HTTP 503)"
-                                else -> "Error HTTP $code al consultar tasas"
-                            }
-                        )
-                    }
+            val reply = workerTransport?.get(url, forceRefresh) ?: run {
+                val request = Request.Builder().url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", MOBILE_USER_AGENT)
+                    .apply { if (forceRefresh) cacheControl(CacheControl.FORCE_NETWORK) }
+                    .build()
+                okHttpClient.newCall(request).awaitResponse().use { response ->
+                    WorkerHttpReply(response.code, response.header("Retry-After"),
+                        readBoundedBody(response, MAX_JSON_RESPONSE_BYTES), response.protocol.toString())
                 }
             }
-            if (responseResult != null) return responseResult
+            val code = reply.code
+            val retryAfterSec = parseRetryAfterValue(reply.retryAfter)
+            val bodyString = reply.body
+            when {
+                code in 200..299 -> {
+                    if (bodyString.isBlank()) throw ParseException("Respuesta vacía del servidor")
+                    return bodyString
+                }
+                code == 503 && allowErrorBodyFor503 && bodyString.isNotBlank() -> return bodyString
+                code == 429 && attempt < MAX_429_RETRIES -> {
+                    val waitSec = (retryAfterSec ?: DEFAULT_429_WAIT_SECONDS).coerceIn(1L, MAX_429_WAIT_SECONDS)
+                    attempt++
+                    delayMillis(waitSec * 1_000L)
+                }
+                workerTransport != null && code in listOf(502, 503, 504) && attempt == 0 -> {
+                    attempt++
+                    delayMillis(1_000L)
+                }
+                else -> throw WorkerApiException(
+                    httpCode = code,
+                    apiStatus = if (code == 503) ApiDataStatus.UNAVAILABLE else ApiDataStatus.UNKNOWN,
+                    retryAfterSeconds = retryAfterSec,
+                    message = when (code) {
+                        400 -> "Solicitud inválida (HTTP 400)"
+                        429 -> "Demasiadas solicitudes (HTTP 429)"
+                        503 -> "Servicio temporalmente no disponible (HTTP 503)"
+                        else -> "Error HTTP $code al consultar tasas"
+                    }
+                )
+            }
         }
     }
 
@@ -581,9 +594,6 @@ open class TasasCupApiDataSource(
             null
         }
     }
-
-    private fun parseRetryAfterSeconds(response: Response): Long? =
-        parseRetryAfterValue(response.header("Retry-After"))
 
     private fun parseLocalDate(raw: String?): LocalDate? {
         val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null

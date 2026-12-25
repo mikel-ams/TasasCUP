@@ -360,7 +360,7 @@ class MultiSourceAndHistoryRepositoryTest {
         v1OpenHelper.close()
 
         val migratedDb = Room.databaseBuilder(context, TasasDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(TasasDatabase.MIGRATION_1_2)
+            .addMigrations(TasasDatabase.MIGRATION_1_2, TasasDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
         try {

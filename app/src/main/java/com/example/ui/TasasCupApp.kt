@@ -581,7 +581,7 @@ fun TasasCupApp(
                     // Los copos se dibujan dentro de hazeSource para caer detrás de la barra flotante
                     // y del desenfoque progresivo inferior (visibles difuminados bajo el cristal).
                     com.example.ui.components.SnowfallOverlay(
-                        enabled = snowfallEnabled,
+                        enabled = snowfallEnabled && !showStockGameFromFab,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

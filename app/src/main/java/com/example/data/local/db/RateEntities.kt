@@ -5,7 +5,14 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "rate_snapshots")
+@Entity(
+    tableName = "rate_snapshots",
+    indices = [
+        Index(value = ["source", "isInformalApproximate", "informalTimestampEpochMillis", "fetchedAtEpochMillis"]),
+        Index(value = ["informalTimestampEpochMillis"]),
+        Index(value = ["formalTimestampEpochMillis"])
+    ]
+)
 data class RateSnapshotEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val source: String,
@@ -28,7 +35,8 @@ data class RateSnapshotEntity(
     ],
     indices = [
         Index(value = ["snapshotId"]),
-        Index(value = ["code", "timestampEpochMillis"])
+        Index(value = ["code", "timestampEpochMillis"]),
+        Index(value = ["timestampEpochMillis"])
     ]
 )
 data class RateEntryEntity(

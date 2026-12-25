@@ -9,4 +9,5 @@
     <cache-path
         name="shared_summary"
         path="shared_summary/" />
+    <cache-path name="shared_diagnostics" path="shared_diagnostics/" />
 </paths>

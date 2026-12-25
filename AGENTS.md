@@ -10,13 +10,13 @@ Este documento describe la arquitectura vigente, invariantes de seguridad y conf
 app/src/main/java/com/example/
 ├── TasasCupApplication.kt          # Inicialización Hilt + WorkManager + programación periódica
 ├── MainActivity.kt                 # Edge-to-edge, WindowSizeClass, deep links validados, AppIconSwitcher
-├── di/AppModules.kt                # Hilt: OkHttp, Room (MIGRATION_1_2), Json, WidgetUpdater, AlertNotifier
+├── di/AppModules.kt                # Hilt: OkHttp, Room (MIGRATION_1_2 y MIGRATION_2_3), Json, WidgetUpdater, AlertNotifier
 ├── domain/model/
 │   ├── RateModels.kt               # Dominio, DataSourceType, ApiDataStatus, UserPreferences, reglas de alertas
 │   └── AppUpdateModels.kt          # SemVer, UpdateManifest, AppUpdateErrorKind, AppUpdateState
 ├── data/
 │   ├── local/
-│   │   ├── db/                     # RateEntities.kt, TasasDao.kt, TasasDatabase.kt (Room v2, exportSchema=true)
+│   │   ├── db/                     # RateEntities.kt, TasasDao.kt, TasasDatabase.kt (Room v3, exportSchema=true)
 │   │   └── prefs/                  # SecureTokenStore.kt (Keystore AES-GCM), UserPreferencesStore.kt (DataStore)
 │   ├── remote/
 │   │   ├── parser/                 # HtmlExtractionUtils.kt, CubaDivisasParser.kt, BccRatesParser.kt
@@ -43,12 +43,18 @@ app/src/main/java/com/example/
 │   └── screens/                    # HomeScreen, HistoryScreen, ConverterScreen, SettingsScreen, AboutScreen,
 │                                   # StockMiniGameOverlay + minigame/{BrokerGameModels, BrokerCandleChart, BrokerSubViews}
 └── util/
-    ├── HavanaTime.kt               # Zona canónica America/Havana + ajuste temporal DST Cuba (2026-11-01..2027-03-14)
+    ├── HavanaTime.kt               # Zona canónica America/Havana + ajuste temporal DST Cuba (2026-11-01..2027-11-07)
     ├── Formatters.kt               # Formateo CUP, deltas, procedencia y fechas con HavanaTime.displayZoneFor
     ├── ApkShareHelper.kt           # Compartición segura de APK por FileProvider no exportado
     ├── AppIconSwitcher.kt          # Activity aliases Default / Granate Pastel
     └── SummaryImageSharer.kt       # Generación y compartición de tarjeta resumen como imagen
 ```
+
+### R07 — Transporte experimental
+- Solo las consultas públicas del Worker usan HttpEngine (Android 34+ con extensión S 7), OkHttp y alternativa HTTP/1.1. Mantener TLS y límites de tamaño; no modificar la pila de red del actualizador ni los proveedores externos.
+- Developer Tools permite compartir el diagnóstico de la sesión como archivo .log temporal. Mantener 80 eventos y un máximo de 192 caracteres por evento, sin escrituras periódicas. No registrar URLs completas, direcciones IP, claves, cuerpos ni mensajes de excepción.
+- La fuente primaria precisa y vigente puede sustituir un respaldo aproximado adquirido antes, dentro de 10 minutos, sin modificar fechas históricas. Un respaldo exacto más reciente se conserva.
+- Validar R07 en dispositivos físicos con y sin VPN por Wi-Fi y datos móviles antes de etiquetar una release.
 
 ### Flujo principal de tasas
 1. `HomeViewModel`, `SyncRatesWorker` o el widget invocan `RatesRepository.syncRates(forceRefresh)`.
@@ -62,13 +68,13 @@ app/src/main/java/com/example/
 
 - **Identidad:** nombre comercial **elCAMBIO**, `applicationId = "com.ams.elcambio"`, `namespace = "com.example"`. No renombrar `tasascup_db`, `tasascup_prefs` ni `tasascup_secure_credentials` sin migración explícita (protege datos existentes).
 - **UI y accesibilidad:** Jetpack Compose + Material 3 Expressive, strings externalizados en `res/values/strings.xml`, objetivos táctiles `>= 48.dp`, `contentDescription` significativos, soporte de `LocalReduceMotion` y alternativas accesibles en gráficos Canvas.
-- **Fechas y zona horaria:** almacenar instantes UTC (`epochMillis`) y usar siempre `HavanaTime.ZONE_ID` / `HavanaTime.displayZoneFor(instant)` al formatear. No mantener excepciones DST indefinidamente; verificar `HavanaTime.kt` al llegar 2027-03-14.
+- **Fechas y zona horaria:** almacenar instantes UTC (`epochMillis`) y usar siempre `HavanaTime.ZONE_ID` / `HavanaTime.displayZoneFor(instant)` al formatear. No mantener excepciones DST indefinidamente; verificar `HavanaTime.kt` al llegar 2027-11-07.
 - **Conversor:** normalizar códigos con `AlertCurrencies.normalizeCode`; nunca sustituir silenciosamente la divisa seleccionada cuando no hay tasa.
 - **Widgets Glance:** máximo 10 hijos directos por contenedor (`Column`, `Row`, `Box`).
 
 ## 3. Reglas de Room, concurrencia y cancelación
 
-- **`TasasDatabase` (v2, `exportSchema = true`):** esquemas exportados en `app/schemas/` mediante KSP (`room.schemaLocation`). **Prohibido** usar `fallbackToDestructiveMigration`. Toda modificación de esquema requiere incrementar `version`, añadir `Migration` explícita y prueba con datos preexistentes.
+- **`TasasDatabase` (v3, `exportSchema = true`):** esquemas exportados en `app/schemas/` mediante KSP (`room.schemaLocation`). **Prohibido** usar `fallbackToDestructiveMigration`. Toda modificación de esquema requiere incrementar `version`, añadir `Migration` explícita y prueba con datos preexistentes.
 - **Cancelación:** `CancellationException` siempre se relanza inmediatamente sin activar fallbacks ni ser tragada por `runCatching`.
 - **Aislamiento:** fallos en BCC, alertas o widgets Glance nunca invalidan una sincronización informal ya persistida.
 - **Histórico:** no descargar 90 días en cada refresco manual si existe histórico reciente dentro de `HISTORY_SYNC_COOLDOWN_MILLIS`.
@@ -107,7 +113,16 @@ app/src/main/java/com/example/
      - **MAJOR (`X.0.0`):** cambios incompatibles, rediseños estructurales profundos o migraciones que alteren el contrato para los usuarios.
      - **MINOR (`x.Y.0`):** nuevas funcionalidades compatibles (nuevas pantallas, controles, modos o capacidades visibles).
      - **PATCH (`x.y.Z`):** correcciones de errores, ajustes visuales, optimizaciones de rendimiento o mejoras menores sin nuevas funciones mayores.
-   - Para 1.0.0, titular Primera versión pública y enumerar las funcionalidades disponibles, no cambios internos de desarrollo. Desde la segunda publicación, redactar y actualizar la nueva sección `## [X.Y.Z] — Build N` en `CHANGELOG.md` (con subsecciones `### Añadido`, `### Cambiado`, `### Corregido` en español claro y en Markdown compatible con los modales de alerta y novedades de la app).
+   - Para 1.0.0, titular Primera versión pública y enumerar las funcionalidades disponibles, no cambios internos de desarrollo.
+   - **Normas permanentes para el registro de cambios público (`CHANGELOG.md`) desde futuras versiones:**
+     - Usar un lenguaje natural, claro, profesional y orientado al usuario general, describiendo los beneficios y mejoras perceptibles.
+     - Evitar tecnicismos innecesarios, nombres de clases, archivos, dependencias, métodos y referencias internas a parches de desarrollo.
+     - Redactar cada nueva versión bajo `## [X.Y.Z] — Build N` agrupando los cambios en **### Novedades**, **### Mejoras** y **### Correcciones**; omitir cualquier categoría vacía.
+     - Mantener descripciones breves, precisas y sin repeticiones, agrupando correcciones técnicas relacionadas en una misma descripción comprensible.
+     - No incluir funcionalidades que todavía no hayan sido implementadas.
+     - Respetar SemVer, conservar íntegros los registros de versiones anteriores y mantener el formato compatible con el actualizador interno y el workflow de publicación.
+     - **Regla de oro:** ningún cambio exclusivo de los Ajustes de desarrollo deberá aparecer en los registros de cambios públicos, novedades de la app ni GitHub Releases.
+     - Los informes técnicos de desarrollo y auditoría deben mantenerse siempre separados del registro de cambios público.
    - Mantener `CHANGELOG.md` (raíz) y `app/src/main/assets/CHANGELOG.md` **idénticos** (el workflow CI lo valida con `cmp`).
 3. Ejecutar `lintDebug` y `testDebugUnitTest` en CI; `assembleDebug` solo en AI Studio con su clave local. Para validar el APK de producción sin tag ni borrador, ejecutar manualmente el workflow en main con `build_signed_apk`.
 4. Secretos en GitHub Actions: `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD` (y opcionalmente `ANDROID_KEY_ALIAS` si el alias original no es `upload`, y `ANDROID_EXPECTED_CERT_SHA256`).

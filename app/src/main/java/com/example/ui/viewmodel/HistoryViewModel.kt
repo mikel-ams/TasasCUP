@@ -13,6 +13,10 @@ import com.example.domain.model.AlertCurrencies
 import com.example.domain.model.RateHistoryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -147,35 +151,42 @@ class HistoryViewModel @Inject constructor(
         }
     }
 
+    private fun rangeStart(range: HistoryRange): Long =
+        range.days?.let { days ->
+            val today = HavanaTime.localDateFor(Instant.now())
+            HavanaTime.localDateTimeToInstant(today.minusDays(days - 1).atStartOfDay()).toEpochMilli()
+        } ?: Long.MIN_VALUE
+
     private val singleHistoryFlow = combine(
-        marketMode,
-        effectiveSingleCurrencyFlow,
-        effectiveBccSegmentFlow
-    ) { mode, code, segment ->
-        Triple(mode, code, segment)
-    }.flatMapLatest { (mode, code, segment) ->
-        val flow = if (mode == HistoryMarketMode.INFORMAL) {
-            repository.observeHistoryForCurrency(code)
-        } else {
-            repository.observeOfficialHistoryForCurrency(code, segment)
+        marketMode, effectiveSingleCurrencyFlow, effectiveBccSegmentFlow, selectedRange, chartMode
+    ) { mode, code, segment, range, modeChart ->
+        HistoryFilters(mode, segment, code, range, modeChart)
+    }.flatMapLatest { filters ->
+        val (mode, segment, code, range, modeChart) = filters
+        val since = rangeStart(range)
+        val flow = when {
+            modeChart != HistoryChartMode.SINGLE -> flowOf(emptyList())
+            mode == HistoryMarketMode.INFORMAL -> repository.observeHistoryForCurrency(code, since)
+            else -> repository.observeOfficialHistoryForCurrency(code, segment, since)
         }
-        flow.map { points -> TaggedSingleHistory(mode, code, segment, points) }
+        flow.map { points -> TaggedSingleHistory(mode, code, segment, range, points) }
     }
 
     private val comparisonHistoryFlow = combine(
-        marketMode,
-        effectiveBccSegmentFlow,
-        effectiveInformalCurrenciesFlow,
-        effectiveOfficialCurrenciesFlow
-    ) { mode, segment, informalCodes, officialCodes ->
-        Triple(mode, segment, if (mode == HistoryMarketMode.INFORMAL) informalCodes else officialCodes)
-    }.flatMapLatest { (mode, segment, codes) ->
-        val flow = if (mode == HistoryMarketMode.INFORMAL) {
-            repository.observeMultiCurrencyHistory(codes)
-        } else {
-            repository.observeOfficialMultiCurrencyHistory(codes, segment)
+        marketMode, effectiveBccSegmentFlow, effectiveInformalCurrenciesFlow,
+        effectiveOfficialCurrenciesFlow, combine(selectedRange, chartMode) { range, mode -> range to mode }
+    ) { mode, segment, informalCodes, officialCodes, selection ->
+        Triple(mode, segment, if (mode == HistoryMarketMode.INFORMAL) informalCodes else officialCodes) to selection
+    }.flatMapLatest { (query, selection) ->
+        val (mode, segment, codes) = query
+        val (range, modeChart) = selection
+        val since = rangeStart(range)
+        val flow = when {
+            modeChart != HistoryChartMode.COMPARE_MAJOR -> flowOf(emptyMap())
+            mode == HistoryMarketMode.INFORMAL -> repository.observeMultiCurrencyHistory(codes, since)
+            else -> repository.observeOfficialMultiCurrencyHistory(codes, segment, since)
         }
-        flow.map { series -> TaggedComparisonHistory(mode, segment, series) }
+        flow.map { series -> TaggedComparisonHistory(mode, segment, range, series) }
     }
 
     private val filtersFlow = combine(
@@ -232,6 +243,7 @@ class HistoryViewModel @Inject constructor(
         val rawPoints = if (
             taggedSingle.mode == filters.marketMode &&
             taggedSingle.code == filters.currency &&
+            taggedSingle.range == filters.range &&
             (filters.marketMode == HistoryMarketMode.INFORMAL || taggedSingle.segment == filters.bccSegment)
         ) {
             taggedSingle.points
@@ -247,6 +259,7 @@ class HistoryViewModel @Inject constructor(
         }
         val rawComparison = if (
             taggedComparison.mode == filters.marketMode &&
+            taggedComparison.range == filters.range &&
             (filters.marketMode == HistoryMarketMode.INFORMAL || taggedComparison.segment == filters.bccSegment)
         ) {
             taggedComparison.series
@@ -299,7 +312,7 @@ class HistoryViewModel @Inject constructor(
             points = filtered,
             minCup = filtered.minOfOrNull { it.cup },
             maxCup = filtered.maxOfOrNull { it.cup },
-            avgCup = if (filtered.isNotEmpty()) filtered.map { it.cup }.average() else null,
+            avgCup = if (filtered.isNotEmpty()) filtered.sumOf { it.cup } / filtered.size else null,
             periodDeltaCup = deltaCup,
             periodDeltaPercent = deltaPercent,
             availableHistoryDays = availableDays,
@@ -308,9 +321,9 @@ class HistoryViewModel @Inject constructor(
             isLoadingRange = workerHistoryMeta.isLoading,
             rangeErrorMessage = workerHistoryMeta.errorMessage.takeIf { filters.marketMode == HistoryMarketMode.INFORMAL }
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).buffer(0).stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
         initialValue = HistoryUiState()
     )
 
@@ -421,12 +434,14 @@ class HistoryViewModel @Inject constructor(
         val mode: HistoryMarketMode,
         val code: String,
         val segment: String,
+        val range: HistoryRange,
         val points: List<RateHistoryPoint>
     )
 
     private data class TaggedComparisonHistory(
         val mode: HistoryMarketMode,
         val segment: String,
+        val range: HistoryRange,
         val series: Map<String, List<RateHistoryPoint>>
     )
 

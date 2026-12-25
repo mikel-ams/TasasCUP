@@ -12,7 +12,7 @@ import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
-import java.time.ZonedDateTime
+import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -56,7 +56,7 @@ class CubaDivisasDataSource @Inject constructor(
             val lastModified = response.header("Last-Modified")
             val snapshot = CubaDivisasParser.parse(
                 html = html,
-                fetchedAt = ZonedDateTime.now(HavanaTime.ZONE_ID)
+                fetchedAt = Instant.now().let { it.atZone(HavanaTime.displayZoneFor(it)) }
             )
             FetchOutcome.Success(
                 snapshot = snapshot,

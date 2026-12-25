@@ -10,6 +10,10 @@ import androidx.work.Configuration
 import com.example.data.local.prefs.UserPreferencesStore
 import com.example.util.AppIconSwitcher
 import com.example.widget.TasasWidgetReceiver
+import com.example.widget.TasasWidget2x1Receiver
+import com.example.widget.TasasWidget2x2Receiver
+import com.example.widget.TasasWidget2x4Receiver
+import kotlinx.coroutines.CancellationException
 import com.example.worker.SyncScheduler
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -42,13 +46,33 @@ class TasasCupApplication : Application(), Configuration.Provider {
         super.onCreate()
         registerBackgroundIconSync()
         com.example.worker.AppUpdateWorker.schedule(this)
+        com.example.notifications.SpecialHolidayWorker.schedule(this)
         appScope.launch {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                try {
+                    val log = java.io.File(cacheDir, "shared_diagnostics/elCAMBIO-network.log")
+                    if (log.isFile && System.currentTimeMillis() - log.lastModified() > 24L * 60L * 60L * 1000L) {
+                        log.delete()
+                    }
+                } catch (_: SecurityException) {
+                    // Cache cleanup must not prevent the regular sync.
+                }
+            }
             val prefs = preferencesStore.getPreferencesOnce()
             syncScheduler.schedulePeriodicSync(prefs.syncIntervalMinutes)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                runCatching {
-                    GlanceAppWidgetManager(this@TasasCupApplication)
-                        .setWidgetPreviews(TasasWidgetReceiver::class)
+                val manager = GlanceAppWidgetManager(this@TasasCupApplication)
+                for (receiver in listOf(
+                    TasasWidgetReceiver::class, TasasWidget2x1Receiver::class,
+                    TasasWidget2x2Receiver::class, TasasWidget2x4Receiver::class
+                )) {
+                    try {
+                        manager.setWidgetPreviews(receiver)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        // Retry at the next process startup.
+                    }
                 }
             }
         }

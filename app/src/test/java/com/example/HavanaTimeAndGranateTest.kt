@@ -28,7 +28,7 @@ class HavanaTimeAndGranateTest {
         assertTrue("Expected 19 dic 2026, got: $formattedFull", formattedFull.startsWith("19 dic 2026"))
         assertTrue("Expected 11:50 in Cuba UTC-4, got: $formattedFull", formattedFull.contains("11:50"))
 
-        val afterNextDst = Instant.parse("2027-03-14T05:00:00Z")
+        val afterNextDst = Instant.parse("2027-11-07T05:00:00Z")
         assertEquals(HavanaTime.ZONE_ID, HavanaTime.displayZoneFor(afterNextDst))
     }
 

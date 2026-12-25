@@ -73,7 +73,7 @@ class HomeViewModel @Inject constructor(
         if (code.isNullOrBlank()) {
             flowOf(emptyList())
         } else {
-            repository.observeHistoryForCurrency(code).map { points ->
+            repository.observeHistoryForCurrency(code, System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L).map { points ->
                 if (points.isEmpty()) {
                     emptyList()
                 } else {

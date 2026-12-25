@@ -85,6 +85,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -322,9 +323,13 @@ fun AboutScreen(
         R.drawable.ic_launcher_foreground_art
     }
     val scallopedShape = remember { PolygonShape(MaterialShapes.Cookie9Sided) }
-    val cookieBgColor = if (useGranateIcon) Color(0xFFFDF2F4) else Color(0xFFEBF3FD)
-
     val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // Alto contraste frente al fondo y sincronizado con el color de acento activo (paletas y Material You).
+    val cookieBgColor = if (isDarkSurface) {
+        lerp(Color.White, MaterialTheme.colorScheme.primary, 0.24f)
+    } else {
+        lerp(MaterialTheme.colorScheme.onPrimaryContainer, MaterialTheme.colorScheme.primary, 0.22f)
+    }
     val summaryStripBg = if (isDarkSurface) {
         MaterialTheme.colorScheme.surfaceContainerLowest
     } else {
@@ -391,7 +396,7 @@ fun AboutScreen(
                         shape = rotatingCookieShape,
                         fadeDistance = 48.dp,
                         strokeWidthPx = 1.5f,
-                        highlightColor = Color.White.copy(alpha = 0.90f)
+                        highlightColor = Color.White.copy(alpha = if (isDarkSurface) 0.90f else 0.42f)
                     )
                     .testTag("about_app_badge")
             ) {

@@ -23,7 +23,6 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.PreviewSizeMode
 import androidx.glance.appwidget.SizeMode
@@ -100,13 +99,6 @@ class GlanceWidgetUpdater @Inject constructor(
 ) : WidgetUpdater {
     override suspend fun updateAllWidgets() {
         updateAllTasasWidgets(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            val manager = GlanceAppWidgetManager(context)
-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidgetReceiver::class) }
-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x1Receiver::class) }
-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x2Receiver::class) }
-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x4Receiver::class) }
-        }
     }
 }
 
@@ -326,7 +318,7 @@ open class TasasGlanceWidget(
         val fullTs = (zonedTimestamp?.let(Formatters::formatCompactDateTime) ?: "--") + staleSuffix
 
         val primaryCode = com.example.domain.model.AlertCurrencies.normalizeCode(prefs.primaryCurrency)
-        val history = entryPoint.ratesRepository().observeHistoryForCurrency(primaryCode).first().takeLast(14)
+        val history = entryPoint.ratesRepository().recentWidgetHistory(primaryCode)
 
         val data = WidgetUiData(
             primaryCode = primaryCode,

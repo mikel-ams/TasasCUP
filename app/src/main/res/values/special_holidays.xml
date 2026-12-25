@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="holiday_channel">Notificaciones especiales</string>
+    <string name="holiday_new_year">¡Feliz Año Nuevo! 🎉</string>
+    <string name="holiday_new_year_body">Que este año llegue cargado de salud, alegría y buenas noticias.</string>
+    <string name="holiday_love">El amor no tiene tasa de cambio ❤️</string>
+    <string name="holiday_love_body">¡Feliz Día de los Enamorados!</string>
+    <string name="holiday_women">¡Feliz Día de la Mujer! 🌷</string>
+    <string name="holiday_women_body">Nuestro reconocimiento y cariño en este día.</string>
+    <string name="holiday_earth">Nuestro planeta no tiene precio 🌎</string>
+    <string name="holiday_earth_body">Cuidemos juntos nuestro hogar.</string>
+    <string name="holiday_workers">¡Feliz Día del Trabajador!</string>
+    <string name="holiday_workers_body">Gracias por el esfuerzo de cada día.</string>
+    <string name="holiday_peace">La paz es nuestra mejor inversión 🕊️</string>
+    <string name="holiday_peace_body">Que nunca nos falten motivos para construirla.</string>
+    <string name="holiday_eve">¡Feliz Nochebuena!</string>
+    <string name="holiday_eve_body">Que disfrutes una noche llena de cariño.</string>
+    <string name="holiday_christmas">¡Feliz Navidad! 🎄</string>
+    <string name="holiday_christmas_body">Nuestros mejores deseos para ti y tu familia.</string>
+    <string name="holiday_innocents">¡Tenemos una nueva moneda: el CUPido! 😂</string>
+    <string name="holiday_innocents_body">¡Inocente! El cariño no cotiza en el mercado.</string>
+    <string name="holiday_end">¡Despidamos el año juntos! 🥂</string>
+    <string name="holiday_end_body">Gracias por acompañarnos. ¡Por un año lleno de oportunidades!</string>
+</resources>

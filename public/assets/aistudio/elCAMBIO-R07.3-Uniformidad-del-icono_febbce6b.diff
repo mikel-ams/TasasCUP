@@ -1,0 +1,281 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 516a68b..5a31f86 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -14,10 +14,10 @@
+         android:dataExtractionRules="@xml/data_extraction_rules"
+         android:enableOnBackInvokedCallback="true"
+         android:fullBackupContent="@xml/backup_rules"
+-        android:icon="@drawable/ic_system_app_icon"
++        android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+         android:networkSecurityConfig="@xml/network_security_config"
+-        android:roundIcon="@drawable/ic_system_app_icon"
++        android:roundIcon="@mipmap/ic_launcher_round"
+         android:supportsRtl="true"
+         android:theme="@style/Theme.TasasCUP"
+         tools:targetApi="36">
+diff --git a/app/src/main/java/com/example/ui/screens/AboutScreen.kt b/app/src/main/java/com/example/ui/screens/AboutScreen.kt
+index 415f68f..fa34d0a 100644
+--- a/app/src/main/java/com/example/ui/screens/AboutScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/AboutScreen.kt
+@@ -322,9 +322,14 @@ fun AboutScreen(
+         R.drawable.ic_launcher_foreground_art
+     }
+     val scallopedShape = remember { PolygonShape(MaterialShapes.Cookie9Sided) }
+-    val cookieBgColor = if (useGranateIcon) Color(0xFFFDF2F4) else Color(0xFFEBF3FD)
+-
+     val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
++    // Separa visualmente la galleta del fondo claro sin alterar su aspecto en oscuro.
++    val cookieBgColor = when {
++        isDarkSurface && useGranateIcon -> Color(0xFFFDF2F4)
++        isDarkSurface -> Color(0xFFEBF3FD)
++        useGranateIcon -> Color(0xFFEEDBE4)
++        else -> Color(0xFFD4E1F2)
++    }
+     val summaryStripBg = if (isDarkSurface) {
+         MaterialTheme.colorScheme.surfaceContainerLowest
+     } else {
+diff --git a/app/src/main/res/drawable/ic_launcher_foreground.xml b/app/src/main/res/drawable/ic_launcher_foreground.xml
+index aa90562..387db11 100644
+--- a/app/src/main/res/drawable/ic_launcher_foreground.xml
++++ b/app/src/main/res/drawable/ic_launcher_foreground.xml
+@@ -1,15 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item
+-        android:width="108dp"
+-        android:height="108dp">
+-        <shape android:shape="rectangle">
+-            <solid android:color="@android:color/transparent" />
+-        </shape>
+-    </item>
++    <!-- 108dp fija el tamaño intrínseco, fill escala el arte con los límites reales. -->
+     <item
+         android:width="108dp"
+         android:height="108dp"
+         android:drawable="@drawable/ic_launcher_foreground_art"
+-        android:gravity="center" />
++        android:gravity="fill" />
+ </layer-list>
+diff --git a/app/src/main/res/drawable/ic_launcher_foreground_granate.xml b/app/src/main/res/drawable/ic_launcher_foreground_granate.xml
+index b931cf9..f37753e 100644
+--- a/app/src/main/res/drawable/ic_launcher_foreground_granate.xml
++++ b/app/src/main/res/drawable/ic_launcher_foreground_granate.xml
+@@ -1,15 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item
+-        android:width="108dp"
+-        android:height="108dp">
+-        <shape android:shape="rectangle">
+-            <solid android:color="@android:color/transparent" />
+-        </shape>
+-    </item>
++    <!-- 108dp fija el tamaño intrínseco, fill escala el arte con los límites reales. -->
+     <item
+         android:width="108dp"
+         android:height="108dp"
+         android:drawable="@drawable/ic_launcher_foreground_art_granate"
+-        android:gravity="center" />
++        android:gravity="fill" />
+ </layer-list>
+diff --git a/app/src/main/res/drawable/ic_launcher_monochrome.xml b/app/src/main/res/drawable/ic_launcher_monochrome.xml
+index 808f807..71bdb00 100644
+--- a/app/src/main/res/drawable/ic_launcher_monochrome.xml
++++ b/app/src/main/res/drawable/ic_launcher_monochrome.xml
+@@ -1,15 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item
+-        android:width="108dp"
+-        android:height="108dp">
+-        <shape android:shape="rectangle">
+-            <solid android:color="@android:color/transparent" />
+-        </shape>
+-    </item>
++    <!-- 108dp fija el tamaño intrínseco, fill escala el arte con los límites reales. -->
+     <item
+         android:width="108dp"
+         android:height="108dp"
+         android:drawable="@drawable/ic_launcher_monochrome_art"
+-        android:gravity="center" />
++        android:gravity="fill" />
+ </layer-list>
+diff --git a/app/src/main/res/drawable/ic_system_app_foreground.xml b/app/src/main/res/drawable/ic_system_app_foreground.xml
+deleted file mode 100644
+index c3bed3e..0000000
+--- a/app/src/main/res/drawable/ic_system_app_foreground.xml
++++ /dev/null
+@@ -1,10 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item android:width="108dp" android:height="108dp">
+-        <shape android:shape="rectangle">
+-            <solid android:color="@android:color/transparent" />
+-        </shape>
+-    </item>
+-    <item android:width="108dp" android:height="108dp"
+-        android:gravity="center" android:drawable="@drawable/ic_launcher_foreground_art" />
+-</layer-list>
+diff --git a/app/src/main/res/drawable/ic_system_app_icon.xml b/app/src/main/res/drawable/ic_system_app_icon.xml
+deleted file mode 100644
+index c882913..0000000
+--- a/app/src/main/res/drawable/ic_system_app_icon.xml
++++ /dev/null
+@@ -1,6 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+-    <background android:drawable="@drawable/ic_launcher_background" />
+-    <foreground android:drawable="@drawable/ic_system_app_foreground" />
+-    <monochrome android:drawable="@drawable/ic_system_app_monochrome" />
+-</adaptive-icon>
+diff --git a/app/src/main/res/drawable/ic_system_app_monochrome.xml b/app/src/main/res/drawable/ic_system_app_monochrome.xml
+deleted file mode 100644
+index ff4ac16..0000000
+--- a/app/src/main/res/drawable/ic_system_app_monochrome.xml
++++ /dev/null
+@@ -1,10 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item android:width="108dp" android:height="108dp">
+-        <shape android:shape="rectangle">
+-            <solid android:color="@android:color/transparent" />
+-        </shape>
+-    </item>
+-    <item android:width="108dp" android:height="108dp"
+-        android:gravity="center" android:drawable="@drawable/ic_launcher_monochrome_art" />
+-</layer-list>
+diff --git a/app/src/test/java/com/example/R06RegressionTest.kt b/app/src/test/java/com/example/R06RegressionTest.kt
+index f988fc7..70f15ae 100644
+--- a/app/src/test/java/com/example/R06RegressionTest.kt
++++ b/app/src/test/java/com/example/R06RegressionTest.kt
+@@ -1,7 +1,12 @@
+ package com.example
+ 
++import android.content.ComponentName
+ import android.content.Context
+ import android.content.pm.PackageManager
++import android.graphics.Rect
++import android.graphics.drawable.AdaptiveIconDrawable
++import android.graphics.drawable.LayerDrawable
++import android.view.Gravity
+ import androidx.core.app.NotificationManagerCompat
+ import androidx.test.core.app.ApplicationProvider
+ import com.example.data.remote.source.GitHubReleaseDataSource
+@@ -12,6 +17,7 @@ import com.example.domain.model.AppUpdateState
+ import com.example.domain.model.GitHubApkAsset
+ import com.example.domain.model.UpdateChannel
+ import com.example.ui.components.parseChangelogEntries
++import com.example.util.AppIconSwitcher
+ import com.example.worker.AppUpdateWorker
+ import com.sun.net.httpserver.HttpServer
+ import kotlinx.coroutines.test.runTest
+@@ -32,6 +38,7 @@ import java.net.InetSocketAddress
+ import java.nio.file.Files
+ import java.time.ZoneId
+ import java.util.concurrent.atomic.AtomicInteger
++import kotlin.math.roundToInt
+ 
+ @RunWith(RobolectricTestRunner::class)
+ @Config(sdk = [36])
+@@ -211,7 +218,7 @@ class R06RegressionTest {
+     }
+ 
+     @Test
+-    fun widget_previews_and_system_icon_resources_are_distinct_and_uniform() {
++    fun widget_previews_are_distinct() {
+         val context = ApplicationProvider.getApplicationContext<Context>()
+ 
+         // 4 widgets deben usar previewImage y previewLayout distintos entre sí y sin tasas ficticias
+@@ -244,26 +251,76 @@ class R06RegressionTest {
+         }
+         assertEquals(4, previewImages.size)
+         assertEquals(4, previewLayouts.size)
++    }
++
++    @Test
++    @androidx.annotation.RequiresApi(33) // Robolectric ejecuta esta prueba en API 36.
++    fun adaptive_icon_layers_follow_actual_bounds_at_multiple_sizes() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val layers = listOf(
++            R.drawable.ic_launcher_foreground,
++            R.drawable.ic_launcher_foreground_granate,
++            R.drawable.ic_launcher_monochrome
++        )
++        val expectedIntrinsic = android.util.TypedValue.applyDimension(
++            android.util.TypedValue.COMPLEX_UNIT_DIP,
++            108f,
++            context.resources.displayMetrics
++        ).roundToInt()
++        layers.forEach { id ->
++            val layer = requireNotNull(context.getDrawable(id)).mutate() as LayerDrawable
++            assertEquals(1, layer.numberOfLayers)
++            assertEquals(Gravity.FILL, layer.getLayerGravity(0))
++            assertEquals(expectedIntrinsic, layer.intrinsicWidth)
++            assertEquals(expectedIntrinsic, layer.intrinsicHeight)
+ 
+-        // Uniformidad del icono del sistema respecto al lanzador (108dp)
++            // Incluye límites menores y mayores que 108dp y un origen no nulo.
++            listOf(36, 48, 72, 108, 144, 216).forEach { size ->
++                val px = (size * context.resources.displayMetrics.density).roundToInt()
++                val bounds = Rect(5, 7, 5 + px, 7 + px)
++                layer.bounds = bounds
++                assertEquals("Artwork must scale with its layer: $id at ${size}dp",
++                    bounds, layer.getDrawable(0).bounds)
++            }
++        }
++
++        // Comprueba también el recorte adaptativo real, no solo el XML.
+         listOf(
+-            "ic_system_app_foreground.xml",
+-            "ic_system_app_monochrome.xml",
+-            "ic_launcher_foreground.xml",
+-            "ic_launcher_foreground_granate.xml",
+-            "ic_launcher_monochrome.xml"
+-        ).forEach { name ->
+-            val xml = File("src/main/res/drawable/$name").let {
+-                if (it.exists()) it else File("app/src/main/res/drawable/$name")
+-            }.readText()
+-            val sizes = Regex("""android:width="([0-9]+dp)"""").findAll(xml).map { it.groupValues[1] }.toList()
+-            assertTrue("Expected 108dp artwork layer in $name, found $sizes", sizes.all { it == "108dp" })
++            R.mipmap.ic_launcher, R.mipmap.ic_launcher_round,
++            R.mipmap.ic_launcher_granate, R.mipmap.ic_launcher_granate_round
++        ).forEach { id ->
++            val icon = requireNotNull(context.getDrawable(id)).mutate() as AdaptiveIconDrawable
++            listOf(48, 96, 192).forEach { size ->
++                val px = (size * context.resources.displayMetrics.density).roundToInt()
++                icon.setBounds(0, 0, px, px)
++                listOf(icon.foreground, requireNotNull(icon.monochrome)).forEach { drawable ->
++                    val layer = drawable as LayerDrawable
++                    assertTrue("Adaptive layer bounds must be populated", !layer.bounds.isEmpty)
++                    assertEquals(layer.bounds, layer.getDrawable(0).bounds)
++                }
++            }
+         }
++    }
+ 
+-        // Manifest conserva alias Default y Granate
++    @Test
++    fun application_and_launcher_aliases_use_canonical_adaptive_icons() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
+         val pm = context.packageManager
+         val appInfo = pm.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+-        assertTrue(appInfo.icon != 0)
++        val defaultIcons = setOf(R.mipmap.ic_launcher, R.mipmap.ic_launcher_round)
++        val granateIcons = setOf(R.mipmap.ic_launcher_granate, R.mipmap.ic_launcher_granate_round)
++        assertTrue(appInfo.icon in defaultIcons)
++
++        val defaultAlias = pm.getActivityInfo(
++            ComponentName(context.packageName, AppIconSwitcher.DEFAULT_ALIAS),
++            PackageManager.MATCH_DISABLED_COMPONENTS
++        )
++        val granateAlias = pm.getActivityInfo(
++            ComponentName(context.packageName, AppIconSwitcher.GRANATE_ALIAS),
++            PackageManager.MATCH_DISABLED_COMPONENTS
++        )
++        assertTrue(defaultAlias.icon in defaultIcons)
++        assertTrue(granateAlias.icon in granateIcons)
+     }
+ 
+     @Test

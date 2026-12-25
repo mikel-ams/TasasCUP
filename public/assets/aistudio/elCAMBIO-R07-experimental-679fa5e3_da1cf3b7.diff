@@ -1,0 +1,1011 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 7ede96b..005d58e 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -43,13 +43,19 @@ app/src/main/java/com/example/
+ │   └── screens/                    # HomeScreen, HistoryScreen, ConverterScreen, SettingsScreen, AboutScreen,
+ │                                   # StockMiniGameOverlay + minigame/{BrokerGameModels, BrokerCandleChart, BrokerSubViews}
+ └── util/
+-    ├── HavanaTime.kt               # Zona canónica America/Havana + ajuste temporal DST Cuba (2026-11-01..2027-03-14)
++    ├── HavanaTime.kt               # Zona canónica America/Havana + ajuste temporal DST Cuba (2026-11-01..2027-11-07)
+     ├── Formatters.kt               # Formateo CUP, deltas, procedencia y fechas con HavanaTime.displayZoneFor
+     ├── ApkShareHelper.kt           # Compartición segura de APK por FileProvider no exportado
+     ├── AppIconSwitcher.kt          # Activity aliases Default / Granate Pastel
+     └── SummaryImageSharer.kt       # Generación y compartición de tarjeta resumen como imagen
+ ```
+ 
++### R07 — Transporte experimental
++- Solo las consultas públicas del Worker usan HttpEngine (Android 34+ con extensión S 7), OkHttp y alternativa HTTP/1.1. Mantener TLS y límites de tamaño; no modificar la pila de red del actualizador ni los proveedores externos.
++- Developer Tools permite compartir el diagnóstico de la sesión. No registrar URLs completas, direcciones IP, claves, cuerpos ni mensajes de excepción.
++- La fuente primaria precisa y vigente puede sustituir un respaldo aproximado adquirido antes, dentro de 10 minutos, sin modificar fechas históricas. Un respaldo exacto más reciente se conserva.
++- Validar R07 en dispositivos físicos con y sin VPN por Wi-Fi y datos móviles antes de etiquetar una release.
++
+ ### Flujo principal de tasas
+ 1. `HomeViewModel`, `SyncRatesWorker` o el widget invocan `RatesRepository.syncRates(forceRefresh)`.
+ 2. Primero se consulta la fuente principal (`TasasCupApiDataSource`, Worker API pública), sin bloquearla por fuentes secundarias.
+@@ -62,7 +68,7 @@ app/src/main/java/com/example/
+ 
+ - **Identidad:** nombre comercial **elCAMBIO**, `applicationId = "com.ams.elcambio"`, `namespace = "com.example"`. No renombrar `tasascup_db`, `tasascup_prefs` ni `tasascup_secure_credentials` sin migración explícita (protege datos existentes).
+ - **UI y accesibilidad:** Jetpack Compose + Material 3 Expressive, strings externalizados en `res/values/strings.xml`, objetivos táctiles `>= 48.dp`, `contentDescription` significativos, soporte de `LocalReduceMotion` y alternativas accesibles en gráficos Canvas.
+-- **Fechas y zona horaria:** almacenar instantes UTC (`epochMillis`) y usar siempre `HavanaTime.ZONE_ID` / `HavanaTime.displayZoneFor(instant)` al formatear. No mantener excepciones DST indefinidamente; verificar `HavanaTime.kt` al llegar 2027-03-14.
++- **Fechas y zona horaria:** almacenar instantes UTC (`epochMillis`) y usar siempre `HavanaTime.ZONE_ID` / `HavanaTime.displayZoneFor(instant)` al formatear. No mantener excepciones DST indefinidamente; verificar `HavanaTime.kt` al llegar 2027-11-07.
+ - **Conversor:** normalizar códigos con `AlertCurrencies.normalizeCode`; nunca sustituir silenciosamente la divisa seleccionada cuando no hay tasa.
+ - **Widgets Glance:** máximo 10 hijos directos por contenedor (`Column`, `Row`, `Box`).
+ 
+diff --git a/app/src/main/java/com/example/data/local/db/TasasDao.kt b/app/src/main/java/com/example/data/local/db/TasasDao.kt
+index dde6657..1159eab 100644
+--- a/app/src/main/java/com/example/data/local/db/TasasDao.kt
++++ b/app/src/main/java/com/example/data/local/db/TasasDao.kt
+@@ -29,7 +29,13 @@ interface TasasDao {
+     @Query(
+         "SELECT * FROM rate_snapshots " +
+             "WHERE EXISTS (SELECT 1 FROM rate_entries WHERE rate_entries.snapshotId = rate_snapshots.id) " +
+-            "ORDER BY informalTimestampEpochMillis DESC, id DESC LIMIT 1"
++            "ORDER BY CASE WHEN source = 'cubadivisas' AND isInformalApproximate = 1 AND EXISTS (" +
++            "SELECT 1 FROM rate_snapshots AS p WHERE p.source = 'api' AND p.isInformalApproximate = 0 " +
++            "AND p.fetchedAtEpochMillis >= rate_snapshots.fetchedAtEpochMillis " +
++            "AND p.informalTimestampEpochMillis >= rate_snapshots.informalTimestampEpochMillis - 600000 " +
++            "AND p.informalTimestampEpochMillis <= rate_snapshots.informalTimestampEpochMillis " +
++            "AND EXISTS (SELECT 1 FROM rate_entries WHERE snapshotId = p.id)) THEN 1 ELSE 0 END, " +
++            "informalTimestampEpochMillis DESC, id DESC LIMIT 1"
+     )
+     fun observeLatestInformalSnapshot(): Flow<SnapshotWithRates?>
+ 
+@@ -37,7 +43,13 @@ interface TasasDao {
+     @Query(
+         "SELECT * FROM rate_snapshots " +
+             "WHERE EXISTS (SELECT 1 FROM rate_entries WHERE rate_entries.snapshotId = rate_snapshots.id) " +
+-            "ORDER BY informalTimestampEpochMillis DESC, id DESC LIMIT 1"
++            "ORDER BY CASE WHEN source = 'cubadivisas' AND isInformalApproximate = 1 AND EXISTS (" +
++            "SELECT 1 FROM rate_snapshots AS p WHERE p.source = 'api' AND p.isInformalApproximate = 0 " +
++            "AND p.fetchedAtEpochMillis >= rate_snapshots.fetchedAtEpochMillis " +
++            "AND p.informalTimestampEpochMillis >= rate_snapshots.informalTimestampEpochMillis - 600000 " +
++            "AND p.informalTimestampEpochMillis <= rate_snapshots.informalTimestampEpochMillis " +
++            "AND EXISTS (SELECT 1 FROM rate_entries WHERE snapshotId = p.id)) THEN 1 ELSE 0 END, " +
++            "informalTimestampEpochMillis DESC, id DESC LIMIT 1"
+     )
+     suspend fun getLatestInformalSnapshotOnce(): SnapshotWithRates?
+ 
+diff --git a/app/src/main/java/com/example/data/remote/parser/HtmlExtractionUtils.kt b/app/src/main/java/com/example/data/remote/parser/HtmlExtractionUtils.kt
+index 07f3207..f74fad4 100644
+--- a/app/src/main/java/com/example/data/remote/parser/HtmlExtractionUtils.kt
++++ b/app/src/main/java/com/example/data/remote/parser/HtmlExtractionUtils.kt
+@@ -11,6 +11,7 @@ import org.jsoup.nodes.Document
+ import com.example.util.HavanaTime
+ import java.time.Instant
+ import java.time.LocalDate
++import java.time.LocalDateTime
+ import java.time.LocalTime
+ import java.time.ZoneId
+ import java.time.ZonedDateTime
+@@ -190,6 +191,9 @@ internal object HtmlExtractionUtils {
+         return null
+     }
+ 
++    private fun localHavana(local: LocalDateTime): ZonedDateTime =
++        HavanaTime.localDateTimeToInstant(local).let { it.atZone(HavanaTime.displayZoneFor(it)) }
++
+     fun parseFlexibleDateTime(
+         raw: String,
+         fallbackYear: Int = ZonedDateTime.now(HAVANA).year
+@@ -200,18 +204,18 @@ internal object HtmlExtractionUtils {
+         // 1. Epoch numérico (segundos o milisegundos)
+         text.toLongOrNull()?.takeIf { it > 946_684_800L }?.let { epoch ->
+             val instant = if (epoch < 10_000_000_000L) Instant.ofEpochSecond(epoch) else Instant.ofEpochMilli(epoch)
+-            return instant.atZone(HAVANA) to false
++            return instant.atZone(HavanaTime.displayZoneFor(instant)) to false
+         }
+ 
+         // 2. ISO-8601 con offset o Z
+         if (text.contains('T')) {
+             runCatching {
+                 ZonedDateTime.parse(text, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+-                    .withZoneSameInstant(HAVANA)
++                    .toInstant().let { it.atZone(HavanaTime.displayZoneFor(it)) }
+             }.getOrNull()?.let { return it to false }
+ 
+             runCatching {
+-                Instant.parse(text).atZone(HAVANA)
++                Instant.parse(text).let { it.atZone(HavanaTime.displayZoneFor(it)) }
+             }.getOrNull()?.let { return it to false }
+         }
+ 
+@@ -230,11 +234,11 @@ internal object HtmlExtractionUtils {
+                     if (ap.equals("p", ignoreCase = true)) hour += 12
+                 }
+                 runCatching {
+-                    ZonedDateTime.of(y, mon, d, hour, minRaw, 0, 0, HAVANA)
++                    localHavana(LocalDateTime.of(y, mon, d, hour, minRaw, 0))
+                 }.getOrNull()?.let { return it to false }
+             } else {
+                 runCatching {
+-                    ZonedDateTime.of(y, mon, d, 12, 0, 0, 0, HAVANA)
++                    localHavana(LocalDateTime.of(y, mon, d, 12, 0, 0))
+                 }.getOrNull()?.let { return it to true }
+             }
+         }
+@@ -249,9 +253,9 @@ internal object HtmlExtractionUtils {
+             val sec = m.groupValues[6].toIntOrNull() ?: 0
+             runCatching {
+                 if (h != null && min != null) {
+-                    ZonedDateTime.of(y, mon, d, h, min, sec, 0, HAVANA) to false
++                    localHavana(LocalDateTime.of(y, mon, d, h, min, sec)) to false
+                 } else {
+-                    ZonedDateTime.of(y, mon, d, 12, 0, 0, 0, HAVANA) to true
++                    localHavana(LocalDateTime.of(y, mon, d, 12, 0, 0)) to true
+                 }
+             }.getOrNull()?.let { return it }
+         }
+@@ -266,9 +270,9 @@ internal object HtmlExtractionUtils {
+             val sec = m.groupValues[6].toIntOrNull() ?: 0
+             runCatching {
+                 if (h != null && min != null) {
+-                    ZonedDateTime.of(y, mon, d, h, min, sec, 0, HAVANA) to false
++                    localHavana(LocalDateTime.of(y, mon, d, h, min, sec)) to false
+                 } else {
+-                    ZonedDateTime.of(y, mon, d, 12, 0, 0, 0, HAVANA) to true
++                    localHavana(LocalDateTime.of(y, mon, d, 12, 0, 0)) to true
+                 }
+             }.getOrNull()?.let { return it }
+         }
+@@ -280,7 +284,7 @@ internal object HtmlExtractionUtils {
+             if (mon in 1..12 && d in 1..31) {
+                 runCatching {
+                     val candidate = LocalDate.of(fallbackYear, mon, d)
+-                    ZonedDateTime.of(candidate, LocalTime.NOON, HAVANA) to true
++                    localHavana(candidate.atTime(LocalTime.NOON)) to true
+                 }.getOrNull()?.let { return it }
+             }
+         }
+diff --git a/app/src/main/java/com/example/data/remote/source/CubaDivisasDataSource.kt b/app/src/main/java/com/example/data/remote/source/CubaDivisasDataSource.kt
+index fde78e9..2d1c0b4 100644
+--- a/app/src/main/java/com/example/data/remote/source/CubaDivisasDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/CubaDivisasDataSource.kt
+@@ -12,7 +12,7 @@ import okhttp3.CacheControl
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import java.io.IOException
+-import java.time.ZonedDateTime
++import java.time.Instant
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ 
+@@ -56,7 +56,7 @@ class CubaDivisasDataSource @Inject constructor(
+             val lastModified = response.header("Last-Modified")
+             val snapshot = CubaDivisasParser.parse(
+                 html = html,
+-                fetchedAt = ZonedDateTime.now(HavanaTime.ZONE_ID)
++                fetchedAt = Instant.now().let { it.atZone(HavanaTime.displayZoneFor(it)) }
+             )
+             FetchOutcome.Success(
+                 snapshot = snapshot,
+diff --git a/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt b/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt
+new file mode 100644
+index 0000000..3ee97f8
+--- /dev/null
++++ b/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt
+@@ -0,0 +1,98 @@
++package com.example.data.remote.source
++
++import android.content.Context
++import android.net.http.HttpEngine
++import android.net.http.HttpException
++import android.net.http.NetworkException
++import android.net.http.UrlRequest
++import android.net.http.UrlResponseInfo
++import androidx.annotation.RequiresApi
++import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withTimeoutOrNull
++import java.io.ByteArrayOutputStream
++import java.io.IOException
++import java.net.ProtocolException
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
++import java.nio.ByteBuffer
++import java.util.concurrent.Executors
++import kotlin.coroutines.resume
++import kotlin.coroutines.resumeWithException
++
++/** Kept in a separate class so Android 26–33 never need to load platform HTTP symbols. */
++@RequiresApi(34)
++internal class PlatformWorkerHttpAttempt(context: Context) : WorkerHttpAttempt {
++    private val engine = HttpEngine.Builder(context)
++        .setEnableQuic(true)
++        .addQuicHint(WorkerTransport.WORKER_HOST, 443, 443)
++        .build()
++    private val executor = Executors.newSingleThreadExecutor()
++
++    override suspend fun get(url: String, forceRefresh: Boolean): WorkerHttpReply =
++        withTimeoutOrNull(12_000L) { execute(url, forceRefresh) }
++            ?: throw SocketTimeoutException("HttpEngine deadline")
++
++    private suspend fun execute(url: String, forceRefresh: Boolean): WorkerHttpReply =
++        suspendCancellableCoroutine { continuation ->
++            val out = ByteArrayOutputStream()
++            val callback = object : UrlRequest.Callback {
++                override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) {
++                    if (continuation.isActive) continuation.resumeWithException(ProtocolException("Worker redirect"))
++                    request.cancel()
++                }
++
++                override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) {
++                    request.read(ByteBuffer.allocateDirect(8192))
++                }
++
++                override fun onReadCompleted(request: UrlRequest, info: UrlResponseInfo, byteBuffer: ByteBuffer) {
++                    byteBuffer.flip()
++                    if (out.size().toLong() + byteBuffer.remaining() > TasasCupApiDataSource.MAX_JSON_RESPONSE_BYTES) {
++                        if (continuation.isActive) continuation.resumeWithException(WorkerResponseLimitException())
++                        request.cancel()
++                        return
++                    }
++                    val bytes = ByteArray(byteBuffer.remaining())
++                    byteBuffer.get(bytes)
++                    out.write(bytes)
++                    byteBuffer.clear()
++                    request.read(byteBuffer)
++                }
++
++                override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
++                    val retryAfter = info.headers.asMap.entries
++                        .firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
++                        ?.value?.firstOrNull()
++                    if (continuation.isActive) continuation.resume(
++                        WorkerHttpReply(info.httpStatusCode, retryAfter,
++                            out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol)
++                    )
++                }
++
++                override fun onFailed(request: UrlRequest, info: UrlResponseInfo?, error: HttpException) {
++                    val failure = if (error is NetworkException) {
++                        when (error.errorCode) {
++                            NetworkException.ERROR_HOSTNAME_NOT_RESOLVED -> UnknownHostException("HttpEngine DNS")
++                            NetworkException.ERROR_TIMED_OUT, NetworkException.ERROR_CONNECTION_TIMED_OUT ->
++                                SocketTimeoutException("HttpEngine timeout")
++                            else -> IOException("HttpEngine network error", error)
++                        }
++                    } else IOException("HttpEngine request failed", error)
++                    if (error is NetworkException) WorkerNetworkDiagnostics.record("HttpEngine code=${error.errorCode}")
++                    if (continuation.isActive) continuation.resumeWithException(failure)
++                }
++
++                override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
++                    if (continuation.isActive) continuation.resumeWithException(IOException("HttpEngine canceled"))
++                }
++            }
++            val request = engine.newUrlRequestBuilder(url, executor, callback)
++                .setHttpMethod("GET")
++                .addHeader("Accept", "application/json")
++                .addHeader("User-Agent", MOBILE_USER_AGENT)
++                .apply { if (forceRefresh) setCacheDisabled(true) }
++                .build()
++            continuation.invokeOnCancellation { request.cancel() }
++            if (continuation.isActive) request.start()
++        }
++}
+diff --git a/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt b/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
+index f6ac7f8..09814ca 100644
+--- a/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
+@@ -1,5 +1,7 @@
+ package com.example.data.remote.source
+ 
++import android.content.Context
++import dagger.hilt.android.qualifiers.ApplicationContext
+ import com.example.data.remote.parser.HtmlExtractionUtils
+ import com.example.domain.model.AlertCurrencies
+ import com.example.domain.model.ApiDataStatus
+@@ -86,15 +88,21 @@ open class TasasCupApiDataSource(
+     private val delayMillis: suspend (Long) -> Unit = { delay(it) }
+ ) : RatesDataSource {
+ 
++    private var workerContext: Context? = null
++    private val workerTransport by lazy { workerContext?.let { WorkerTransport.create(it, okHttpClient) } }
++
+     @Inject
+     constructor(
+         okHttpClient: OkHttpClient,
+-        json: Json
++        json: Json,
++        @ApplicationContext context: Context
+     ) : this(
+         okHttpClient = okHttpClient,
+         json = json,
+         baseUrl = DEFAULT_BASE_URL
+-    )
++    ) {
++        workerContext = context.applicationContext
++    }
+ 
+     override val sourceType: DataSourceType = DataSourceType.API
+ 
+@@ -117,9 +125,15 @@ open class TasasCupApiDataSource(
+             url = "${baseUrl.trimEnd('/')}/api/v1/rates",
+             forceRefresh = forceRefresh
+         )
+-        val ratesDto = decodeRatesResponse(ratesBody)
++        val ratesDto = try {
++            decodeRatesResponse(ratesBody)
++        } catch (e: ParseException) {
++            WorkerNetworkDiagnostics.record("/api/v1/rates JSON_INVALID")
++            throw e
++        }
+         val status = ApiDataStatus.fromWire(ratesDto.status)
+         if (!ratesDto.success || status == ApiDataStatus.UNAVAILABLE) {
++            WorkerNetworkDiagnostics.record("/api/v1/rates DATA_UNAVAILABLE")
+             throw WorkerApiException(
+                 httpCode = null,
+                 apiStatus = status,
+@@ -140,11 +154,15 @@ open class TasasCupApiDataSource(
+             null
+         }
+ 
+-        val snapshot = mapRatesToSnapshot(
+-            dto = ratesDto,
+-            historyPayload = historyPayload,
+-            fetchedAt = fetchedAt
+-        )
++        val snapshot = try {
++            mapRatesToSnapshot(dto = ratesDto, historyPayload = historyPayload, fetchedAt = fetchedAt)
++        } catch (ce: CancellationException) {
++            throw ce
++        } catch (e: Exception) {
++            WorkerNetworkDiagnostics.record("/api/v1/rates DATA_INVALID:${e.javaClass.simpleName}")
++            throw e
++        }
++        WorkerNetworkDiagnostics.record("/api/v1/rates DATA_VALID status=${status.wireValue} publication=${snapshot.informalTimestamp.toInstant()}")
+         val meta = WorkerSyncMeta(
+             status = status,
+             stale = ratesDto.stale || status == ApiDataStatus.STALE,
+@@ -462,44 +480,41 @@ open class TasasCupApiDataSource(
+                 requestBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+             }
+ 
+-            val responseResult = okHttpClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
+-                val code = response.code
+-                val retryAfterSec = parseRetryAfterSeconds(response)
+-                val bodyString = readBoundedBody(response, MAX_JSON_RESPONSE_BYTES)
+-
+-                when {
+-                    response.isSuccessful -> {
+-                        if (bodyString.isBlank()) {
+-                            throw ParseException("Respuesta vacía del servidor")
+-                        }
+-                        return@use bodyString
+-                    }
+-                    code == 503 && allowErrorBodyFor503 && bodyString.isNotBlank() -> {
+-                        return@use bodyString
+-                    }
+-                    code == 429 && attempt < MAX_429_RETRIES -> {
+-                        val waitSec = (retryAfterSec ?: DEFAULT_429_WAIT_SECONDS).coerceIn(1L, MAX_429_WAIT_SECONDS)
+-                        attempt++
+-                        delayMillis(waitSec * 1_000L)
+-                        return@use null
+-                    }
+-                    else -> {
+-                        val parsedStatus = if (code == 503) ApiDataStatus.UNAVAILABLE else ApiDataStatus.UNKNOWN
+-                        throw WorkerApiException(
+-                            httpCode = code,
+-                            apiStatus = parsedStatus,
+-                            retryAfterSeconds = retryAfterSec,
+-                            message = when (code) {
+-                                400 -> "Solicitud inválida (HTTP 400)"
+-                                429 -> "Demasiadas solicitudes (HTTP 429)"
+-                                503 -> "Servicio temporalmente no disponible (HTTP 503)"
+-                                else -> "Error HTTP $code al consultar tasas"
+-                            }
+-                        )
+-                    }
++            val reply = workerTransport?.get(url, forceRefresh)
++                ?: okHttpClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
++                    WorkerHttpReply(response.code, response.header("Retry-After"),
++                        readBoundedBody(response, MAX_JSON_RESPONSE_BYTES), response.protocol.toString())
++                }
++            val code = reply.code
++            val retryAfterSec = parseRetryAfterValue(reply.retryAfter)
++            val bodyString = reply.body
++            when {
++                code in 200..299 -> {
++                    if (bodyString.isBlank()) throw ParseException("Respuesta vacía del servidor")
++                    return bodyString
++                }
++                code == 503 && allowErrorBodyFor503 && bodyString.isNotBlank() -> return bodyString
++                code == 429 && attempt < MAX_429_RETRIES -> {
++                    val waitSec = (retryAfterSec ?: DEFAULT_429_WAIT_SECONDS).coerceIn(1L, MAX_429_WAIT_SECONDS)
++                    attempt++
++                    delayMillis(waitSec * 1_000L)
+                 }
++                workerTransport != null && code in listOf(502, 503, 504) && attempt == 0 -> {
++                    attempt++
++                    delayMillis(1_000L)
++                }
++                else -> throw WorkerApiException(
++                    httpCode = code,
++                    apiStatus = if (code == 503) ApiDataStatus.UNAVAILABLE else ApiDataStatus.UNKNOWN,
++                    retryAfterSeconds = retryAfterSec,
++                    message = when (code) {
++                        400 -> "Solicitud inválida (HTTP 400)"
++                        429 -> "Demasiadas solicitudes (HTTP 429)"
++                        503 -> "Servicio temporalmente no disponible (HTTP 503)"
++                        else -> "Error HTTP $code al consultar tasas"
++                    }
++                )
+             }
+-            if (responseResult != null) return responseResult
+         }
+     }
+ 
+@@ -582,9 +597,6 @@ open class TasasCupApiDataSource(
+         }
+     }
+ 
+-    private fun parseRetryAfterSeconds(response: Response): Long? =
+-        parseRetryAfterValue(response.header("Retry-After"))
+-
+     private fun parseLocalDate(raw: String?): LocalDate? {
+         val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+         return try {
+diff --git a/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt b/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt
+new file mode 100644
+index 0000000..455df3f
+--- /dev/null
++++ b/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt
+@@ -0,0 +1,21 @@
++package com.example.data.remote.source
++
++import java.time.Instant
++
++/** Bounded, process-local report. Never records URL queries, IPs, headers, bodies or exception messages. */
++internal object WorkerNetworkDiagnostics {
++    private const val LIMIT = 80
++    private val events = ArrayDeque<String>()
++
++    @Synchronized
++    fun record(event: String) {
++        if (events.size >= LIMIT) events.removeFirst()
++        events.addLast("${Instant.now()} $event")
++    }
++
++    @Synchronized
++    fun report(): String = events.joinToString("\n")
++
++    @Synchronized
++    fun clear() = events.clear()
++}
+diff --git a/app/src/main/java/com/example/data/remote/source/WorkerTransport.kt b/app/src/main/java/com/example/data/remote/source/WorkerTransport.kt
+new file mode 100644
+index 0000000..68862d2
+--- /dev/null
++++ b/app/src/main/java/com/example/data/remote/source/WorkerTransport.kt
+@@ -0,0 +1,142 @@
++package com.example.data.remote.source
++
++import android.content.Context
++import android.os.Build
++import android.os.ext.SdkExtensions
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import okhttp3.CacheControl
++import okhttp3.Call
++import okhttp3.EventListener
++import okhttp3.Handshake
++import java.net.InetSocketAddress
++import java.net.Proxy
++import java.net.InetAddress
++import okhttp3.OkHttpClient
++import okhttp3.Protocol
++import okhttp3.Request
++import okhttp3.HttpUrl.Companion.toHttpUrl
++import java.io.IOException
++import java.net.ConnectException
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
++import java.net.ProtocolException
++import java.util.concurrent.TimeUnit
++import javax.net.ssl.SSLException
++import javax.net.ssl.SSLPeerUnverifiedException
++
++internal data class WorkerHttpReply(
++    val code: Int,
++    val retryAfter: String?,
++    val body: String,
++    val protocol: String
++)
++
++internal fun interface WorkerHttpAttempt {
++    suspend fun get(url: String, forceRefresh: Boolean): WorkerHttpReply
++}
++
++/** Only transport exceptions trigger another engine. HTTP responses keep existing semantics. */
++internal class WorkerTransport(private val attempts: List<Pair<String, WorkerHttpAttempt>>) {
++    @Volatile private var lastHealthy: Pair<String, Long>? = null
++
++    suspend fun get(url: String, forceRefresh: Boolean): WorkerHttpReply {
++        val endpoint = url.toHttpUrl()
++        require(endpoint.isHttps && endpoint.host == WORKER_HOST && endpoint.port == 443 &&
++            endpoint.username.isEmpty() && endpoint.password.isEmpty())
++        var last: IOException? = null
++        // Short process-local preference; expires after 60s or a transport failure.
++        val preferred = lastHealthy?.takeIf { System.nanoTime() - it.second < TimeUnit.SECONDS.toNanos(60) }?.first
++        val ordered = attempts.sortedBy { if (it.first == preferred) 0 else 1 }
++        for ((name, attempt) in ordered) {
++            currentCoroutineContext().ensureActive()
++            val started = System.nanoTime()
++            try {
++                val reply = attempt.get(url, forceRefresh)
++                val protocol = reply.protocol.takeIf { it.matches(Regex("[a-zA-Z0-9./+_-]{1,32}")) } ?: "unknown"
++                WorkerNetworkDiagnostics.record("${endpoint.encodedPath} $name HTTP=${reply.code} protocol=$protocol ms=${elapsed(started)}")
++                if (reply.code in 200..299) lastHealthy = name to System.nanoTime()
++                return reply
++            } catch (ce: CancellationException) {
++                throw ce
++            } catch (e: IOException) {
++                currentCoroutineContext().ensureActive()
++                val kind = when (e) {
++                    is UnknownHostException -> "DNS"
++                    is SocketTimeoutException -> "TIMEOUT"
++                    is ConnectException -> "CONNECT"
++                    is SSLException -> "TLS"
++                    is ProtocolException -> "PROTOCOL"
++                    is WorkerResponseLimitException -> "BODY_LIMIT"
++                    else -> "IO:${e.javaClass.simpleName}"
++                }
++                WorkerNetworkDiagnostics.record("${endpoint.encodedPath} $name $kind ms=${elapsed(started)}")
++                // Never retry certificate/hostname failures, redirects or oversized responses.
++                if (e is SSLPeerUnverifiedException || e is SSLException ||
++                    e is ProtocolException || e is WorkerResponseLimitException) throw e
++                if (lastHealthy?.first == name) lastHealthy = null
++                last = e
++            }
++        }
++        throw last ?: IOException("No Worker transport available")
++    }
++
++    companion object {
++        const val WORKER_HOST = "tasascup-api.appmovilhabana.workers.dev"
++        private fun elapsed(started: Long) = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
++
++        fun create(context: Context, shared: OkHttpClient): WorkerTransport {
++            val bounded = shared.newBuilder()
++                .followRedirects(false).followSslRedirects(false)
++                .retryOnConnectionFailure(true)
++                .eventListenerFactory { object : EventListener() {
++                    private fun step(call: Call, event: String) =
++                        WorkerNetworkDiagnostics.record("${call.request().url.encodedPath} $event")
++                    override fun dnsStart(call: Call, domainName: String) = step(call, "DNS_START")
++                    override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) =
++                        step(call, "DNS_OK")
++                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) =
++                        step(call, "TCP_START")
++                    override fun secureConnectStart(call: Call) = step(call, "TLS_START")
++                    override fun secureConnectEnd(call: Call, handshake: Handshake?) = step(call, "TLS_OK")
++                } }
++                .connectTimeout(8, TimeUnit.SECONDS)
++                .readTimeout(8, TimeUnit.SECONDS)
++                .callTimeout(12, TimeUnit.SECONDS)
++                .build()
++            val http1 = bounded.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
++            val attempts = mutableListOf<Pair<String, WorkerHttpAttempt>>()
++            if (Build.VERSION.SDK_INT >= 34 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 7) {
++                try {
++                    attempts += "HttpEngine" to PlatformWorkerHttpAttempt(context.applicationContext)
++                } catch (_: LinkageError) {
++                    WorkerNetworkDiagnostics.record("HttpEngine unavailable")
++                } catch (_: RuntimeException) {
++                    WorkerNetworkDiagnostics.record("HttpEngine unavailable")
++                }
++            }
++            attempts += "OkHttp" to okhttpAttempt(bounded)
++            attempts += "HTTP1" to okhttpAttempt(http1)
++            return WorkerTransport(attempts)
++        }
++
++        private fun okhttpAttempt(client: OkHttpClient) = WorkerHttpAttempt { url, force ->
++            val request = Request.Builder().url(url)
++                .header("Accept", "application/json").header("User-Agent", MOBILE_USER_AGENT)
++                .apply { if (force) cacheControl(CacheControl.FORCE_NETWORK) }.build()
++            client.newCall(request).awaitResponse().use { response ->
++                val body = try {
++                    readBodyBounded(response, TasasCupApiDataSource.MAX_JSON_RESPONSE_BYTES)
++                } catch (e: IOException) {
++                    if (e.message?.startsWith("Respuesta HTTP excede") == true) throw WorkerResponseLimitException()
++                    throw e
++                }
++                if (response.code in 300..399 && response.code != 304) throw ProtocolException("Worker redirect")
++                WorkerHttpReply(response.code, response.header("Retry-After"), body, response.protocol.toString())
++            }
++        }
++    }
++}
++
++internal class WorkerResponseLimitException : IOException("Worker response exceeds limit")
+diff --git a/app/src/main/java/com/example/data/repository/RatesRepository.kt b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+index 3b836c7..64ed79d 100644
+--- a/app/src/main/java/com/example/data/repository/RatesRepository.kt
++++ b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+@@ -12,6 +12,7 @@ import com.example.data.local.prefs.UserPreferencesStore
+ import com.example.data.remote.parser.BccRatesParser
+ import com.example.data.remote.source.BccRatesDataSource
+ import com.example.data.remote.source.CubaDivisasDataSource
++import com.example.data.remote.source.WorkerNetworkDiagnostics
+ import com.example.data.remote.source.TasasCupApiDataSource
+ import com.example.data.remote.source.WorkerFormalPayload
+ import com.example.domain.model.AlertCurrencies
+@@ -394,7 +395,13 @@ class RatesRepository(
+                 )
+ 
+                 // CEO-011: persistir primero la tasa informal sin esperar por fuentes secundarias lentas
+-                val persistInformalResult = runSuspendCatching { saveSnapshotWithBackfill(informalOnlySnapshot) }
++                val recoverFromApproximate = result.meta.status == ApiDataStatus.OK && !result.meta.stale &&
++                    !wasFuture && !informalOnlySnapshot.isInformalApproximate &&
++                    !RatesFreshnessPolicy.isFutureTimestamp(sanitizedTs.toInstant().toEpochMilli(), nowForSanitize) &&
++                    nowForSanitize - sanitizedTs.toInstant().toEpochMilli() in 0L..25 * 60_000L
++                val persistInformalResult = runSuspendCatching {
++                    saveSnapshotWithBackfill(informalOnlySnapshot, recoverFromApproximate)
++                }
+                 if (persistInformalResult.isFailure) {
+                     formalDeferred.cancel()
+                     bccDeferred.cancel()
+@@ -429,8 +436,17 @@ class RatesRepository(
+                         isStale = result.meta.stale || effectiveFreshness.isStale || wasFuture || informalOnlySnapshot.isInformalApproximate || enrichedInformal.any { it.isApproximateTimestamp }
+                     )
+                 } else {
+-                    preferencesStore.recordSyncAttempt(saveNow)
++                    // API is reachable even when the locally stored publication is newer.
++                    preferencesStore.updateWorkerMetadata(
++                        status = result.meta.status, stale = result.meta.stale,
++                        lastError = "primary_available_newer_local_data",
++                        lastSuccessfulFetchMillis = result.meta.lastSuccessfulFetchMillis ?: saveNow,
++                        refreshIntervalSeconds = result.meta.refreshIntervalSeconds, attemptMillis = saveNow
++                    )
+                 }
++                WorkerNetworkDiagnostics.record(
++                    if (informalOutcome.acceptedInformal) "PRIMARY_ACCEPTED" else "PRIMARY_VALID_LOCAL_NEWER"
++                )
+                 updateWidgetsSafely()
+ 
+                 // Histórico independiente: nunca bloquea la primera persistencia ni invalida la tasa actual.
+@@ -502,7 +518,8 @@ class RatesRepository(
+                 }
+             }
+ 
+-            // 3. Respaldo interno silencioso cuando la fuente principal falla (nunca nombrado en UI)
++            // 3. Keep source provenance; report only a safe exception type.
++            WorkerNetworkDiagnostics.record("PRIMARY_FAILED:${primaryResult.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"}")
+             val fallbackOutcome = runSuspendCatching {
+                 cubaDivisasFallback.fetchLatest(forceRefresh = true)
+             }
+@@ -857,7 +874,9 @@ class RatesRepository(
+         return changed
+     }
+ 
+-    private suspend fun saveSnapshotWithBackfill(snapshot: WebSnapshot): SaveOutcome =
++    private suspend fun saveSnapshotWithBackfill(
++        snapshot: WebSnapshot, recoverFromApproximate: Boolean = false
++    ): SaveOutcome =
+         persistenceMutex.withLock {
+             var outcome = SaveOutcome(
+                 changed = false,
+@@ -866,7 +885,7 @@ class RatesRepository(
+                 acceptedFormal = false
+             )
+             transactionRunner {
+-                outcome = saveSnapshotIfChangedInternal(snapshot)
++                outcome = saveSnapshotIfChangedInternal(snapshot, recoverFromApproximate)
+                 saveInformalHistoryBackfillInternal(
+                     points = snapshot.historicalInformal,
+                     currentInformalTimestamp = snapshot.informalTimestamp
+@@ -1072,7 +1091,9 @@ class RatesRepository(
+             outcome.changed || outcome.metadataUpdated
+         }
+ 
+-    private suspend fun saveSnapshotIfChangedInternal(snapshot: WebSnapshot): SaveOutcome {
++    private suspend fun saveSnapshotIfChangedInternal(
++        snapshot: WebSnapshot, recoverFromApproximate: Boolean = false
++    ): SaveOutcome {
+         val validInformal = snapshot.informal.filter { it.cup.isFinite() && it.cup > 0.0 }
+             .distinctBy { AlertCurrencies.normalizeCode(it.code) }
+         val validFormal = snapshot.formal.filter {
+@@ -1088,16 +1109,23 @@ class RatesRepository(
+         val latestInformalMillis = latestInformal?.snapshot?.informalTimestampEpochMillis
+         val latestFormalMillis = latestFormal?.snapshot?.formalTimestampEpochMillis
+ 
+-        val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis
++        // A recent, precise primary publication may supersede an estimated fallback
++        // timestamp by at most 10 min. Exact newer rates remain protected.
++        val stored = latestInformal?.snapshot
++        val canRecover = recoverFromApproximate && snapshot.source == DataSourceType.API &&
++            stored != null && stored.source == DataSourceType.CUBADIVISAS.id &&
++            stored.isInformalApproximate && !snapshot.isInformalApproximate &&
++            stored.informalTimestampEpochMillis - informalMillis in 1L..600_000L &&
++            snapshot.fetchedAt.toInstant().toEpochMilli() >= stored.fetchedAtEpochMillis
++        val informalOlderThanStored = latestInformalMillis != null && informalMillis < latestInformalMillis && !canRecover
+         val formalOlderThanStored = formalMillis != null &&
+             latestFormalMillis != null &&
+             !RatesFreshnessPolicy.isFutureTimestamp(latestFormalMillis, clockMillis()) &&
+             formalMillis < latestFormalMillis
+ 
+-        val informalChanged = validInformal.isNotEmpty() && !informalOlderThanStored && hasInformalChanged(
+-            latest = latestInformal,
+-            incoming = validInformal
+-        )
++        val informalChanged = validInformal.isNotEmpty() && !informalOlderThanStored &&
++            (canRecover || (stored != null && stored.source != snapshot.source.id) ||
++                hasInformalChanged(latest = latestInformal, incoming = validInformal))
+ 
+         val formalChanged = validFormal.isNotEmpty() && !formalOlderThanStored && hasFormalChanged(
+             latest = latestFormal,
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+index 7d2156f..cb840be 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -1,6 +1,7 @@
+ package com.example.ui.screens
+ 
+ import android.Manifest
++import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.os.Build
+ import androidx.activity.compose.rememberLauncherForActivityResult
+@@ -90,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+ import androidx.core.content.ContextCompat
+ import com.example.R
++import com.example.data.remote.source.WorkerNetworkDiagnostics
+ import com.example.domain.model.AlertCurrencies
+ import com.example.domain.model.AppAccentPalette
+ import com.example.domain.model.AppUpdateState
+@@ -1043,6 +1045,27 @@ fun SettingsScreen(
+                         style = MaterialTheme.typography.bodySmall,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                     )
++                    Text(
++                        text = stringResource(R.string.dev_tools_network_desc),
++                        style = MaterialTheme.typography.bodySmall,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant
++                    )
++                    val noReport = stringResource(R.string.dev_tools_network_empty)
++                    val reportTitle = stringResource(R.string.dev_tools_network_export)
++                    FilledTonalButton(
++                        onClick = {
++                            val report = WorkerNetworkDiagnostics.report().ifBlank { noReport }
++                            val share = Intent(Intent.ACTION_SEND).apply {
++                                type = "text/plain"
++                                putExtra(Intent.EXTRA_TEXT, "elCAMBIO R07\n" + report)
++                            }
++                            context.startActivity(Intent.createChooser(share, reportTitle))
++                        },
++                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
++                    ) {
++                        Text(reportTitle)
++                    }
++
+ 
+                     Row(
+                         modifier = Modifier.fillMaxWidth(),
+diff --git a/app/src/main/java/com/example/util/HavanaTime.kt b/app/src/main/java/com/example/util/HavanaTime.kt
+index b6037e2..56be8d6 100644
+--- a/app/src/main/java/com/example/util/HavanaTime.kt
++++ b/app/src/main/java/com/example/util/HavanaTime.kt
+@@ -10,21 +10,20 @@ object HavanaTime {
+     val ZONE_ID: ZoneId = ZoneId.of("America/Havana")
+ 
+     // Cuba canceló el regreso al horario de invierno el 1 de noviembre de 2026 y se mantuvo en UTC-4.
+-    // Ajuste temporal hasta el próximo cambio de horario internacional (14 de marzo de 2027, 05:00 UTC),
+-    // momento en el que America/Havana vuelve naturalmente a UTC-4 y este ajuste deja de aplicarse.
++    // Ajuste únicamente durante la excepción oficial hasta el 7 de noviembre de 2027.
+     private val NO_FALLBACK_START: Instant = Instant.parse("2026-11-01T05:00:00Z")
+-    private val NEXT_INTL_DST_TRANSITION: Instant = Instant.parse("2027-03-14T05:00:00Z")
++    private val END_CUBA_EXCEPTION: Instant = Instant.parse("2027-11-07T05:00:00Z")
+     private val CUBA_DST_OFFSET: ZoneOffset = ZoneOffset.ofHours(-4)
+     private val OUTDATED_WINTER_OFFSET: ZoneOffset = ZoneOffset.ofHours(-5)
+ 
+     /**
+      * Devuelve la zona horaria efectiva para mostrar un instante en hora local de Cuba.
+-     * Solo corrige a UTC-4 cuando el instante cae dentro de 2026-11-01..2027-03-14 y
++     * Solo corrige a UTC-4 cuando el instante cae dentro de 2026-11-01..2027-11-07 y
+      * el tzdata del dispositivo todavía reporta UTC-5 (evitando doble desplazamiento
+      * en dispositivos ya actualizados).
+      */
+     fun displayZoneFor(instant: Instant): ZoneId {
+-        if (!instant.isBefore(NO_FALLBACK_START) && instant.isBefore(NEXT_INTL_DST_TRANSITION)) {
++        if (!instant.isBefore(NO_FALLBACK_START) && instant.isBefore(END_CUBA_EXCEPTION)) {
+             if (ZONE_ID.rules.getOffset(instant) == OUTDATED_WINTER_OFFSET) {
+                 return CUBA_DST_OFFSET
+             }
+@@ -34,9 +33,12 @@ object HavanaTime {
+ 
+     /** Convierte una fecha-hora local de Cuba a [Instant] aplicando la regla unificada. */
+     fun localDateTimeToInstant(localDateTime: LocalDateTime): Instant {
+-        val candidate = localDateTime.atZone(ZONE_ID).toInstant()
+-        val effectiveZone = displayZoneFor(candidate)
+-        return localDateTime.atZone(effectiveZone).toInstant()
++        // Resolve the skipped repeated hour using the actual local UTC-4 rule, not outdated tzdata.
++        val candidate = localDateTime.toInstant(CUBA_DST_OFFSET)
++        if (!candidate.isBefore(NO_FALLBACK_START) && candidate.isBefore(END_CUBA_EXCEPTION)) {
++            return candidate
++        }
++        return localDateTime.atZone(ZONE_ID).toInstant()
+     }
+ 
+     /** Devuelve el día calendario de Cuba correspondiente a un [Instant]. */
+diff --git a/app/src/main/java/com/example/worker/AppUpdateWorker.kt b/app/src/main/java/com/example/worker/AppUpdateWorker.kt
+index 718033c..f7d23bc 100644
+--- a/app/src/main/java/com/example/worker/AppUpdateWorker.kt
++++ b/app/src/main/java/com/example/worker/AppUpdateWorker.kt
+@@ -19,8 +19,8 @@ import com.example.data.repository.AppUpdateManager
+ import com.example.domain.model.AppUpdateState
+ import dagger.assisted.Assisted
+ import dagger.assisted.AssistedInject
+-import java.time.LocalTime
+-import java.time.ZoneId
++import java.time.Instant
++import com.example.util.HavanaTime
+ import java.util.concurrent.TimeUnit
+ 
+ @HiltWorker
+@@ -31,7 +31,7 @@ class AppUpdateWorker @AssistedInject constructor(
+     override suspend fun doWork(): Result {
+         if (!manager.automatic.value) return Result.success()
+         val source = inputData.getString(KEY_SOURCE) ?: SOURCE_PERIODIC
+-        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(LocalTime.now(ZoneId.of("America/Havana")).hour)) {
++        if (source == SOURCE_PERIODIC && !isWithinDaytimeWindow(Instant.now().let { it.atZone(HavanaTime.displayZoneFor(it)).hour })) {
+             return Result.success()
+         }
+         manager.checkForUpdates()
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 71acffa..0089f95 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -589,4 +589,7 @@
+     <string name="dev_tools_open_simulated_modal">Ver aviso simulado</string>
+     <string name="dev_tools_disable_button">Desactivar Developer Tools</string>
+     <string name="updates_simulation_notice">Simulación local de prueba (sin descarga real).</string>
++    <string name="dev_tools_network_desc">Pruebas de red R07: actualiza las tasas y comparte el informe de esta sesión antes de cerrar la aplicación.</string>
++    <string name="dev_tools_network_empty">No hay eventos registrados en esta sesión.</string>
++    <string name="dev_tools_network_export">Compartir diagnóstico de red</string>
+ </resources>
+diff --git a/app/src/test/java/com/example/HavanaTimeAndGranateTest.kt b/app/src/test/java/com/example/HavanaTimeAndGranateTest.kt
+index 48343ed..aa41060 100644
+--- a/app/src/test/java/com/example/HavanaTimeAndGranateTest.kt
++++ b/app/src/test/java/com/example/HavanaTimeAndGranateTest.kt
+@@ -28,7 +28,7 @@ class HavanaTimeAndGranateTest {
+         assertTrue("Expected 19 dic 2026, got: $formattedFull", formattedFull.startsWith("19 dic 2026"))
+         assertTrue("Expected 11:50 in Cuba UTC-4, got: $formattedFull", formattedFull.contains("11:50"))
+ 
+-        val afterNextDst = Instant.parse("2027-03-14T05:00:00Z")
++        val afterNextDst = Instant.parse("2027-11-07T05:00:00Z")
+         assertEquals(HavanaTime.ZONE_ID, HavanaTime.displayZoneFor(afterNextDst))
+     }
+ 
+diff --git a/app/src/test/java/com/example/R07TransportAndRecoveryTest.kt b/app/src/test/java/com/example/R07TransportAndRecoveryTest.kt
+new file mode 100644
+index 0000000..60a1a57
+--- /dev/null
++++ b/app/src/test/java/com/example/R07TransportAndRecoveryTest.kt
+@@ -0,0 +1,124 @@
++package com.example
++
++import android.content.Context
++import androidx.room.Room
++import androidx.test.core.app.ApplicationProvider
++import com.example.data.local.db.RateEntryEntity
++import com.example.data.local.db.RateSnapshotEntity
++import com.example.data.local.db.TasasDatabase
++import com.example.data.remote.parser.HtmlExtractionUtils
++import com.example.data.remote.source.WorkerHttpAttempt
++import com.example.data.remote.source.WorkerHttpReply
++import com.example.data.remote.source.WorkerNetworkDiagnostics
++import com.example.data.remote.source.WorkerTransport
++import com.example.util.HavanaTime
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++import java.net.SocketTimeoutException
++import java.net.UnknownHostException
++import java.time.Instant
++import java.time.LocalDateTime
++import java.time.ZoneOffset
++import javax.net.ssl.SSLPeerUnverifiedException
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [36])
++class R07TransportAndRecoveryTest {
++    private val url = "https://tasascup-api.appmovilhabana.workers.dev/api/v1/rates?secret=never-log"
++    private val ok = WorkerHttpReply(200, null, "body-not-for-logs", "h3")
++
++    @Test fun `dns and timeout fall through once and healthy transport is remembered`() = runTest {
++        WorkerNetworkDiagnostics.clear()
++        var calls = 0
++        val transport = WorkerTransport(listOf(
++            "a" to WorkerHttpAttempt { _, _ -> calls++; throw UnknownHostException("private details") },
++            "b" to WorkerHttpAttempt { _, _ -> calls++; throw SocketTimeoutException() },
++            "c" to WorkerHttpAttempt { _, _ -> calls++; ok }
++        ))
++        assertEquals(ok, transport.get(url, true))
++        assertEquals(3, calls)
++        assertEquals(ok, transport.get(url, true))
++        assertEquals(4, calls)
++        val report = WorkerNetworkDiagnostics.report()
++        assertTrue(report.contains("DNS"))
++        assertTrue(report.contains("TIMEOUT"))
++        assertTrue(report.contains("protocol=h3"))
++        assertFalse(report.contains("never-log"))
++        assertFalse(report.contains("body-not-for-logs"))
++        assertFalse(report.contains("private details"))
++    }
++
++    @Test fun `HTTP status never becomes transport retry`() = runTest {
++        val reply = WorkerHttpReply(429, "3", "{}", "h2")
++        val transport = WorkerTransport(listOf(
++            "a" to WorkerHttpAttempt { _, _ -> reply },
++            "b" to WorkerHttpAttempt { _, _ -> error("must not retry an HTTP response") }
++        ))
++        assertEquals(reply, transport.get(url, false))
++    }
++
++    @Test fun `cancellation and certificate failure stop transport fallback`() = runTest {
++        for (failure in listOf(CancellationException(), SSLPeerUnverifiedException("private"))) {
++            val transport = WorkerTransport(listOf(
++                "a" to WorkerHttpAttempt { _, _ -> throw failure },
++                "b" to WorkerHttpAttempt { _, _ -> error("must not fallback") }
++            ))
++            try {
++                transport.get(url, true)
++                fail("Expected exception")
++            } catch (actual: Exception) {
++                assertSame(failure, actual)
++            }
++        }
++    }
++
++    @Test fun `unapproved origin never reaches a transport`() = runTest {
++        val transport = WorkerTransport(listOf("a" to WorkerHttpAttempt { _, _ -> error("invalid host") }))
++        try {
++            transport.get("https://example.org/api/v1/rates", true)
++            fail("Expected rejection")
++        } catch (_: IllegalArgumentException) { }
++    }
++
++    @Test fun `estimated fallback does not hide recovered precise primary but actual newer rate does`() = runTest {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val db = Room.inMemoryDatabaseBuilder(context, TasasDatabase::class.java).allowMainThreadQueries().build()
++        try {
++            val dao = db.tasasDao()
++            val primary = Instant.parse("2026-12-24T17:20:00Z").toEpochMilli()
++            suspend fun insert(source: String, timestamp: Long, fetched: Long, approximate: Boolean) {
++                dao.insertFullSnapshot(
++                    RateSnapshotEntity(source = source, fetchedAtEpochMillis = fetched,
++                        informalTimestampEpochMillis = timestamp, formalTimestampEpochMillis = null,
++                        isInformalApproximate = approximate, isFormalApproximate = false),
++                    listOf(RateEntryEntity(snapshotId = 0L, code = "USD", name = "USD",
++                        cup = 970.0, delta24h = null, timestampEpochMillis = timestamp,
++                        source = source, isApproximateTimestamp = approximate)), emptyList()
++                )
++            }
++            insert("cubadivisas", primary + 120_000, primary + 120_000, true)
++            assertEquals("cubadivisas", dao.getLatestInformalSnapshotOnce()!!.snapshot.source)
++            insert("api", primary, primary + 180_000, false)
++            assertEquals("api", dao.getLatestInformalSnapshotOnce()!!.snapshot.source)
++            assertEquals(primary, dao.observeLatestInformalSnapshot().first()!!.snapshot.informalTimestampEpochMillis)
++            insert("cubadivisas", primary + 240_000, primary + 240_000, false)
++            assertEquals("cubadivisas", dao.getLatestInformalSnapshotOnce()!!.snapshot.source)
++            insert("cubadivisas", primary + 900_000, primary + 900_000, true)
++            assertEquals(primary + 900_000, dao.getLatestInformalSnapshotOnce()!!.snapshot.informalTimestampEpochMillis)
++        } finally { db.close() }
++    }
++
++    @Test fun `Cuba no fall back and offset dates retain instant`() {
++        val instant = Instant.parse("2026-12-24T17:20:00Z")
++        assertEquals(ZoneOffset.ofHours(-4), HavanaTime.displayZoneFor(instant).rules.getOffset(instant))
++        assertEquals(instant, HavanaTime.localDateTimeToInstant(LocalDateTime.parse("2026-12-24T13:20:00")))
++        assertEquals(instant, HtmlExtractionUtils.parseFlexibleDateTime("2026-12-24 13:20:00")!!.first.toInstant())
++        assertEquals(instant, HtmlExtractionUtils.parseFlexibleDateTime("2026-12-24T12:20:00-05:00")!!.first.toInstant())
++    }
++}

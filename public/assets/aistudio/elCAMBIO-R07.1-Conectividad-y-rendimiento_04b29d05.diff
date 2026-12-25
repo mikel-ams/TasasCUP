@@ -1,0 +1,1114 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 005d58e..a660057 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -10,13 +10,13 @@ Este documento describe la arquitectura vigente, invariantes de seguridad y conf
+ app/src/main/java/com/example/
+ ├── TasasCupApplication.kt          # Inicialización Hilt + WorkManager + programación periódica
+ ├── MainActivity.kt                 # Edge-to-edge, WindowSizeClass, deep links validados, AppIconSwitcher
+-├── di/AppModules.kt                # Hilt: OkHttp, Room (MIGRATION_1_2), Json, WidgetUpdater, AlertNotifier
++├── di/AppModules.kt                # Hilt: OkHttp, Room (MIGRATION_1_2 y MIGRATION_2_3), Json, WidgetUpdater, AlertNotifier
+ ├── domain/model/
+ │   ├── RateModels.kt               # Dominio, DataSourceType, ApiDataStatus, UserPreferences, reglas de alertas
+ │   └── AppUpdateModels.kt          # SemVer, UpdateManifest, AppUpdateErrorKind, AppUpdateState
+ ├── data/
+ │   ├── local/
+-│   │   ├── db/                     # RateEntities.kt, TasasDao.kt, TasasDatabase.kt (Room v2, exportSchema=true)
++│   │   ├── db/                     # RateEntities.kt, TasasDao.kt, TasasDatabase.kt (Room v3, exportSchema=true)
+ │   │   └── prefs/                  # SecureTokenStore.kt (Keystore AES-GCM), UserPreferencesStore.kt (DataStore)
+ │   ├── remote/
+ │   │   ├── parser/                 # HtmlExtractionUtils.kt, CubaDivisasParser.kt, BccRatesParser.kt
+@@ -52,7 +52,7 @@ app/src/main/java/com/example/
+ 
+ ### R07 — Transporte experimental
+ - Solo las consultas públicas del Worker usan HttpEngine (Android 34+ con extensión S 7), OkHttp y alternativa HTTP/1.1. Mantener TLS y límites de tamaño; no modificar la pila de red del actualizador ni los proveedores externos.
+-- Developer Tools permite compartir el diagnóstico de la sesión. No registrar URLs completas, direcciones IP, claves, cuerpos ni mensajes de excepción.
++- Developer Tools permite compartir el diagnóstico de la sesión como archivo .log temporal. Mantener 80 eventos y un máximo de 192 caracteres por evento, sin escrituras periódicas. No registrar URLs completas, direcciones IP, claves, cuerpos ni mensajes de excepción.
+ - La fuente primaria precisa y vigente puede sustituir un respaldo aproximado adquirido antes, dentro de 10 minutos, sin modificar fechas históricas. Un respaldo exacto más reciente se conserva.
+ - Validar R07 en dispositivos físicos con y sin VPN por Wi-Fi y datos móviles antes de etiquetar una release.
+ 
+@@ -74,7 +74,7 @@ app/src/main/java/com/example/
+ 
+ ## 3. Reglas de Room, concurrencia y cancelación
+ 
+-- **`TasasDatabase` (v2, `exportSchema = true`):** esquemas exportados en `app/schemas/` mediante KSP (`room.schemaLocation`). **Prohibido** usar `fallbackToDestructiveMigration`. Toda modificación de esquema requiere incrementar `version`, añadir `Migration` explícita y prueba con datos preexistentes.
++- **`TasasDatabase` (v3, `exportSchema = true`):** esquemas exportados en `app/schemas/` mediante KSP (`room.schemaLocation`). **Prohibido** usar `fallbackToDestructiveMigration`. Toda modificación de esquema requiere incrementar `version`, añadir `Migration` explícita y prueba con datos preexistentes.
+ - **Cancelación:** `CancellationException` siempre se relanza inmediatamente sin activar fallbacks ni ser tragada por `runCatching`.
+ - **Aislamiento:** fallos en BCC, alertas o widgets Glance nunca invalidan una sincronización informal ya persistida.
+ - **Histórico:** no descargar 90 días en cada refresco manual si existe histórico reciente dentro de `HISTORY_SYNC_COOLDOWN_MILLIS`.
+diff --git a/app/src/main/java/com/example/TasasCupApplication.kt b/app/src/main/java/com/example/TasasCupApplication.kt
+index 10c5863..a224a74 100644
+--- a/app/src/main/java/com/example/TasasCupApplication.kt
++++ b/app/src/main/java/com/example/TasasCupApplication.kt
+@@ -10,6 +10,10 @@ import androidx.work.Configuration
+ import com.example.data.local.prefs.UserPreferencesStore
+ import com.example.util.AppIconSwitcher
+ import com.example.widget.TasasWidgetReceiver
++import com.example.widget.TasasWidget2x1Receiver
++import com.example.widget.TasasWidget2x2Receiver
++import com.example.widget.TasasWidget2x4Receiver
++import kotlinx.coroutines.CancellationException
+ import com.example.worker.SyncScheduler
+ import dagger.hilt.android.HiltAndroidApp
+ import kotlinx.coroutines.CoroutineScope
+@@ -43,12 +47,31 @@ class TasasCupApplication : Application(), Configuration.Provider {
+         registerBackgroundIconSync()
+         com.example.worker.AppUpdateWorker.schedule(this)
+         appScope.launch {
++            kotlinx.coroutines.withContext(Dispatchers.IO) {
++                try {
++                    val log = java.io.File(cacheDir, "shared_diagnostics/elCAMBIO-network.log")
++                    if (log.isFile && System.currentTimeMillis() - log.lastModified() > 24L * 60L * 60L * 1000L) {
++                        log.delete()
++                    }
++                } catch (_: SecurityException) {
++                    // Cache cleanup must not prevent the regular sync.
++                }
++            }
+             val prefs = preferencesStore.getPreferencesOnce()
+             syncScheduler.schedulePeriodicSync(prefs.syncIntervalMinutes)
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+-                runCatching {
+-                    GlanceAppWidgetManager(this@TasasCupApplication)
+-                        .setWidgetPreviews(TasasWidgetReceiver::class)
++                val manager = GlanceAppWidgetManager(this@TasasCupApplication)
++                for (receiver in listOf(
++                    TasasWidgetReceiver::class, TasasWidget2x1Receiver::class,
++                    TasasWidget2x2Receiver::class, TasasWidget2x4Receiver::class
++                )) {
++                    try {
++                        manager.setWidgetPreviews(receiver)
++                    } catch (ce: CancellationException) {
++                        throw ce
++                    } catch (_: Exception) {
++                        // Retry at the next process startup.
++                    }
+                 }
+             }
+         }
+diff --git a/app/src/main/java/com/example/data/local/db/RateEntities.kt b/app/src/main/java/com/example/data/local/db/RateEntities.kt
+index b19ae02..0fbf4fb 100644
+--- a/app/src/main/java/com/example/data/local/db/RateEntities.kt
++++ b/app/src/main/java/com/example/data/local/db/RateEntities.kt
+@@ -5,7 +5,14 @@ import androidx.room.ForeignKey
+ import androidx.room.Index
+ import androidx.room.PrimaryKey
+ 
+-@Entity(tableName = "rate_snapshots")
++@Entity(
++    tableName = "rate_snapshots",
++    indices = [
++        Index(value = ["source", "isInformalApproximate", "informalTimestampEpochMillis", "fetchedAtEpochMillis"]),
++        Index(value = ["informalTimestampEpochMillis"]),
++        Index(value = ["formalTimestampEpochMillis"])
++    ]
++)
+ data class RateSnapshotEntity(
+     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+     val source: String,
+@@ -28,7 +35,8 @@ data class RateSnapshotEntity(
+     ],
+     indices = [
+         Index(value = ["snapshotId"]),
+-        Index(value = ["code", "timestampEpochMillis"])
++        Index(value = ["code", "timestampEpochMillis"]),
++        Index(value = ["timestampEpochMillis"])
+     ]
+ )
+ data class RateEntryEntity(
+diff --git a/app/src/main/java/com/example/data/local/db/TasasDao.kt b/app/src/main/java/com/example/data/local/db/TasasDao.kt
+index 1159eab..8c13762 100644
+--- a/app/src/main/java/com/example/data/local/db/TasasDao.kt
++++ b/app/src/main/java/com/example/data/local/db/TasasDao.kt
+@@ -73,17 +73,17 @@ interface TasasDao {
+ 
+     @Query(
+         "SELECT * FROM rate_entries " +
+-            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) = :code " +
++            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) = :code AND timestampEpochMillis >= :sinceEpochMillis " +
+             "ORDER BY timestampEpochMillis ASC, id ASC"
+     )
+-    fun observeHistoryForCurrency(code: String): Flow<List<RateEntryEntity>>
++    fun observeHistoryForCurrency(code: String, sinceEpochMillis: Long = Long.MIN_VALUE): Flow<List<RateEntryEntity>>
+ 
+     @Query(
+         "SELECT * FROM rate_entries " +
+-            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) IN (:codes) " +
++            "WHERE (CASE WHEN UPPER(TRIM(code)) IN ('CLA','CLASICA','CLÁSICA','CLáSICA') THEN 'CLA' ELSE UPPER(TRIM(code)) END) IN (:codes) AND timestampEpochMillis >= :sinceEpochMillis " +
+             "ORDER BY timestampEpochMillis ASC, id ASC"
+     )
+-    fun observeHistoryForCurrencies(codes: List<String>): Flow<List<RateEntryEntity>>
++    fun observeHistoryForCurrencies(codes: List<String>, sinceEpochMillis: Long = Long.MIN_VALUE): Flow<List<RateEntryEntity>>
+ 
+     @Query(
+         "SELECT * FROM rate_entries " +
+@@ -148,22 +148,24 @@ interface TasasDao {
+ 
+     @Query(
+         "SELECT * FROM official_history_points " +
+-            "WHERE currency = :currency AND segment = :segment " +
++            "WHERE currency = :currency AND segment = :segment AND timestampEpochMillis >= :sinceEpochMillis " +
+             "ORDER BY timestampEpochMillis ASC, id ASC"
+     )
+     fun observeOfficialHistoryForCurrency(
+         currency: String,
+-        segment: String
++        segment: String,
++        sinceEpochMillis: Long = Long.MIN_VALUE
+     ): Flow<List<OfficialHistoryEntity>>
+ 
+     @Query(
+         "SELECT * FROM official_history_points " +
+-            "WHERE currency IN (:currencies) AND segment = :segment " +
++            "WHERE currency IN (:currencies) AND segment = :segment AND timestampEpochMillis >= :sinceEpochMillis " +
+             "ORDER BY timestampEpochMillis ASC, id ASC"
+     )
+     fun observeOfficialHistoryForCurrencies(
+         currencies: List<String>,
+-        segment: String
++        segment: String,
++        sinceEpochMillis: Long = Long.MIN_VALUE
+     ): Flow<List<OfficialHistoryEntity>>
+ 
+     @Query("SELECT DISTINCT currency FROM official_history_points ORDER BY currency ASC")
+diff --git a/app/src/main/java/com/example/data/local/db/TasasDatabase.kt b/app/src/main/java/com/example/data/local/db/TasasDatabase.kt
+index 1dc7e62..6dcba04 100644
+--- a/app/src/main/java/com/example/data/local/db/TasasDatabase.kt
++++ b/app/src/main/java/com/example/data/local/db/TasasDatabase.kt
+@@ -12,13 +12,22 @@ import androidx.sqlite.db.SupportSQLiteDatabase
+         BankRateEntity::class,
+         OfficialHistoryEntity::class
+     ],
+-    version = 2,
++    version = 3,
+     exportSchema = true
+ )
+ abstract class TasasDatabase : RoomDatabase() {
+     abstract fun tasasDao(): TasasDao
+ 
+     companion object {
++        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL("CREATE INDEX IF NOT EXISTS index_rate_snapshots_source_isInformalApproximate_informalTimestampEpochMillis_fetchedAtEpochMillis ON rate_snapshots (source, isInformalApproximate, informalTimestampEpochMillis, fetchedAtEpochMillis)")
++                db.execSQL("CREATE INDEX IF NOT EXISTS index_rate_snapshots_informalTimestampEpochMillis ON rate_snapshots (informalTimestampEpochMillis)")
++                db.execSQL("CREATE INDEX IF NOT EXISTS index_rate_snapshots_formalTimestampEpochMillis ON rate_snapshots (formalTimestampEpochMillis)")
++                db.execSQL("CREATE INDEX IF NOT EXISTS index_rate_entries_timestampEpochMillis ON rate_entries (timestampEpochMillis)")
++            }
++        }
++
+         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+             override fun migrate(db: SupportSQLiteDatabase) {
+                 db.execSQL(
+diff --git a/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt b/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt
+index 0991785..3586196 100644
+--- a/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/BccRatesDataSource.kt
+@@ -17,6 +17,8 @@ import com.example.domain.model.OfficialHistoryPoint
+ import kotlinx.coroutines.async
+ import kotlinx.coroutines.awaitAll
+ import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.sync.Semaphore
++import kotlinx.coroutines.sync.withPermit
+ import java.io.IOException
+ import java.time.ZonedDateTime
+ import java.time.format.DateTimeFormatter
+@@ -103,8 +105,9 @@ class BccRatesDataSource @Inject constructor(
+         val start = today.minusDays(30).format(DateTimeFormatter.ISO_LOCAL_DATE)
+         val end = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
+ 
++        val permits = Semaphore(2)
+         HISTORY_CURRENCIES.map { currencyCode ->
+-            async {
++            async { permits.withPermit {
+                 try {
+                     val url = "$URL_BCC_API_HISTORY?fechaInicio=$start&fechaFin=$end&codigoMoneda=$currencyCode"
+                     val request = Request.Builder()
+@@ -127,7 +130,7 @@ class BccRatesDataSource @Inject constructor(
+                 } catch (_: Throwable) {
+                     emptyList()
+                 }
+-            }
++            } }
+         }.awaitAll().flatten()
+     }
+ 
+diff --git a/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt b/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt
+index 3ee97f8..64a444c 100644
+--- a/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt
++++ b/app/src/main/java/com/example/data/remote/source/PlatformWorkerHttpAttempt.kt
+@@ -35,6 +35,7 @@ internal class PlatformWorkerHttpAttempt(context: Context) : WorkerHttpAttempt {
+     private suspend fun execute(url: String, forceRefresh: Boolean): WorkerHttpReply =
+         suspendCancellableCoroutine { continuation ->
+             val out = ByteArrayOutputStream()
++            val scratch = ByteArray(8192)
+             val callback = object : UrlRequest.Callback {
+                 override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) {
+                     if (continuation.isActive) continuation.resumeWithException(ProtocolException("Worker redirect"))
+@@ -52,9 +53,9 @@ internal class PlatformWorkerHttpAttempt(context: Context) : WorkerHttpAttempt {
+                         request.cancel()
+                         return
+                     }
+-                    val bytes = ByteArray(byteBuffer.remaining())
+-                    byteBuffer.get(bytes)
+-                    out.write(bytes)
++                    val count = byteBuffer.remaining()
++                    byteBuffer.get(scratch, 0, count)
++                    out.write(scratch, 0, count)
+                     byteBuffer.clear()
+                     request.read(byteBuffer)
+                 }
+diff --git a/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt b/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
+index 09814ca..d056ae3 100644
+--- a/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
++++ b/app/src/main/java/com/example/data/remote/source/TasasCupApiDataSource.kt
+@@ -472,19 +472,17 @@ open class TasasCupApiDataSource(
+     ): String {
+         var attempt = 0
+         while (true) {
+-            val requestBuilder = Request.Builder()
+-                .url(url)
+-                .header("Accept", "application/json")
+-                .header("User-Agent", MOBILE_USER_AGENT)
+-            if (forceRefresh) {
+-                requestBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+-            }
+-
+-            val reply = workerTransport?.get(url, forceRefresh)
+-                ?: okHttpClient.newCall(requestBuilder.build()).awaitResponse().use { response ->
++            val reply = workerTransport?.get(url, forceRefresh) ?: run {
++                val request = Request.Builder().url(url)
++                    .header("Accept", "application/json")
++                    .header("User-Agent", MOBILE_USER_AGENT)
++                    .apply { if (forceRefresh) cacheControl(CacheControl.FORCE_NETWORK) }
++                    .build()
++                okHttpClient.newCall(request).awaitResponse().use { response ->
+                     WorkerHttpReply(response.code, response.header("Retry-After"),
+                         readBoundedBody(response, MAX_JSON_RESPONSE_BYTES), response.protocol.toString())
+                 }
++            }
+             val code = reply.code
+             val retryAfterSec = parseRetryAfterValue(reply.retryAfter)
+             val bodyString = reply.body
+diff --git a/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt b/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt
+index 455df3f..56dfd94 100644
+--- a/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt
++++ b/app/src/main/java/com/example/data/remote/source/WorkerNetworkDiagnostics.kt
+@@ -5,12 +5,13 @@ import java.time.Instant
+ /** Bounded, process-local report. Never records URL queries, IPs, headers, bodies or exception messages. */
+ internal object WorkerNetworkDiagnostics {
+     private const val LIMIT = 80
++    private const val MAX_EVENT_CHARS = 192
+     private val events = ArrayDeque<String>()
+ 
+     @Synchronized
+     fun record(event: String) {
+         if (events.size >= LIMIT) events.removeFirst()
+-        events.addLast("${Instant.now()} $event")
++        events.addLast("${Instant.now()} ${event.take(MAX_EVENT_CHARS)}")
+     }
+ 
+     @Synchronized
+diff --git a/app/src/main/java/com/example/data/repository/RatesRepository.kt b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+index 64ed79d..5674414 100644
+--- a/app/src/main/java/com/example/data/repository/RatesRepository.kt
++++ b/app/src/main/java/com/example/data/repository/RatesRepository.kt
+@@ -30,6 +30,11 @@ import com.example.notifications.RateAlertEvaluator
+ import com.example.notifications.RateAlertNotifier
+ import com.example.util.HavanaTime
+ import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.flow.flowOn
++import kotlinx.coroutines.flow.buffer
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+ import kotlinx.coroutines.async
+ import kotlinx.coroutines.coroutineScope
+@@ -120,11 +125,11 @@ class RatesRepository(
+     private val historyMutex = Mutex()
+     private val persistenceMutex = Mutex()
+ 
+-    fun observeLatestRates(): Flow<RatesBundle?> {
+-        val recentEntriesFlow = dao.observeLatestInformalSnapshot().flatMapLatest { informalSnap ->
+-            val windowEnd = informalSnap?.snapshot?.informalTimestampEpochMillis ?: clockMillis()
++    fun observeLatestRates(includeHistoricalRange: Boolean = true): Flow<RatesBundle?> {
++        val recentEntriesFlow = if (!includeHistoricalRange) flowOf(emptyList<RateEntryEntity>()) else dao.observeLatestInformalSnapshot().map { it?.snapshot?.informalTimestampEpochMillis }.distinctUntilChanged().flatMapLatest { timestamp ->
++            val windowEnd = timestamp ?: clockMillis()
+             val windowStart = (windowEnd - HISTORICAL_RANGE_DAYS * MILLIS_PER_DAY).coerceAtLeast(0L)
+-            if (informalSnap == null) {
++            if (timestamp == null) {
+                 flowOf(emptyList())
+             } else {
+                 dao.observeRecentEntries(windowStart).map { entries ->
+@@ -133,15 +138,8 @@ class RatesRepository(
+             }
+         }
+ 
+-        return combine(
+-            dao.observeLatestInformalSnapshot(),
+-            dao.observeLatestFormalSnapshot(),
+-            recentEntriesFlow,
+-            preferencesStore.preferencesFlow
+-        ) { informalSnap, formalSnap, recentEntries, prefs ->
+-            if (informalSnap == null && formalSnap == null) return@combine null
+-
+-            val rangesByCode = preferredHistoryRows(recentEntries).groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
++        val rangesFlow = recentEntriesFlow.distinctUntilChanged().map { entries ->
++            preferredHistoryRows(entries).groupBy { AlertCurrencies.normalizeCode(it.code) }.mapValues { (_, list) ->
+                 if (list.size < 2) {
+                     null
+                 } else {
+@@ -150,6 +148,14 @@ class RatesRepository(
+                     if (max > min) min to max else null
+                 }
+             }
++        }
++        return combine(
++            dao.observeLatestInformalSnapshot(),
++            dao.observeLatestFormalSnapshot(),
++            rangesFlow,
++            preferencesStore.preferencesFlow
++        ) { informalSnap, formalSnap, rangesByCode, prefs ->
++            if (informalSnap == null && formalSnap == null) return@combine null
+ 
+             val informalList = informalSnap?.informalRates.orEmpty().map { entity ->
+                 val normalizedCode = AlertCurrencies.normalizeCode(entity.code)
+@@ -241,12 +247,25 @@ class RatesRepository(
+                 availableHistoryDays = prefs.workerAvailableHistoryDays,
+                 requestedHistoryDays = prefs.workerRequestedHistoryDays
+             )
+-        }
++        }.flowOn(Dispatchers.Default).buffer(0)
+     }
+ 
+-    fun observeHistoryForCurrency(code: String): Flow<List<RateHistoryPoint>> =
+-        dao.observeHistoryForCurrency(AlertCurrencies.normalizeCode(code)).map { list ->
+-            preferredHistoryRows(list).map { entity ->
++    private fun historyQueryStart(since: Long): Long =
++        if (since == Long.MIN_VALUE) since else HavanaTime.localDateTimeToInstant(
++            HavanaTime.localDateFor(Instant.ofEpochMilli(since)).atStartOfDay()
++        ).toEpochMilli()
++
++    // Expand only when needed. The all-history fallback preserves sparse/offline charts.
++    suspend fun recentWidgetHistory(code: String): List<RateHistoryPoint> {
++        val cutoff = clockMillis() - 30L * MILLIS_PER_DAY
++        val recent = observeHistoryForCurrency(code, cutoff).first()
++        return if (recent.size >= 14) recent.takeLast(14)
++        else observeHistoryForCurrency(code).first().takeLast(14)
++    }
++
++    fun observeHistoryForCurrency(code: String, since: Long = Long.MIN_VALUE): Flow<List<RateHistoryPoint>> =
++        dao.observeHistoryForCurrency(AlertCurrencies.normalizeCode(code), historyQueryStart(since)).map { list ->
++            preferredHistoryRows(list).asSequence().filter { it.timestampEpochMillis >= since }.map { entity ->
+                 RateHistoryPoint(
+                     code = AlertCurrencies.normalizeCode(entity.code),
+                     cup = entity.cup,
+@@ -254,14 +273,14 @@ class RatesRepository(
+                     timestampEpochMillis = entity.timestampEpochMillis,
+                     source = entity.source
+                 )
+-            }
+-        }
++            }.toList()
++        }.flowOn(Dispatchers.Default).buffer(0)
+ 
+-    fun observeMultiCurrencyHistory(codes: List<String>): Flow<Map<String, List<RateHistoryPoint>>> {
++    fun observeMultiCurrencyHistory(codes: List<String>, since: Long = Long.MIN_VALUE): Flow<Map<String, List<RateHistoryPoint>>> {
+         if (codes.isEmpty()) return flowOf(emptyMap())
+         val normalized = codes.map(AlertCurrencies::normalizeCode).distinct()
+-        return dao.observeHistoryForCurrencies(normalized).map { entries ->
+-            val grouped = preferredHistoryRows(entries).groupBy { AlertCurrencies.normalizeCode(it.code) }
++        return dao.observeHistoryForCurrencies(normalized, historyQueryStart(since)).map { entries ->
++            val grouped = preferredHistoryRows(entries).filter { it.timestampEpochMillis >= since }.groupBy { AlertCurrencies.normalizeCode(it.code) }
+             normalized.associateWith { code ->
+                 grouped[code].orEmpty().map { entity ->
+                     RateHistoryPoint(
+@@ -273,7 +292,7 @@ class RatesRepository(
+                     )
+                 }
+             }
+-        }
++        }.flowOn(Dispatchers.Default).buffer(0)
+     }
+ 
+     fun observeKnownCurrencyCodes(): Flow<List<String>> = dao.observeKnownCurrencyCodes().map { codes ->
+@@ -282,9 +301,10 @@ class RatesRepository(
+ 
+     fun observeOfficialHistoryForCurrency(
+         currency: String,
+-        segment: String
++        segment: String,
++        since: Long = Long.MIN_VALUE
+     ): Flow<List<RateHistoryPoint>> =
+-        dao.observeOfficialHistoryForCurrency(currency.uppercase(), segment).map { list ->
++        dao.observeOfficialHistoryForCurrency(currency.uppercase(), segment, since).map { list ->
+             list.map { entity ->
+                 RateHistoryPoint(
+                     code = entity.currency,
+@@ -294,15 +314,16 @@ class RatesRepository(
+                     source = entity.source
+                 )
+             }
+-        }
++        }.flowOn(Dispatchers.Default).buffer(0)
+ 
+     fun observeOfficialMultiCurrencyHistory(
+         currencies: List<String>,
+-        segment: String
++        segment: String,
++        since: Long = Long.MIN_VALUE
+     ): Flow<Map<String, List<RateHistoryPoint>>> {
+         if (currencies.isEmpty()) return flowOf(emptyMap())
+         val normalized = currencies.map { it.uppercase() }.distinct()
+-        return dao.observeOfficialHistoryForCurrencies(normalized, segment).map { entries ->
++        return dao.observeOfficialHistoryForCurrencies(normalized, segment, since).map { entries ->
+             val grouped = entries.groupBy { it.currency.uppercase() }
+             normalized.associateWith { code ->
+                 grouped[code].orEmpty().map { entity ->
+@@ -315,7 +336,7 @@ class RatesRepository(
+                     )
+                 }
+             }
+-        }
++        }.flowOn(Dispatchers.Default).buffer(0)
+     }
+ 
+     fun observeKnownOfficialCurrencies(): Flow<List<String>> = dao.observeKnownOfficialCurrencies()
+@@ -520,6 +541,7 @@ class RatesRepository(
+ 
+             // 3. Keep source provenance; report only a safe exception type.
+             WorkerNetworkDiagnostics.record("PRIMARY_FAILED:${primaryResult.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"}")
++            WorkerNetworkDiagnostics.record("FALLBACK_BEGIN")
+             val fallbackOutcome = runSuspendCatching {
+                 cubaDivisasFallback.fetchLatest(forceRefresh = true)
+             }
+@@ -553,6 +575,9 @@ class RatesRepository(
+                             )
+                         }
+                         val fallbackSave = persistResult.getOrThrow()
++                        WorkerNetworkDiagnostics.record(
++                            if (fallbackSave.acceptedInformal) "FALLBACK_ACCEPTED" else "FALLBACK_REJECTED"
++                        )
+                         val saveNow = clockMillis()
+                         val fallbackFreshness = RatesFreshnessPolicy.evaluate(
+                             source = DataSourceType.CUBADIVISAS,
+diff --git a/app/src/main/java/com/example/di/AppModules.kt b/app/src/main/java/com/example/di/AppModules.kt
+index 66bc795..03b1baf 100644
+--- a/app/src/main/java/com/example/di/AppModules.kt
++++ b/app/src/main/java/com/example/di/AppModules.kt
+@@ -54,7 +54,7 @@ object AppProvidersModule {
+             TasasDatabase::class.java,
+             "tasascup_db"
+         )
+-            .addMigrations(TasasDatabase.MIGRATION_1_2)
++            .addMigrations(TasasDatabase.MIGRATION_1_2, TasasDatabase.MIGRATION_2_3)
+             .build()
+ 
+     @Provides
+diff --git a/app/src/main/java/com/example/ui/TasasCupApp.kt b/app/src/main/java/com/example/ui/TasasCupApp.kt
+index 4f1a886..3cf1337 100644
+--- a/app/src/main/java/com/example/ui/TasasCupApp.kt
++++ b/app/src/main/java/com/example/ui/TasasCupApp.kt
+@@ -581,7 +581,7 @@ fun TasasCupApp(
+                     // Los copos se dibujan dentro de hazeSource para caer detrás de la barra flotante
+                     // y del desenfoque progresivo inferior (visibles difuminados bajo el cristal).
+                     com.example.ui.components.SnowfallOverlay(
+-                        enabled = snowfallEnabled,
++                        enabled = snowfallEnabled && !showStockGameFromFab,
+                         modifier = Modifier.fillMaxSize()
+                     )
+                 }
+diff --git a/app/src/main/java/com/example/ui/components/RechartsStyleHistoryChart.kt b/app/src/main/java/com/example/ui/components/RechartsStyleHistoryChart.kt
+index 1c84694..7a21476 100644
+--- a/app/src/main/java/com/example/ui/components/RechartsStyleHistoryChart.kt
++++ b/app/src/main/java/com/example/ui/components/RechartsStyleHistoryChart.kt
+@@ -214,9 +214,10 @@ fun RechartsStyleHistoryChart(
+     val alignedSeriesMap = remember(activeSeries, timeline) {
+         activeSeries.associate { spec ->
+             val sortedPts = spec.points.sortedBy { it.timestampEpochMillis }
+-            val byTimestamp = sortedPts.associateBy { it.timestampEpochMillis }
++            var cursor = -1
+             val valuesAtTimeline = timeline.map { ts ->
+-                byTimestamp[ts] ?: sortedPts.lastOrNull { it.timestampEpochMillis <= ts }
++                while (cursor + 1 < sortedPts.size && sortedPts[cursor + 1].timestampEpochMillis <= ts) cursor++
++                sortedPts.getOrNull(cursor)
+             }
+             spec.code to valuesAtTimeline
+         }
+@@ -437,16 +438,21 @@ fun RechartsStyleHistoryChart(
+                         return padTop + (1f - normY) * drawH
+                     }
+ 
++                    val offsetsByCode = remember(alignedSeriesMap, xCoords, yMin, ySpan, drawH, padTop) {
++                        alignedSeriesMap.mapValues { (_, points) ->
++                            points.mapIndexedNotNull { idx, pt ->
++                                pt?.let { Offset(xCoords[idx], yForCup(it.cup)) }
++                            }
++                        }
++                    }
++
+                     fun updateNearestIndex(touchX: Float, touchY: Float? = null) {
+                         if (xCoords.isEmpty()) return
+-                        var bestIdx = 0
+-                        var bestDist = Float.MAX_VALUE
+-                        xCoords.forEachIndexed { idx, x ->
+-                            val d = abs(x - touchX)
+-                            if (d < bestDist) {
+-                                bestDist = d
+-                                bestIdx = idx
+-                            }
++                        val index = xCoords.binarySearch(touchX)
++                        val bestIdx = if (index >= 0) index else {
++                            val right = (-index - 1).coerceIn(0, xCoords.lastIndex)
++                            val left = (right - 1).coerceAtLeast(0)
++                            if (abs(xCoords[left] - touchX) <= abs(xCoords[right] - touchX)) left else right
+                         }
+                         if (touchY != null) {
+                             touchAnchorY = touchY
+@@ -520,10 +526,7 @@ fun RechartsStyleHistoryChart(
+ 
+                         // Series monotónicas suavizadas + relleno degradado
+                         activeSeries.forEach { spec ->
+-                            val aligned = alignedSeriesMap[spec.code].orEmpty()
+-                            val rawOffsets = aligned.mapIndexedNotNull { idx, pt ->
+-                                pt?.let { Offset(xCoords[idx], yForCup(it.cup)) }
+-                            }
++                            val rawOffsets = offsetsByCode[spec.code].orEmpty()
+                             if (rawOffsets.size >= 2) {
+                                 val visibleCount = ((rawOffsets.size - 1) * drawProgress)
+                                     .coerceAtLeast(0.01f)
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+index cb840be..54bf90f 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -2,6 +2,12 @@ package com.example.ui.screens
+ 
+ import android.Manifest
+ import android.content.Intent
++import androidx.core.content.FileProvider
++import androidx.compose.runtime.rememberCoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import kotlinx.coroutines.CancellationException
+ import android.content.pm.PackageManager
+ import android.os.Build
+ import androidx.activity.compose.rememberLauncherForActivityResult
+@@ -159,6 +165,8 @@ fun SettingsScreen(
+     onDisableDeveloperTools: () -> Unit = {}
+ ) {
+     val context = LocalContext.current
++    val logScope = rememberCoroutineScope()
++    var exportingLog by remember { mutableStateOf(false) }
+     val haptic = LocalHapticFeedback.current
+     val prefs = uiState.preferences
+ 
+@@ -1054,13 +1062,36 @@ fun SettingsScreen(
+                     val reportTitle = stringResource(R.string.dev_tools_network_export)
+                     FilledTonalButton(
+                         onClick = {
+-                            val report = WorkerNetworkDiagnostics.report().ifBlank { noReport }
+-                            val share = Intent(Intent.ACTION_SEND).apply {
+-                                type = "text/plain"
+-                                putExtra(Intent.EXTRA_TEXT, "elCAMBIO R07\n" + report)
++                            if (!exportingLog) {
++                                exportingLog = true
++                                logScope.launch {
++                                    try {
++                                        val report = WorkerNetworkDiagnostics.report().ifBlank { noReport }
++                                        val file = withContext(Dispatchers.IO) {
++                                            val dir = File(context.cacheDir, "shared_diagnostics").apply { mkdirs() }
++                                            File(dir, "elCAMBIO-network.log").apply {
++                                                writeText("elCAMBIO ${com.example.BuildConfig.VERSION_NAME} · R07.1\n" + report)
++                                            }
++                                        }
++                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
++                                        val share = Intent(Intent.ACTION_SEND).apply {
++                                            type = "text/plain"
++                                            putExtra(Intent.EXTRA_STREAM, uri)
++                                            clipData = android.content.ClipData.newRawUri(reportTitle, uri)
++                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++                                        }
++                                        context.startActivity(Intent.createChooser(share, reportTitle))
++                                    } catch (ce: CancellationException) {
++                                        throw ce
++                                    } catch (_: Exception) {
++                                        android.widget.Toast.makeText(context, R.string.dev_tools_network_export_error, android.widget.Toast.LENGTH_SHORT).show()
++                                    } finally {
++                                        exportingLog = false
++                                    }
++                                }
+                             }
+-                            context.startActivity(Intent.createChooser(share, reportTitle))
+                         },
++                        enabled = !exportingLog,
+                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                     ) {
+                         Text(reportTitle)
+diff --git a/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt b/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
+index 9c8338c..df5727e 100644
+--- a/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
++++ b/app/src/main/java/com/example/ui/screens/minigame/BrokerSaveManager.kt
+@@ -48,30 +48,50 @@ internal object BrokerSaveManager {
+     private val saveLock = Any()
+     private val autoWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+     private val pendingLock = Any()
+-    private class PendingAutosave(val snapshot: GameSnapshot)
++    private class PendingAutosave(val snapshot: GameSnapshot, val onFailure: () -> Unit)
+     private val pending = mutableMapOf<SharedPreferences, PendingAutosave>()
++    private val scheduled = mutableSetOf<SharedPreferences>()
+ 
+-    /** Publish the latest capture immediately, while keeping serialization and disk IO off UI. */
++    /** Keep only the latest pending capture, with at most one writer task per preferences file. */
+     fun enqueueAutosave(
+         prefs: SharedPreferences,
+         snapshot: GameSnapshot,
+         writer: java.util.concurrent.Executor = autoWriter,
+         onFailure: () -> Unit
+     ) {
+-        val capture = PendingAutosave(snapshot)
+-        synchronized(pendingLock) { pending[prefs] = capture }
+-        writer.execute {
+-            val success = synchronized(saveLock) {
+-                if (synchronized(pendingLock) { pending[prefs] !== capture }) true
+-                else {
+-                    val written = writeSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
+-                    if (written) synchronized(pendingLock) {
+-                        if (pending[prefs] === capture) pending.remove(prefs)
++        val shouldSchedule = synchronized(pendingLock) {
++            pending[prefs] = PendingAutosave(snapshot, onFailure)
++            scheduled.add(prefs)
++        }
++        if (!shouldSchedule) return
++        try {
++            writer.execute {
++                while (true) {
++                    val failure = synchronized(saveLock) {
++                        val capture = synchronized(pendingLock) {
++                            pending[prefs].also {
++                                if (it == null) scheduled.remove(prefs)
++                            }
++                        } ?: return@execute
++                        val written = writeSnapshot(prefs, SAVE_SLOT_AUTO, capture.snapshot)
++                        val stop = synchronized(pendingLock) {
++                            if (pending[prefs] === capture) {
++                                if (written) pending.remove(prefs)
++                                else scheduled.remove(prefs)
++                                !written
++                            } else false
++                        }
++                        if (written) null else capture to stop
++                    }
++                    if (failure != null) {
++                        failure.first.onFailure()
++                        if (failure.second) return@execute
+                     }
+-                    written
+                 }
+             }
+-            if (!success) onFailure()
++        } catch (_: java.util.concurrent.RejectedExecutionException) {
++            synchronized(pendingLock) { scheduled.remove(prefs) }
++            onFailure()
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/example/ui/theme/Type.kt b/app/src/main/java/com/example/ui/theme/Type.kt
+index b1fb4ed..489b10e 100644
+--- a/app/src/main/java/com/example/ui/theme/Type.kt
++++ b/app/src/main/java/com/example/ui/theme/Type.kt
+@@ -10,7 +10,7 @@ import androidx.compose.ui.text.style.TextGeometricTransform
+ import androidx.compose.ui.unit.sp
+ import androidx.compose.ui.util.lerp
+ import com.example.R
+-import java.util.concurrent.ConcurrentHashMap
++import android.util.LruCache
+ import kotlin.math.roundToInt
+ 
+ @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+@@ -27,8 +27,11 @@ private val GoogleSansFlex = FontFamily(
+     }.toTypedArray()
+ )
+ 
+-private val HeroAxisFontCache = ConcurrentHashMap<Int, FontFamily>()
+-private val HeroDetailFontCache = ConcurrentHashMap<Int, FontFamily>()
++private val HeroAxisFontCache = LruCache<Int, FontFamily>(128)
++private val HeroDetailFontCache = LruCache<Int, FontFamily>(32)
++
++private inline fun LruCache<Int, FontFamily>.family(key: Int, create: () -> FontFamily): FontFamily =
++    synchronized(this) { get(key) ?: create().also { put(key, it) } }
+ 
+ /**
+  * Familia variable Google Sans Flex para el valor principal de cambio:
+@@ -41,7 +44,7 @@ fun heroRateFontFamily(collapseFraction: Float, opticalSizeSp: Float): FontFamil
+     val step = (collapseFraction.coerceIn(0f, 1f) * 60f).roundToInt().coerceIn(0, 60)
+     val opszBucket = ((opticalSizeSp / 2f).roundToInt() * 2).coerceIn(16, 144)
+     val cacheKey = step * 256 + opszBucket
+-    return HeroAxisFontCache.getOrPut(cacheKey) {
++    return HeroAxisFontCache.family(cacheKey) {
+         val t = step / 60f
+         val width = lerp(140f, 110f, t)
+         val weight = lerp(400, 700, t)
+@@ -68,7 +71,7 @@ fun heroRateFontFamily(collapseFraction: Float, opticalSizeSp: Float): FontFamil
+ @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+ fun heroDetailRateFontFamily(opticalSizeSp: Float): FontFamily {
+     val opszBucket = ((opticalSizeSp / 2f).roundToInt() * 2).coerceIn(16, 144)
+-    return HeroDetailFontCache.getOrPut(opszBucket) {
++    return HeroDetailFontCache.family(opszBucket) {
+         FontFamily(
+             Font(
+                 resId = R.font.google_sans_flex_variable,
+diff --git a/app/src/main/java/com/example/ui/viewmodel/ConverterViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/ConverterViewModel.kt
+index ee4c82d..cc4a007 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/ConverterViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/ConverterViewModel.kt
+@@ -81,7 +81,7 @@ class ConverterViewModel @Inject constructor(
+ 
+     val uiState: StateFlow<ConverterUiState> = combine(
+         combine(inputText, selectedCurrency, foreignToCup, rateOffsetText, inputLimitHit, ::InputParams),
+-        repository.observeLatestRates()
++        repository.observeLatestRates(includeHistoricalRange = false)
+     ) { params, bundle ->
+         val rates = bundle?.informal.orEmpty()
+         val normalizedCurrency = AlertCurrencies.normalizeCode(params.currency)
+diff --git a/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
+index d92bcb6..7b3123f 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/HistoryViewModel.kt
+@@ -13,6 +13,10 @@ import com.example.domain.model.AlertCurrencies
+ import com.example.domain.model.RateHistoryPoint
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.flow.flowOn
++import kotlinx.coroutines.flow.buffer
++import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharingStarted
+@@ -147,35 +151,42 @@ class HistoryViewModel @Inject constructor(
+         }
+     }
+ 
++    private fun rangeStart(range: HistoryRange): Long =
++        range.days?.let { days ->
++            val today = HavanaTime.localDateFor(Instant.now())
++            HavanaTime.localDateTimeToInstant(today.minusDays(days - 1).atStartOfDay()).toEpochMilli()
++        } ?: Long.MIN_VALUE
++
+     private val singleHistoryFlow = combine(
+-        marketMode,
+-        effectiveSingleCurrencyFlow,
+-        effectiveBccSegmentFlow
+-    ) { mode, code, segment ->
+-        Triple(mode, code, segment)
+-    }.flatMapLatest { (mode, code, segment) ->
+-        val flow = if (mode == HistoryMarketMode.INFORMAL) {
+-            repository.observeHistoryForCurrency(code)
+-        } else {
+-            repository.observeOfficialHistoryForCurrency(code, segment)
++        marketMode, effectiveSingleCurrencyFlow, effectiveBccSegmentFlow, selectedRange, chartMode
++    ) { mode, code, segment, range, modeChart ->
++        HistoryFilters(mode, segment, code, range, modeChart)
++    }.flatMapLatest { filters ->
++        val (mode, segment, code, range, modeChart) = filters
++        val since = rangeStart(range)
++        val flow = when {
++            modeChart != HistoryChartMode.SINGLE -> flowOf(emptyList())
++            mode == HistoryMarketMode.INFORMAL -> repository.observeHistoryForCurrency(code, since)
++            else -> repository.observeOfficialHistoryForCurrency(code, segment, since)
+         }
+-        flow.map { points -> TaggedSingleHistory(mode, code, segment, points) }
++        flow.map { points -> TaggedSingleHistory(mode, code, segment, range, points) }
+     }
+ 
+     private val comparisonHistoryFlow = combine(
+-        marketMode,
+-        effectiveBccSegmentFlow,
+-        effectiveInformalCurrenciesFlow,
+-        effectiveOfficialCurrenciesFlow
+-    ) { mode, segment, informalCodes, officialCodes ->
+-        Triple(mode, segment, if (mode == HistoryMarketMode.INFORMAL) informalCodes else officialCodes)
+-    }.flatMapLatest { (mode, segment, codes) ->
+-        val flow = if (mode == HistoryMarketMode.INFORMAL) {
+-            repository.observeMultiCurrencyHistory(codes)
+-        } else {
+-            repository.observeOfficialMultiCurrencyHistory(codes, segment)
++        marketMode, effectiveBccSegmentFlow, effectiveInformalCurrenciesFlow,
++        effectiveOfficialCurrenciesFlow, combine(selectedRange, chartMode) { range, mode -> range to mode }
++    ) { mode, segment, informalCodes, officialCodes, selection ->
++        Triple(mode, segment, if (mode == HistoryMarketMode.INFORMAL) informalCodes else officialCodes) to selection
++    }.flatMapLatest { (query, selection) ->
++        val (mode, segment, codes) = query
++        val (range, modeChart) = selection
++        val since = rangeStart(range)
++        val flow = when {
++            modeChart != HistoryChartMode.COMPARE_MAJOR -> flowOf(emptyMap())
++            mode == HistoryMarketMode.INFORMAL -> repository.observeMultiCurrencyHistory(codes, since)
++            else -> repository.observeOfficialMultiCurrencyHistory(codes, segment, since)
+         }
+-        flow.map { series -> TaggedComparisonHistory(mode, segment, series) }
++        flow.map { series -> TaggedComparisonHistory(mode, segment, range, series) }
+     }
+ 
+     private val filtersFlow = combine(
+@@ -232,6 +243,7 @@ class HistoryViewModel @Inject constructor(
+         val rawPoints = if (
+             taggedSingle.mode == filters.marketMode &&
+             taggedSingle.code == filters.currency &&
++            taggedSingle.range == filters.range &&
+             (filters.marketMode == HistoryMarketMode.INFORMAL || taggedSingle.segment == filters.bccSegment)
+         ) {
+             taggedSingle.points
+@@ -247,6 +259,7 @@ class HistoryViewModel @Inject constructor(
+         }
+         val rawComparison = if (
+             taggedComparison.mode == filters.marketMode &&
++            taggedComparison.range == filters.range &&
+             (filters.marketMode == HistoryMarketMode.INFORMAL || taggedComparison.segment == filters.bccSegment)
+         ) {
+             taggedComparison.series
+@@ -299,7 +312,7 @@ class HistoryViewModel @Inject constructor(
+             points = filtered,
+             minCup = filtered.minOfOrNull { it.cup },
+             maxCup = filtered.maxOfOrNull { it.cup },
+-            avgCup = if (filtered.isNotEmpty()) filtered.map { it.cup }.average() else null,
++            avgCup = if (filtered.isNotEmpty()) filtered.sumOf { it.cup } / filtered.size else null,
+             periodDeltaCup = deltaCup,
+             periodDeltaPercent = deltaPercent,
+             availableHistoryDays = availableDays,
+@@ -308,9 +321,9 @@ class HistoryViewModel @Inject constructor(
+             isLoadingRange = workerHistoryMeta.isLoading,
+             rangeErrorMessage = workerHistoryMeta.errorMessage.takeIf { filters.marketMode == HistoryMarketMode.INFORMAL }
+         )
+-    }.stateIn(
++    }.flowOn(Dispatchers.Default).buffer(0).stateIn(
+         scope = viewModelScope,
+-        started = SharingStarted.WhileSubscribed(5_000),
++        started = SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
+         initialValue = HistoryUiState()
+     )
+ 
+@@ -421,12 +434,14 @@ class HistoryViewModel @Inject constructor(
+         val mode: HistoryMarketMode,
+         val code: String,
+         val segment: String,
++        val range: HistoryRange,
+         val points: List<RateHistoryPoint>
+     )
+ 
+     private data class TaggedComparisonHistory(
+         val mode: HistoryMarketMode,
+         val segment: String,
++        val range: HistoryRange,
+         val series: Map<String, List<RateHistoryPoint>>
+     )
+ 
+diff --git a/app/src/main/java/com/example/ui/viewmodel/HomeViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/HomeViewModel.kt
+index 1dbde70..62acea7 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/HomeViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/HomeViewModel.kt
+@@ -73,7 +73,7 @@ class HomeViewModel @Inject constructor(
+         if (code.isNullOrBlank()) {
+             flowOf(emptyList())
+         } else {
+-            repository.observeHistoryForCurrency(code).map { points ->
++            repository.observeHistoryForCurrency(code, System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L).map { points ->
+                 if (points.isEmpty()) {
+                     emptyList()
+                 } else {
+diff --git a/app/src/main/java/com/example/ui/viewmodel/SettingsViewModel.kt b/app/src/main/java/com/example/ui/viewmodel/SettingsViewModel.kt
+index c5ee7aa..e9ed8d8 100644
+--- a/app/src/main/java/com/example/ui/viewmodel/SettingsViewModel.kt
++++ b/app/src/main/java/com/example/ui/viewmodel/SettingsViewModel.kt
+@@ -41,7 +41,7 @@ class SettingsViewModel @Inject constructor(
+     val uiState: StateFlow<SettingsUiState> = combine(
+         preferencesStore.preferencesFlow,
+         repository.observeKnownCurrencyCodes(),
+-        repository.observeLatestRates()
++        repository.observeLatestRates(includeHistoricalRange = false)
+     ) { prefs, known, latestBundle ->
+         val currencies = (listOf("USD", "EUR", "CLA", "MLC") + known + listOf("CAD", "ZELLE", "MXN"))
+             .distinct()
+diff --git a/app/src/main/java/com/example/util/SummaryImageSharer.kt b/app/src/main/java/com/example/util/SummaryImageSharer.kt
+index 4d59584..751a59b 100644
+--- a/app/src/main/java/com/example/util/SummaryImageSharer.kt
++++ b/app/src/main/java/com/example/util/SummaryImageSharer.kt
+@@ -62,13 +62,18 @@ object SummaryImageSharer {
+                 primaryCode = primaryCode,
+                 palette = palette
+             )
+-            val targetDir = File(context.cacheDir, SHARED_SUMMARY_DIR).apply { mkdirs() }
+-            val outFile = File(targetDir, SUMMARY_FILE_NAME)
+-            FileOutputStream(outFile).use { stream ->
+-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
++            try {
++                val targetDir = File(context.cacheDir, SHARED_SUMMARY_DIR).apply { mkdirs() }
++                val outFile = File(targetDir, SUMMARY_FILE_NAME)
++                FileOutputStream(outFile).use { stream ->
++                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
++                        throw java.io.IOException("Unable to encode summary")
++                    }
++                }
++                outFile
++            } finally {
++                bitmap.recycle()
+             }
+-            bitmap.recycle()
+-            outFile
+         }.getOrNull()
+     }
+ 
+diff --git a/app/src/main/java/com/example/widget/TasasGlanceWidget.kt b/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
+index 08edac4..44be625 100644
+--- a/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
++++ b/app/src/main/java/com/example/widget/TasasGlanceWidget.kt
+@@ -23,7 +23,6 @@ import androidx.glance.action.ActionParameters
+ import androidx.glance.action.actionStartActivity
+ import androidx.glance.action.clickable
+ import androidx.glance.appwidget.GlanceAppWidget
+-import androidx.glance.appwidget.GlanceAppWidgetManager
+ import androidx.glance.appwidget.GlanceAppWidgetReceiver
+ import androidx.glance.appwidget.PreviewSizeMode
+ import androidx.glance.appwidget.SizeMode
+@@ -100,13 +99,6 @@ class GlanceWidgetUpdater @Inject constructor(
+ ) : WidgetUpdater {
+     override suspend fun updateAllWidgets() {
+         updateAllTasasWidgets(context)
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+-            val manager = GlanceAppWidgetManager(context)
+-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidgetReceiver::class) }
+-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x1Receiver::class) }
+-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x2Receiver::class) }
+-            runCatchingIgnoreCancellation { manager.setWidgetPreviews(TasasWidget2x4Receiver::class) }
+-        }
+     }
+ }
+ 
+@@ -326,7 +318,7 @@ open class TasasGlanceWidget(
+         val fullTs = (zonedTimestamp?.let(Formatters::formatCompactDateTime) ?: "--") + staleSuffix
+ 
+         val primaryCode = com.example.domain.model.AlertCurrencies.normalizeCode(prefs.primaryCurrency)
+-        val history = entryPoint.ratesRepository().observeHistoryForCurrency(primaryCode).first().takeLast(14)
++        val history = entryPoint.ratesRepository().recentWidgetHistory(primaryCode)
+ 
+         val data = WidgetUiData(
+             primaryCode = primaryCode,
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 0089f95..220b44b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -589,7 +589,8 @@
+     <string name="dev_tools_open_simulated_modal">Ver aviso simulado</string>
+     <string name="dev_tools_disable_button">Desactivar Developer Tools</string>
+     <string name="updates_simulation_notice">Simulación local de prueba (sin descarga real).</string>
+-    <string name="dev_tools_network_desc">Pruebas de red R07: actualiza las tasas y comparte el informe de esta sesión antes de cerrar la aplicación.</string>
++    <string name="dev_tools_network_desc">Actualiza las tasas y comparte el archivo de diagnóstico de esta sesión.</string>
+     <string name="dev_tools_network_empty">No hay eventos registrados en esta sesión.</string>
++    <string name="dev_tools_network_export_error">No se pudo compartir el diagnóstico.</string>
+     <string name="dev_tools_network_export">Compartir diagnóstico de red</string>
+ </resources>
+diff --git a/app/src/main/res/xml/file_paths.xml b/app/src/main/res/xml/file_paths.xml
+index f16c49b..54ca48d 100644
+--- a/app/src/main/res/xml/file_paths.xml
++++ b/app/src/main/res/xml/file_paths.xml
+@@ -9,4 +9,5 @@
+     <cache-path
+         name="shared_summary"
+         path="shared_summary/" />
++    <cache-path name="shared_diagnostics" path="shared_diagnostics/" />
+ </paths>
+diff --git a/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt b/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt
+index e984088..3382b45 100644
+--- a/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt
++++ b/app/src/test/java/com/example/BrokerMiniGameUpgradeTest.kt
+@@ -175,7 +175,8 @@ class BrokerMiniGameUpgradeTest {
+         BrokerSaveManager.enqueueAutosave(prefs, snap.copy(cash = 700.0), delayedWriter) { }
+         assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
+         assertEquals(700.0, BrokerSaveManager.getSlotSummary(prefs, SAVE_SLOT_AUTO).cash, 0.001)
+-        // Simulate recreation before the queued disk writes execute.
++        assertEquals(1, queuedWrites.size)
++        // Simulate recreation before the queued disk write executes.
+         queuedWrites.first().run()
+         assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
+         BrokerSaveManager.deleteSlot(prefs, SAVE_SLOT_AUTO)
+diff --git a/app/src/test/java/com/example/MultiSourceAndHistoryRepositoryTest.kt b/app/src/test/java/com/example/MultiSourceAndHistoryRepositoryTest.kt
+index 3cf8b78..0f6e851 100644
+--- a/app/src/test/java/com/example/MultiSourceAndHistoryRepositoryTest.kt
++++ b/app/src/test/java/com/example/MultiSourceAndHistoryRepositoryTest.kt
+@@ -360,7 +360,7 @@ class MultiSourceAndHistoryRepositoryTest {
+         v1OpenHelper.close()
+ 
+         val migratedDb = Room.databaseBuilder(context, TasasDatabase::class.java, dbFile.absolutePath)
+-            .addMigrations(TasasDatabase.MIGRATION_1_2)
++            .addMigrations(TasasDatabase.MIGRATION_1_2, TasasDatabase.MIGRATION_2_3)
+             .allowMainThreadQueries()
+             .build()
+         try {
+diff --git a/app/src/test/java/com/example/R071PerformanceRegressionTest.kt b/app/src/test/java/com/example/R071PerformanceRegressionTest.kt
+new file mode 100644
+index 0000000..4e84726
+--- /dev/null
++++ b/app/src/test/java/com/example/R071PerformanceRegressionTest.kt
+@@ -0,0 +1,61 @@
++package com.example
++
++import android.content.Context
++import androidx.room.Room
++import androidx.test.core.app.ApplicationProvider
++import com.example.data.local.db.RateEntryEntity
++import com.example.data.local.db.RateSnapshotEntity
++import com.example.data.local.db.TasasDatabase
++import com.example.data.remote.source.WorkerNetworkDiagnostics
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [36])
++class R071PerformanceRegressionTest {
++    @Test fun boundedLogRetainsLatestEvents() {
++        WorkerNetworkDiagnostics.clear()
++        try {
++            repeat(100) { WorkerNetworkDiagnostics.record("event-$it " + "x".repeat(500)) }
++            val lines = WorkerNetworkDiagnostics.report().lines()
++            assertEquals(80, lines.size)
++            assertTrue(lines.first().contains("event-20 "))
++            assertTrue(lines.last().contains("event-99 "))
++            assertTrue(lines.all { it.length <= 230 })
++        } finally {
++            WorkerNetworkDiagnostics.clear()
++        }
++    }
++
++    @Test fun boundedHistoryPreservesLegacyAliasAndAllHistory() = runTest {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val db = Room.inMemoryDatabaseBuilder(context, TasasDatabase::class.java)
++            .allowMainThreadQueries().build()
++        try {
++            val dao = db.tasasDao()
++            for (ts in listOf(1000L, 2000L, 3000L)) {
++                dao.insertFullSnapshot(
++                    RateSnapshotEntity(source = "api", fetchedAtEpochMillis = ts,
++                        informalTimestampEpochMillis = ts, formalTimestampEpochMillis = null,
++                        isInformalApproximate = false, isFormalApproximate = false),
++                    listOf(RateEntryEntity(snapshotId = 0, code = "CLÁSICA", name = "Clásica",
++                        cup = ts.toDouble(), delta24h = null, timestampEpochMillis = ts,
++                        source = "api", isApproximateTimestamp = false)),
++                    emptyList()
++                )
++            }
++            assertEquals(listOf(2000L, 3000L),
++                dao.observeHistoryForCurrency("CLA", 2000L).first().map { it.timestampEpochMillis })
++            assertEquals(3, dao.observeHistoryForCurrency("CLA").first().size)
++            assertEquals(1, dao.observeHistoryForCurrencies(listOf("CLA"), 3000L).first().size)
++            assertEquals(3000L, dao.getLatestInformalSnapshotOnce()!!.snapshot.informalTimestampEpochMillis)
++        } finally {
++            db.close()
++        }
++    }
++}

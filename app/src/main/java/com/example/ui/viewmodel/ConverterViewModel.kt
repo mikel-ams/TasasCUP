@@ -81,7 +81,7 @@ class ConverterViewModel @Inject constructor(
 
     val uiState: StateFlow<ConverterUiState> = combine(
         combine(inputText, selectedCurrency, foreignToCup, rateOffsetText, inputLimitHit, ::InputParams),
-        repository.observeLatestRates()
+        repository.observeLatestRates(includeHistoricalRange = false)
     ) { params, bundle ->
         val rates = bundle?.informal.orEmpty()
         val normalizedCurrency = AlertCurrencies.normalizeCode(params.currency)

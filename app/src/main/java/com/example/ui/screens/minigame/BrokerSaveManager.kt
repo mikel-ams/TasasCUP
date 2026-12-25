@@ -48,30 +48,50 @@ internal object BrokerSaveManager {
     private val saveLock = Any()
     private val autoWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val pendingLock = Any()
-    private class PendingAutosave(val snapshot: GameSnapshot)
+    private class PendingAutosave(val snapshot: GameSnapshot, val onFailure: () -> Unit)
     private val pending = mutableMapOf<SharedPreferences, PendingAutosave>()
+    private val scheduled = mutableSetOf<SharedPreferences>()
 
-    /** Publish the latest capture immediately, while keeping serialization and disk IO off UI. */
+    /** Keep only the latest pending capture, with at most one writer task per preferences file. */
     fun enqueueAutosave(
         prefs: SharedPreferences,
         snapshot: GameSnapshot,
         writer: java.util.concurrent.Executor = autoWriter,
         onFailure: () -> Unit
     ) {
-        val capture = PendingAutosave(snapshot)
-        synchronized(pendingLock) { pending[prefs] = capture }
-        writer.execute {
-            val success = synchronized(saveLock) {
-                if (synchronized(pendingLock) { pending[prefs] !== capture }) true
-                else {
-                    val written = writeSnapshot(prefs, SAVE_SLOT_AUTO, snapshot)
-                    if (written) synchronized(pendingLock) {
-                        if (pending[prefs] === capture) pending.remove(prefs)
+        val shouldSchedule = synchronized(pendingLock) {
+            pending[prefs] = PendingAutosave(snapshot, onFailure)
+            scheduled.add(prefs)
+        }
+        if (!shouldSchedule) return
+        try {
+            writer.execute {
+                while (true) {
+                    val failure = synchronized(saveLock) {
+                        val capture = synchronized(pendingLock) {
+                            pending[prefs].also {
+                                if (it == null) scheduled.remove(prefs)
+                            }
+                        } ?: return@execute
+                        val written = writeSnapshot(prefs, SAVE_SLOT_AUTO, capture.snapshot)
+                        val stop = synchronized(pendingLock) {
+                            if (pending[prefs] === capture) {
+                                if (written) pending.remove(prefs)
+                                else scheduled.remove(prefs)
+                                !written
+                            } else false
+                        }
+                        if (written) null else capture to stop
                     }
-                    written
+                    if (failure != null) {
+                        failure.first.onFailure()
+                        if (failure.second) return@execute
+                    }
                 }
             }
-            if (!success) onFailure()
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            synchronized(pendingLock) { scheduled.remove(prefs) }
+            onFailure()
         }
     }
 

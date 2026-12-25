@@ -175,7 +175,8 @@ class BrokerMiniGameUpgradeTest {
         BrokerSaveManager.enqueueAutosave(prefs, snap.copy(cash = 700.0), delayedWriter) { }
         assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
         assertEquals(700.0, BrokerSaveManager.getSlotSummary(prefs, SAVE_SLOT_AUTO).cash, 0.001)
-        // Simulate recreation before the queued disk writes execute.
+        assertEquals(1, queuedWrites.size)
+        // Simulate recreation before the queued disk write executes.
         queuedWrites.first().run()
         assertEquals(700.0, BrokerSaveManager.loadSnapshot(prefs, SAVE_SLOT_AUTO)!!.cash, 0.001)
         BrokerSaveManager.deleteSlot(prefs, SAVE_SLOT_AUTO)

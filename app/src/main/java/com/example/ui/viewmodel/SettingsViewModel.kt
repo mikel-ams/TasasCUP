@@ -41,7 +41,7 @@ class SettingsViewModel @Inject constructor(
     val uiState: StateFlow<SettingsUiState> = combine(
         preferencesStore.preferencesFlow,
         repository.observeKnownCurrencyCodes(),
-        repository.observeLatestRates()
+        repository.observeLatestRates(includeHistoricalRange = false)
     ) { prefs, known, latestBundle ->
         val currencies = (listOf("USD", "EUR", "CLA", "MLC") + known + listOf("CAD", "ZELLE", "MXN"))
             .distinct()

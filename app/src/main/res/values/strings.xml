@@ -589,4 +589,13 @@
     <string name="dev_tools_open_simulated_modal">Ver aviso simulado</string>
     <string name="dev_tools_disable_button">Desactivar Developer Tools</string>
     <string name="updates_simulation_notice">Simulación local de prueba (sin descarga real).</string>
+    <string name="dev_tools_network_desc">Actualiza las tasas y comparte el archivo de diagnóstico de esta sesión.</string>
+    <string name="dev_tools_network_empty">No hay eventos registrados en esta sesión.</string>
+    <string name="dev_tools_network_export_error">No se pudo compartir el diagnóstico.</string>
+    <string name="dev_tools_network_export">Compartir diagnóstico de red</string>
+    <string name="dev_tools_holiday_title">Notificaciones especiales (prueba)</string>
+    <string name="dev_tools_holiday_desc">Envía una notificación de prueba con el horario de Cuba configurado sin afectar las entregas anuales reales.</string>
+    <string name="dev_tools_holiday_send">Enviar notificación de prueba</string>
+    <string name="dev_tools_holiday_sent">Notificación de prueba enviada.</string>
+    <string name="dev_tools_holiday_blocked">Activa las notificaciones del sistema y el canal correspondiente para probar.</string>
 </resources>
